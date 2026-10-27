@@ -98,6 +98,7 @@ def _table_for(
             run_id=run_id,
             parser_version=version,
             source_id=row.source_id,
+            selection_json=row.selection_json,
         )
     raise ValueError(f"no Bronze parser for {row.source_id} and {suffix}")
 

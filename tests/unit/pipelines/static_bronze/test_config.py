@@ -14,7 +14,7 @@ def test_static_bronze_policy_pins_parser_versions_and_enables_osm() -> None:
     assert config.parser_version("basinatlas_v10") == "v2-vietnam-l12-h1"
     assert config.parser_version("hydrorivers_v10") == "v2-vietnam-l12-h1"
     assert config.target_table("hydrobasins_v1c") == "basin_polygon_raw"
-    assert config.parser_version("soilgrids_2_0") == "v1"
+    assert config.parser_version("soilgrids_2_0") == "v2-selection-labels"
     assert config.target_table("soilgrids_2_0") == "raster_coverage"
     assert config.batch_size("soilgrids_2_0") == 16
     assert config.batch_size("sonla_admin_2025") == 25

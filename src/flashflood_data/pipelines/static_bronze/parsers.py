@@ -264,6 +264,48 @@ def _raster_labels(source_id: str, name: str) -> tuple[str | None, str | None, s
         statistic.group(0) if statistic else None,
     )
 
+def _soilgrids_labels_from_selection(
+    selection_json: str,
+) -> tuple[str, str, str]:
+    """Read required SoilGrids labels from registered selection metadata."""
+    try:
+        selection = json.loads(selection_json)
+    except json.JSONDecodeError as error:
+        raise ValueError("SoilGrids selection_json is invalid JSON") from error
+
+    if not isinstance(selection, dict):
+        raise TypeError("SoilGrids selection_json must be an object")
+
+    labels = {}
+    for key in ("property", "depth", "statistic"):
+        value = selection.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"SoilGrids selection is missing {key}")
+        labels[key] = value.strip()
+
+    property_name = labels["property"]
+    depth = labels["depth"]
+    statistic = labels["statistic"]
+
+    if property_name not in _SOIL_PROPERTIES:
+        raise ValueError(f"Unsupported SoilGrids property: {property_name}")
+
+    valid_depths = {
+        "0-5cm",
+        "5-15cm",
+        "15-30cm",
+        "30-60cm",
+        "60-100cm",
+        "100-200cm",
+    }
+    if depth not in valid_depths:
+        raise ValueError(f"Unsupported SoilGrids depth: {depth}")
+
+    valid_statistics = {"mean", "Q0.05", "Q0.5", "Q0.50", "Q0.95"}
+    if statistic not in valid_statistics:
+        raise ValueError(f"Unsupported SoilGrids statistic: {statistic}")
+
+    return property_name, depth, statistic
 
 def parse_raster(
     path: Path,
@@ -274,9 +316,23 @@ def parse_raster(
     run_id: str,
     parser_version: str,
     source_id: str,
+    selection_json: str | None = None,
 ) -> list[dict[str, object]]:
     """Read only raster headers and one record per band; never materialize pixels."""
-    property_name, depth, statistic = _raster_labels(source_id, path.name)
+    if source_id == "soilgrids_2_0" and selection_json is not None:
+        property_name, depth, statistic = _soilgrids_labels_from_selection(
+            selection_json
+        )
+    else:
+        property_name, depth, statistic = _raster_labels(source_id, path.name)
+
+    if source_id == "soilgrids_2_0" and any(
+        value is None for value in (property_name, depth, statistic)
+    ):
+        raise ValueError(
+            "SoilGrids raster requires property, depth and statistic labels"
+        )
+
     raster_target = path
     temp_dir_ctx: TemporaryDirectory | None = None
     if source_id == "cop_dem_glo30_2024_1" and (path.suffix.lower() == ".dem" or is_zipfile(path)):

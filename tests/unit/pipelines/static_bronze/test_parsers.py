@@ -228,3 +228,93 @@ def test_raster_parser_reads_header_without_reading_pixels(tmp_path: Path, monke
     assert rows[0]["statistic"] == "Q0.50"
     assert rows[0]["bbox_wgs84"] == [103.0, 21.0, 104.0, 22.0]
     assert rows[0]["dtype"] == "uint16"
+
+def test_soilgrids_short_filename_uses_selection_metadata(tmp_path: Path) -> None:
+    raster = tmp_path / "mean--abc123.tif"
+
+    with rasterio.open(
+        raster,
+        "w",
+        driver="GTiff",
+        width=2,
+        height=2,
+        count=1,
+        dtype="uint16",
+        crs="EPSG:4326",
+        transform=from_origin(103, 22, 0.5, 0.5),
+    ) as output:
+        output.write(np.ones((2, 2), dtype="uint16"), 1)
+
+    rows = parse_raster(
+        raster,
+        object_id="soil-object",
+        object_uri="s3://raw/static/soilgrids/mean--abc123.tif",
+        checksum="abc",
+        run_id="test-run",
+        parser_version="test-version",
+        source_id="soilgrids_2_0",
+        selection_json=json.dumps(
+            {"property": "bdod", "depth": "0-5cm", "statistic": "mean"}
+        ),
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["property"] == "bdod"
+    assert rows[0]["depth_interval"] == "0-5cm"
+    assert rows[0]["statistic"] == "mean"
+
+
+@pytest.mark.parametrize(
+    ("selection_json", "expected_error", "message"),
+    [
+        (
+            '{"depth":"0-5cm","statistic":"mean"}',
+            ValueError,
+            "missing property",
+        ),
+        (
+            '{"property":"bdod","statistic":"mean"}',
+            ValueError,
+            "missing depth",
+        ),
+        (
+            '{"property":"bdod","depth":"0-5cm"}',
+            ValueError,
+            "missing statistic",
+        ),
+        (
+            '{"property":"unknown","depth":"0-5cm","statistic":"mean"}',
+            ValueError,
+            "Unsupported SoilGrids property",
+        ),
+        (
+            '{"property":"bdod","depth":"bad-depth","statistic":"mean"}',
+            ValueError,
+            "Unsupported SoilGrids depth",
+        ),
+        (
+            '{"property":"bdod","depth":"0-5cm","statistic":"unknown"}',
+            ValueError,
+            "Unsupported SoilGrids statistic",
+        ),
+        ("not-json", ValueError, "invalid JSON"),
+        ("[]", TypeError, "must be an object"),
+    ],
+)
+def test_soilgrids_invalid_selection_is_rejected(
+    tmp_path: Path,
+    selection_json: str,
+    expected_error: type[Exception],
+    message: str,
+) -> None:
+    with pytest.raises(expected_error, match=message):
+        parse_raster(
+            tmp_path / "mean--abc123.tif",
+            object_id="soil-object",
+            object_uri="s3://raw/static/soilgrids/mean--abc123.tif",
+            checksum="abc",
+            run_id="test-run",
+            parser_version="test-version",
+            source_id="soilgrids_2_0",
+            selection_json=selection_json,
+        )
