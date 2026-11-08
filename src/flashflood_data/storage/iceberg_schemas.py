@@ -358,6 +358,85 @@ _DEFINITIONS = {
         quality_status string !
         source_object_id string !
     """,
+    ("meta", "derived_objects"): """
+        object_id string !
+        object_uri string !
+        checksum string !
+        size_bytes long !
+        media_type string !
+        basin_id string !
+        basin_version string !
+        feature_build_version string !
+        algorithm_version string !
+        role string !
+        input_object_ids_json string !
+        pipeline_run_id string !
+    """,
+    ("silver", "basin_static_feature"): """
+        basin_id string !
+        basin_version string !
+        feature_build_version string !
+        elevation_mean_m double ?
+        elevation_min_m double ?
+        elevation_max_m double ?
+        relief_m double ?
+        slope_mean_deg double ?
+        slope_p90_deg double ?
+        outlet_lon double ?
+        outlet_lat double ?
+        outlet_elevation_m double ?
+        longest_flow_path_m double ?
+        source_elevation_m double ?
+        main_channel_slope_m_m double ?
+        stream_length_km double ?
+        drainage_density_km_km2 double ?
+        hand_mean_m double ?
+        hand_p10_m double ?
+        twi_mean double ?
+        twi_p90 double ?
+        tc_hours double ?
+        kb_fast_hours double ?
+        kb_central_hours double ?
+        kb_slow_hours double ?
+        soil_clay_pct_0_30 double ?
+        soil_sand_pct_0_30 double ?
+        soil_silt_pct_0_30 double ?
+        bulk_density_kg_dm3_0_30 double ?
+        coarse_fragments_pct_0_30 double ?
+        soil_organic_carbon_gkg_0_30 double ?
+        field_capacity_m3m3_0_30 double ?
+        wilting_point_m3m3_0_30 double ?
+        awc_m3m3_0_30 double ?
+        soil_uncertainty_ratio double ?
+        forest_pct double ?
+        cropland_pct double ?
+        artificial_surface_pct double ?
+        wetland_pct double ?
+        lake_area_pct double ?
+        degree_of_regulation_pct double ?
+        upstream_reservoir_volume double ?
+        longterm_inundation_pct double ?
+        groundwater_depth_cm double ?
+        atlas_elevation_mean_m double ?
+        atlas_elevation_min_m double ?
+        atlas_elevation_max_m double ?
+        atlas_terrain_slope double ?
+        atlas_stream_gradient double ?
+        atlas_mean_annual_runoff_mm double ?
+        atlas_discharge_mean double ?
+        atlas_discharge_max double ?
+        pipeline_run_id string !
+        quality_status string !
+    """,
+    ("silver", "basin_feature_lineage"): """
+        basin_id string !
+        basin_version string !
+        feature_build_version string !
+        object_id string !
+        role string !
+        contribution string ?
+        qa_status string !
+    """,
     ("silver", "source_grid"): """
         source_id string !
         source_grid_version string !

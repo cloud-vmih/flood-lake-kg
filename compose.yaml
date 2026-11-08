@@ -130,6 +130,7 @@ services:
         mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"
         mc mb --ignore-existing local/raw
         mc mb --ignore-existing local/staging
+        mc mb --ignore-existing local/derived
         mc mb --ignore-existing local/warehouse
     restart: "no"
     networks: [lakehouse]
@@ -392,6 +393,8 @@ services:
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?run make lakehouse-init}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
       AWS_REGION: us-east-1
+    volumes:
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,Z
     ports:
       - "127.0.0.1:8082:8081"
     healthcheck:
@@ -449,6 +452,7 @@ services:
       SPARK_MASTER_URL: spark://spark-master:7077
       SPARK_APPLICATION_TIMEOUT_SECONDS: "3600"
     volumes:
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,Z
       - ./config:/opt/flashflood/config:ro,Z
       - ./spark/jobs:/opt/spark/jobs:ro,Z
       - ./src:/opt/flashflood/src:ro,Z

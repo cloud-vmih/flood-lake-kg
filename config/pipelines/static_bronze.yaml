@@ -1,5 +1,6 @@
 contract_version: v1
 sources:
+  hydrosheds_dir_15s_v11_as: {target_table: raster_coverage, parser_version: hydrosheds-native-dir-v1, status: ready}
   sonla_admin_2025: {target_table: admin_boundary_raw, parser_version: v1, batch_size: 25, status: ready}
   gadm_vnm_4_1: {target_table: admin_boundary_raw, parser_version: v1, status: ready}
   hydrobasins_v1c: {target_table: basin_polygon_raw, parser_version: v2-vietnam-l12-h1, status: ready}

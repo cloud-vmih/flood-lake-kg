@@ -19,6 +19,7 @@ def test_static_landing_config_is_l12_and_has_exact_soil_scope() -> None:
 
     assert config.basin_level == 12
     assert [source.source_id for source in config.sources] == [
+        "hydrosheds_dir_15s_v11_as",
         "sonla_admin_2025",
         "gadm_vnm_4_1",
         "hydrobasins_v1c",
@@ -31,6 +32,7 @@ def test_static_landing_config_is_l12_and_has_exact_soil_scope() -> None:
         "esa_worldcover_2021_v200",
     ]
     assert {source.source_id: source.mode for source in config.sources} == {
+        "hydrosheds_dir_15s_v11_as": "individual",
         "sonla_admin_2025": "individual",
         "gadm_vnm_4_1": "individual",
         "hydrobasins_v1c": "hydro_subset_bundle",

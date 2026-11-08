@@ -16,6 +16,8 @@ from rasterio.warp import transform_bounds
 from shapely import make_valid
 
 from flashflood_data.pipelines.static_landing.adapters.hydro_fields import BASINATLAS_RAW_FIELDS
+from flashflood_data.shared.geospatial.hydrosheds import SOURCE_ID as HYDROSHEDS_DIR_SOURCE
+from flashflood_data.shared.geospatial.hydrosheds import open_direction_archive
 
 _VECTOR_SOURCES = {
     "hydrobasins_v1c": ("basin_polygon_raw", "HYBAS_ID"),
@@ -25,6 +27,7 @@ _VECTOR_SOURCES = {
     "gadm_vnm_4_1": ("admin_boundary_raw", None),
 }
 _RASTER_PROPERTIES = {
+    HYDROSHEDS_DIR_SOURCE: "flow_direction",
     "cop_dem_glo30_2024_1": "elevation",
     "esa_worldcover_2021_v200": "landcover",
     "worldpop_vnm_2025": "population",
@@ -342,7 +345,9 @@ def parse_raster(
             extracted = bundle.extract(dem_member, path=temp_dir_ctx.name)
             raster_target = Path(extracted)
     try:
-        with rasterio.open(raster_target) as raster:
+        manager = (open_direction_archive(path) if source_id == HYDROSHEDS_DIR_SOURCE else
+                   rasterio.open(raster_target))
+        with manager as raster:
             if raster.crs is None or raster.count < 1:
                 raise ValueError("raw raster must declare CRS and at least one band")
             bbox = list(map(float, transform_bounds(raster.crs, "EPSG:4326", *raster.bounds)))

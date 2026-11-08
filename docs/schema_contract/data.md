@@ -90,6 +90,18 @@ Các kiểu/null dưới đây đối chiếu trực tiếp với `source_object
 | `selection_json` | json ! | AOI, level, layer và lựa chọn tải nguồn. |
 | `provider_metadata_json` | json ! | Header/ETag/metadata nguồn chưa chuẩn hóa. |
 
+### `meta.derived_objects` — một dòng / `object_id`; schema vật lý đã bổ sung 06/11/2026
+
+Registry riêng cho raster thủy văn dẫn xuất, không dùng `meta.source_objects`.
+Các field bắt buộc: `object_id`, `object_uri`, `checksum`, `size_bytes`, `media_type`,
+`basin_id`, `basin_version`, `feature_build_version`, `algorithm_version`, `role`,
+`input_object_ids_json`, `pipeline_run_id`. Chỉ đăng ký sau khi URI cuối đã tồn tại
+và checksum khớp; identity gồm basin/build/role/checksum. Source DEM được truy qua
+`input_object_ids_json`. Kernel hydrology hiện thử nghiệm, chưa nghiệm thu production.
+Registry cũng chứa derived JSON cache metric với role `cache_<group>`. Cache giữ
+producing run/build đầu tiên và được feature lineage tham chiếu khi reuse; không
+coi đây là Raw object hay là bằng chứng feature đã qua DQ. DQ chạy lại ở mỗi build.
+
 ### `meta.ingest_watermarks` — một dòng / `(source_id, product, stream_id, spatial_scope_id)`; **đã có contract**
 
 **Vai trò:** Giữ cursor operational bền vững cho từng product/stream động. Bảng này giảm khoảng cần lập kế hoạch; inventory `meta.source_objects` vẫn là bằng chứng authoritative rằng Raw object đã commit.
@@ -447,7 +459,7 @@ bất kỳ bằng chứng nào sẽ được xử lý lại. Tham số `force_re
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
-| `object_id` | string ! PK/FK | GeoTIFF/COG/NetCDF object gốc. |
+| `object_id` | string ! PK/FK | GeoTIFF/COG/NetCDF hoặc archive raster gốc có member được parser version xác định. |
 | `band_or_layer` | string ! PK | Band, subdataset hoặc biến trong file. |
 | `property` | string ? | Ví dụ `clay`, `sand`, `elevation`, `population`. |
 | `depth_interval` | string ? | Ví dụ `0-5cm`, `5-15cm`, `15-30cm`. |
@@ -463,6 +475,11 @@ bất kỳ bằng chứng nào sẽ được xử lý lại. Tham số `force_re
 | `ingest_run_id` | string ! | Run parser header. |
 | `parser_version` | string ! | Phiên bản parser header. |
 | `quality_status` | string ! | QA CRS, extent, band, nodata. |
+
+HydroSHEDS DIR v1.1 là raster nguồn: `property=flow_direction`, band-1 trỏ tới
+`hyd_as_dir_15s.tif` trong Raw ZIP. Checksum/URI giữ identity của toàn ZIP; grid 15s
+EPSG:4326, uint8, NoData 255 giữ nguyên. Đây không phải raster flow direction 30 m
+được dẫn xuất từ COP DEM.
 
 `flow_direction` và `flow_accumulation` nếu được tạo từ DEM phải có **object riêng và lineage tới DEM đầu vào**; không ép chúng thành một số trên mỗi basin. Nếu việc tạo raster derived thuộc Silver, ghi `processing_version` và output object ở bảng asset lineage tương ứng khi triển khai.
 

@@ -8,6 +8,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
+from pyproj import CRS
 from rasterio.enums import Resampling
 from rasterio.features import geometry_mask, geometry_window
 from rasterio.vrt import WarpedVRT
@@ -30,10 +31,21 @@ def _finite_summary(values: np.ndarray) -> tuple[float, float, float, float]:
     )
 
 
-def _metric_vrt(source: rasterio.io.DatasetReader, processing_crs: str) -> WarpedVRT:
-    config = load_feature_config()
-    if processing_crs != config.processing_crs:
-        raise ValueError(f"Task 15 terrain processing CRS must be {config.processing_crs}")
+def validate_terrain_grid(processing_crs: str, terrain_resolution_m: float) -> None:
+    """Slope distances require a projected CRS whose horizontal axes use metres."""
+    crs = CRS.from_user_input(processing_crs)
+    if not crs.is_projected or not crs.axis_info or any(
+        axis.unit_conversion_factor != 1.0 for axis in crs.axis_info[:2]
+    ):
+        raise ValueError("terrain CRS must be projected in metres, e.g. EPSG:32648")
+    if not np.isfinite(terrain_resolution_m) or terrain_resolution_m <= 0:
+        raise ValueError("terrain resolution must be finite and positive")
+
+
+def _metric_vrt(
+    source: rasterio.io.DatasetReader, processing_crs: str, terrain_resolution_m: float,
+) -> WarpedVRT:
+    validate_terrain_grid(processing_crs, terrain_resolution_m)
     if source.crs is None:
         raise ValueError("DEM must have a CRS")
     transform, width, height = calculate_default_transform(
@@ -42,7 +54,7 @@ def _metric_vrt(source: rasterio.io.DatasetReader, processing_crs: str) -> Warpe
         source.width,
         source.height,
         *source.bounds,
-        resolution=config.terrain_resolution_m,
+        resolution=terrain_resolution_m,
     )
     return WarpedVRT(
         source,
@@ -68,7 +80,7 @@ def _retain_metric_dem(dem: WarpedVRT, source_path: Path) -> Path | None:
     dataset_root = _dataset_root(source_path)
     if dataset_root is None:
         return None
-    destination = dataset_root / "derived" / "terrain" / f"{source_path.stem}_metric_30m.tif"
+    destination = dataset_root / "derived" / "terrain" / f"{source_path.stem}_{dem.crs.to_epsg()}_{dem.res[0]:g}m.tif"
     if destination.exists():
         return destination
     profile = dem.profile.copy()
@@ -81,13 +93,17 @@ def _retain_metric_dem(dem: WarpedVRT, source_path: Path) -> Path | None:
 
 
 def derive_terrain_features(
-    dem_path: Path, basins: gpd.GeoDataFrame, processing_crs: str
+    dem_path: Path, basins: gpd.GeoDataFrame, processing_crs: str,
+    *, terrain_resolution_m: float | None = None, retain_metric_dem: bool = True,
 ) -> pd.DataFrame:
-    """Calculate elevation and slope predictors, retaining one row per selected L10."""
+    """Calculate elevation and slope predictors, retaining one row per selected basin."""
+    if terrain_resolution_m is None:
+        terrain_resolution_m = load_feature_config().terrain_resolution_m
     selected = checked_basins(basins)
     records: list[dict[str, float | int]] = []
-    with rasterio.open(dem_path) as source, _metric_vrt(source, processing_crs) as dem:
-        _retain_metric_dem(dem, dem_path)
+    with rasterio.open(dem_path) as source, _metric_vrt(source, processing_crs, terrain_resolution_m) as dem:
+        if retain_metric_dem:
+            _retain_metric_dem(dem, dem_path)
         for basin in selected.itertuples(index=False):
             geometry = geometry_in_dataset_crs(basin.geometry, selected.crs, dem.crs)
             try:

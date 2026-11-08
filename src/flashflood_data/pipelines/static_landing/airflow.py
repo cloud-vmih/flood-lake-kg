@@ -33,6 +33,7 @@ from flashflood_data.storage.iceberg import SourceObjectInventory
 
 WRITER_POOL = "source_landing_writer"
 EXPECTED_SOURCE_IDS = (
+    "hydrosheds_dir_15s_v11_as",
     "sonla_admin_2025",
     "gadm_vnm_4_1",
     "hydrobasins_v1c",

@@ -10,6 +10,9 @@ from flashflood_data.catalog.models import SourceFile, SourceSpec
 from flashflood_data.pipelines.static_landing.adapters.base import SourceAdapter
 
 _ADAPTER_TARGETS: Final[dict[str, tuple[str, str]]] = {
+    "hydrosheds_direction": (
+        "flashflood_data.pipelines.static_landing.adapters.hydrosheds", "HydroShedsDirectionAdapter",
+    ),
     "existing": ("flashflood_data.pipelines.static_landing.adapters.existing", "ExistingAdapter"),
     "admin_current": (
         "flashflood_data.pipelines.static_landing.adapters.admin",
