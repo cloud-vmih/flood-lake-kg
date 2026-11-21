@@ -27,6 +27,7 @@ BRONZE_KEYS: dict[str, tuple[str, ...]] = {
     "osm_feature_raw": ("osm_type", "osm_id"),
     "raster_coverage": ("band_or_layer",),
     "historical_event_raw": ("source_record_id",),
+    "news_article_raw": ("article_key",),
     "weather_raster_slice": (
         "source_grid_version",
         "spatial_scope_id",
@@ -293,6 +294,30 @@ _DEFINITIONS = {
         parser_version string !
         quality_status string !
     """,
+    ("bronze", "news_article_raw"): """
+        object_id string !
+        article_key string !
+        source_id string !
+        publisher_id string !
+        requested_url string !
+        final_url string !
+        canonical_url string !
+        title string ?
+        article_text string !
+        text_checksum string !
+        published_at_raw string ?
+        published_at timestamp ?
+        author_raw string ?
+        extraction_scope string !
+        keyword_hits_json json !
+        triage_status string !
+        triage_reason string ?
+        retrieved_at timestamp !
+        extractor_version string !
+        triage_policy_version string !
+        ingest_run_id string !
+        quality_status string !
+    """,
     ("bronze", "weather_raster_slice"): """
         slice_id string !
         object_id string !
@@ -315,6 +340,109 @@ _DEFINITIONS = {
         available_at timestamp ?
         ingest_run_id string !
         parser_version string !
+        quality_status string !
+    """,
+    ("silver", "source_document"): """
+        document_id string !
+        document_version string !
+        document_type string !
+        source_id string !
+        source_record_id string ?
+        article_key string ?
+        object_id string !
+        source_revision string !
+        title string ?
+        content_text string !
+        content_text_checksum string !
+        source_fields_json json ?
+        source_url string ?
+        published_at timestamp ?
+        retrieved_at timestamp !
+        is_current boolean !
+        normalization_version string !
+        quality_status string !
+    """,
+    ("silver", "flood_event_mention"): """
+        mention_id string !
+        document_id string !
+        document_version string !
+        source_record_id string ?
+        evidence_start long !
+        evidence_end long !
+        evidence_text_hash string !
+        evidence_text string !
+        event_type string !
+        observed boolean !
+        start_time timestamp ?
+        end_time timestamp ?
+        time_precision string !
+        time_text string ?
+        place_text string ?
+        admin_id string ?
+        admin_snapshot_id long ?
+        geometry_wkb binary ?
+        geometry_kind string ?
+        crs string ?
+        footprint_verified boolean !
+        severity string ?
+        casualties long ?
+        affected_population long ?
+        damage_value double ?
+        damage_unit string ?
+        raw_facts_json json !
+        extractor_name string !
+        extractor_version string !
+        gazetteer_version string !
+        confidence double !
+        review_status string !
+        quality_status string !
+        quality_rule_ids list_string !
+    """,
+    ("silver", "observed_flood_event"): """
+        flood_event_id string !
+        event_revision int !
+        canonical_payload_hash string !
+        event_type string !
+        start_time timestamp ?
+        end_time timestamp ?
+        time_precision string !
+        admin_id string ?
+        geometry_wkb binary ?
+        geometry_kind string ?
+        crs string ?
+        footprint_verified boolean !
+        severity string ?
+        casualties long ?
+        affected_population long ?
+        damage_value double ?
+        damage_unit string ?
+        fact_resolution_json json !
+        review_status string !
+        is_current boolean !
+        match_policy_version string !
+        merge_policy_version string !
+        quality_status string !
+    """,
+    ("silver", "event_evidence"): """
+        flood_event_id string !
+        event_revision int !
+        mention_id string !
+        evidence_role string !
+        match_confidence double !
+        match_policy_version string !
+        quality_status string !
+    """,
+    ("silver", "event_basin"): """
+        flood_event_id string !
+        event_revision int !
+        basin_id string !
+        basin_version string !
+        relation_type string !
+        method string !
+        method_version string !
+        confidence double !
+        affected_area_km2 double ?
+        footprint_verified boolean !
         quality_status string !
     """,
     ("silver", "dim_basin"): """

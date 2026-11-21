@@ -23,7 +23,24 @@ class MetaRecorder:
         existing = self.store.get_meta_row(identifier, key)
         if existing is not None:
             if existing != dict(row):
-                raise ValueError(f"conflicting immutable Meta registry entry: {identifier[1]}")
+                # The static→shared metadata move preserved these two policies
+                # byte-for-byte (commit 68c37dd). Keep legacy immutable rows;
+                # accept only their exact relocated references as equivalent.
+                aliases = {
+                    "config/meta/static.yaml#policies.access.bootstrap-root-only": "config/shared/metadata.yaml#policies.access.bootstrap-root-only",
+                    "config/meta/static.yaml#policies.retention.manual-review": "config/shared/metadata.yaml#policies.retention.manual-review",
+                }
+
+                def canonical(value):
+                    result = dict(value)
+                    if identifier[1] == "dataset_registry":
+                        for name in ("access_policy_ref", "retention_policy_ref"):
+                            if name in result:
+                                result[name] = aliases.get(result[name], result[name])
+                    return result
+
+                if canonical(existing) != canonical(row):
+                    raise ValueError(f"conflicting immutable Meta registry entry: {identifier[1]}")
             return None
         return self.store.upsert_meta_row(identifier, key_fields, row)
 

@@ -27,6 +27,7 @@ x-airflow-common: &airflow-common
     POLARIS_CLIENT_ID: ${POLARIS_CLIENT_ID:?run make lakehouse-init}
     POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET:?run make lakehouse-init}
     FLASHFLOOD_PROJECT_ROOT: /opt/flashflood
+    PYTHONPATH: /opt/flashflood/src
     FLASHFLOOD_STAGING_ROOT: /opt/airflow/staging
     MINIO_ENDPOINT: http://minio:9000
     MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run make lakehouse-init}
@@ -47,6 +48,8 @@ x-airflow-common: &airflow-common
   volumes:
     - ./airflow/dags:/opt/airflow/dags:ro,Z
     - ./airflow/plugins:/opt/airflow/plugins:ro,Z
+    - ./src:/opt/flashflood/src:ro,Z
+    - ./tools:/opt/flashflood/tools:ro,Z
     - ./dataset:/opt/flashflood/dataset:Z
     - ./config:/opt/flashflood/config:ro,Z
     - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:Z
@@ -393,7 +396,10 @@ services:
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?run make lakehouse-init}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
       AWS_REGION: us-east-1
+      PYTHONPATH: /opt/flashflood/src:/opt/spark/jobs
     volumes:
+      - ./src:/opt/flashflood/src:ro,Z
+      - ./spark/jobs:/opt/spark/jobs:ro,Z
       - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,Z
     ports:
       - "127.0.0.1:8082:8081"

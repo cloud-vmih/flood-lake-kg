@@ -9,6 +9,32 @@ import pytest
 from flashflood_data.shared.quality.models import QualityFinding
 
 
+def test_quarantine_frame_passes_sql_strings_to_spark_select_expr() -> None:
+    from flashflood_data.shared.spark.quality import build_quarantine_frame
+
+    class RejectedFrame:
+        columns = ("mention_id", "_dq_rejection_id", "_dq_rule_ids", "_dq_source_record_key")
+
+        def selectExpr(self, *expressions):
+            # PySpark interprets a tuple passed as one argument as a nested Java
+            # collection, which fails instead of publishing rejected evidence.
+            assert all(isinstance(expression, str) for expression in expressions)
+            return expressions
+
+    result = build_quarantine_frame(
+        RejectedFrame(),
+        pipeline_run_id="run-1",
+        target_dataset_id="silver.flood_event_mention",
+        quality_policy_id="flood-v1",
+        input_table="bronze.historical_event_raw",
+        input_snapshot_id=17,
+        parser_version="v1",
+        rejected_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert len(result) == 15
+    assert any("record_json" in expression for expression in result)
+
+
 def test_quality_plan_partitions_rules_and_builds_deterministic_rejection_id() -> None:
     from flashflood_data.shared.spark.quality import (
         SparkQualityRule,

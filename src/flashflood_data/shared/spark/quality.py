@@ -206,7 +206,7 @@ def quarantine_projection(
 
 def build_quarantine_frame(rejected: Any, **kwargs: Any) -> Any:
     """Project a rejected DataFrame to the shared quarantine Iceberg schema."""
-    return rejected.selectExpr(quarantine_projection(rejected.columns, **kwargs))
+    return rejected.selectExpr(*quarantine_projection(rejected.columns, **kwargs))
 
 
 def _failure(functions: Any, rule: SparkQualityRule) -> Any:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -40,6 +41,11 @@ def parse_events(
         record_id = (
             str(int(original_id))
             if isinstance(original_id, (int, float)) and float(original_id).is_integer()
+            else str(int(original_id.split(".", 1)[0]))
+            if isinstance(original_id, str) and re.fullmatch(r"\d+(?:\.0+)?", original_id.strip())
+            else original_id.strip()
+            if isinstance(original_id, str)
+            and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", original_id.strip())
             else f"row-{position}"
         )
         if record_id in keys:
@@ -47,9 +53,7 @@ def parse_events(
         keys.add(record_id)
         text = _native(attributes.get("Mô tả ngắn"))
         valid_time = _native(attributes.get("Ngày xảy ra"))
-        original_fields = {
-            str(name): _native(value) for name, value in attributes.items()
-        }
+        original_fields = {str(name): _native(value) for name, value in attributes.items()}
         rows.append(
             {
                 "object_id": object_id,

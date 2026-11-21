@@ -36,6 +36,9 @@ datasets:
   bronze.osm_feature_raw: "OSM node, way and relation features"
   bronze.raster_coverage: "Raster band and spatial coverage metadata"
   bronze.historical_event_raw: "Original structured historical flood evidence"
+  bronze.news_article_raw:
+    description: "Source-faithful full-text news revisions linked to immutable Raw responses"
+    quality_policy_id: bronze_flood_news-v1
   silver.dim_basin:
     description: "Canonical versioned L12 basin geometry, identity and Atlas metrics"
     quality_policy_id: silver_basin_topology-v1
@@ -48,6 +51,21 @@ datasets:
   silver.basin_feature_lineage:
     description: "Raw/derived object contributions to each basin static build"
     quality_policy_id: silver_static_features-v1
+  silver.source_document:
+    description: "Versioned source-faithful flood documents"
+    quality_policy_id: silver_flood_events-v1
+  silver.flood_event_mention:
+    description: "Flood mentions with document offsets and evidence hashes"
+    quality_policy_id: silver_flood_events-v1
+  silver.observed_flood_event:
+    description: "Canonical observed flood events with payload revisions"
+    quality_policy_id: silver_flood_events-v1
+  silver.event_evidence:
+    description: "Versioned event to mention evidence bridge"
+    quality_policy_id: silver_flood_events-v1
+  silver.event_basin:
+    description: "Event relations to explicit L12 basin versions"
+    quality_policy_id: silver_flood_events-v1
   quarantine.rejected_rows:
     description: "Row-level rejects retained with rule evidence for repair and replay"
     quality_policy_id: quarantine-row-rejection-v1

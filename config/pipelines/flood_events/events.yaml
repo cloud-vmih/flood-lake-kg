@@ -1,0 +1,17 @@
+pipeline_id: silver_flood_events
+contract_version: v1
+input_table: silver.flood_event_mention
+basin_table: silver.dim_basin
+event_table: silver.observed_flood_event
+evidence_table: silver.event_evidence
+basin_link_table: silver.event_basin
+revision_policy: canonical_payload_only_v1
+match_policy_version: v1
+merge_policy_version: v1
+basin_link_version: v1
+# Fixture defaults; calibrate with labeled pilot data before production.
+auto_match_threshold: 0.9
+auto_new_threshold: 0.3
+footprint_area_crs: EPSG:6933
+point_boundary_policy: covers
+quality_policy_path: config/quality/silver_flood_events.yaml

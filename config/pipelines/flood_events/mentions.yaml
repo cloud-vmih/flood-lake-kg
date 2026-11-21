@@ -1,0 +1,29 @@
+pipeline_id: flood_event_mentions
+contract_version: v1
+input_tables: [bronze.news_article_raw, bronze.historical_event_raw]
+# Approved current admin source; earlier event dates remain needs_review.
+admin_input_table: bronze.admin_boundary_raw
+admin_source_id: sonla_admin_2025
+admin_source_version: "2025-07-01"
+admin_valid_from: "2025-07-01T00:00:00+07:00"
+admin_name_fields: [a03_ten, ten_xa, TEN_XA, name, NAME_3]
+event_timezone: Asia/Ho_Chi_Minh
+document_table: silver.source_document
+mention_table: silver.flood_event_mention
+document_version_policy: normalized_content_and_source_revision_v1
+revision_policy_version: v1
+extractor_name: rules
+extractor_version: rules-v7
+gazetteer_version: v2
+batch_size: 100
+observed_events_only: true
+quality_policy_path: config/quality/silver_flood_events.yaml
+# Source checked on 2026-11-15. Each place is an admin reference, not a flood footprint.
+reviewed_locations:
+  - review_id: historical-25-named-places-v1
+    source_id: historical_flood_evidence_2020_2026
+    object_id: 283f36ee5735d4f231d2c02f2aae7a876995c3784c6f33626ce3106cb9d87801
+    source_record_id: "25"
+    content_text_checksum: f4b78ca3236784f21804ff35cea78c761b5e6bb1b6028fad2cabac0b38c66a15
+    source_url: https://baosonla.vn/xa-hoi/khan-truong-khac-phuc-thiet-hai-do-mua-lu-UEVkPNQHR.html
+    places: [xã Chiềng Sơ, xã Sông Mã]

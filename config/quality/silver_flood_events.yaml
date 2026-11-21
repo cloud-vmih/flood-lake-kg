@@ -1,0 +1,20 @@
+policy_name: silver_flood_events
+policy_version: v1
+layer: silver
+defaults:
+  published_quality_status: [passed, warning]
+rules:
+  - {rule_id: document_content_integrity, rule_version: v1, severity: fatal}
+  - {rule_id: event_business_key_unique, rule_version: v1, severity: fatal}
+  - {rule_id: mention_evidence_valid, rule_version: v1, severity: reject}
+  - {rule_id: mention_observed_flood, rule_version: v1, severity: reject}
+  - {rule_id: event_evidence_exists, rule_version: v1, severity: reject}
+  - {rule_id: event_basin_version_valid, rule_version: v1, severity: reject}
+  - {rule_id: affected_area_verified_footprint, rule_version: v1, severity: reject}
+  - {rule_id: mention_place_ambiguous, rule_version: v1, severity: warning}
+  - {rule_id: mention_time_unknown, rule_version: v1, severity: warning}
+  - {rule_id: event_fact_conflict, rule_version: v1, severity: warning}
+  - {rule_id: event_footprint_verified, rule_version: v1, severity: reject}
+  - {rule_id: event_footprint_area_consistent, rule_version: v1, severity: fatal}
+  - {rule_id: mention_geometry_unverified, rule_version: v1, severity: warning}
+  - {rule_id: mention_units_ambiguous, rule_version: v1, severity: warning}
