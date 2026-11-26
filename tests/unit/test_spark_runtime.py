@@ -77,6 +77,8 @@ def test_spark_master_and_worker_are_optional_private_and_bounded() -> None:
     assert worker["depends_on"]["spark-master"]["condition"] == "service_healthy"
     assert master["healthcheck"]
     assert worker["healthcheck"]
+    assert worker["environment"]["PYTHONPATH"] == "/opt/flashflood/src"
+    assert "./src:/opt/flashflood/src:ro,z" in worker["volumes"]
     assert "spark-master" in master["healthcheck"]["test"][-1]
 
 
@@ -96,7 +98,7 @@ def test_spark_submit_is_one_shot_and_receives_runtime_secrets() -> None:
     ]
     assert submit["environment"]["PYTHONPATH"] == "/opt/flashflood/src:/opt/spark/jobs"
     assert "./config:/opt/flashflood/config:ro,Z" in submit["volumes"]
-    assert "./src:/opt/flashflood/src:ro,Z" in submit["volumes"]
+    assert "./src:/opt/flashflood/src:ro,z" in submit["volumes"]
 
 
 def test_base_lakehouse_up_does_not_start_spark() -> None:

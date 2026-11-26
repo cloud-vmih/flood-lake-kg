@@ -4,6 +4,7 @@ pipeline_id: silver_weather_aggregation
 contract_version: "1.0"
 
 weather_table: bronze.weather_raster_slice
+source_object_table: meta.source_objects
 grid_table: silver.source_grid
 basin_table: silver.dim_basin
 weight_table: silver.grid_basin_weight

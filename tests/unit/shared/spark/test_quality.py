@@ -98,7 +98,13 @@ def test_quarantine_projection_matches_the_rejected_rows_contract() -> None:
     assert projection[-1].endswith("AS rejected_at")
 
 
-def test_quality_evaluates_all_rule_counts_in_one_spark_aggregation(monkeypatch) -> None:
+@pytest.mark.parametrize("counts,expected_status", [
+    ({"present": 0, "plausible": 1}, "warning"),
+    ({"present": None, "plausible": None}, "passed"),
+])
+def test_quality_evaluates_all_rule_counts_in_one_spark_aggregation(
+    monkeypatch, counts, expected_status,
+) -> None:
     from flashflood_data.shared.spark.quality import (
         SparkQualityRule,
         apply_quality_plan,
@@ -135,7 +141,7 @@ def test_quality_evaluates_all_rule_counts_in_one_spark_aggregation(monkeypatch)
 
     class Result:
         def collect(self):
-            return [{"present": 0, "plausible": 1}]
+            return [counts]
 
     class Frame:
         columns = ("basin_id",)
@@ -165,4 +171,4 @@ def test_quality_evaluates_all_rule_counts_in_one_spark_aggregation(monkeypatch)
     )
 
     assert frame.agg_calls == 1
-    assert outcome.quality_status == "warning"
+    assert outcome.quality_status == expected_status

@@ -207,11 +207,10 @@ def test_hydro_subset_bundle_records_scope_and_source_provenance(tmp_path: Path)
     members = sorted(path for path in source.parent.glob(f"{source.stem}.*") if path.is_file())
     aoi_path = paths.harmonized / "aoi" / "vietnam_hydrological_aoi.geoparquet"
     aoi_path.parent.mkdir(parents=True)
-    gpd.GeoDataFrame(
-        {"aoi": ["vietnam_hydrological_aoi"]},
-        geometry=[box(103.0, 20.0, 103.2, 20.2)],
-        crs="EPSG:4326",
-    ).to_parquet(aoi_path, index=False)
+    from flashflood_data.pipelines.study_area.aoi import StudyAreas, write_study_areas
+
+    geometry = box(103.0, 20.0, 103.2, 20.2)
+    write_study_areas(StudyAreas(*(geometry,) * 6), aoi_path.parent)
     record = _record(
         source,
         asset_id="hydro-l12",
@@ -239,9 +238,35 @@ def test_hydro_subset_bundle_records_scope_and_source_provenance(tmp_path: Path)
     assert item.selection["spatial_scope_id"].startswith("vietnam-l12-h1-")
     assert item.selection["source_feature_count"] == 3
     assert item.selection["selected_feature_count"] == 2
-    assert item.selection["selection_version"] == "vietnam-l12-h1-v1"
+    assert item.selection["selection_version"] == "vietnam-l12-h1-v2-coverage"
     assert item.source_archive_checksum == record.checksum
     assert len(str(item.selection["selected_hybas_ids_checksum"])) == 64
+    from flashflood_data.pipelines.static_landing.pipeline import StaticSourceLandingService
+
+    # Selection evidence is used in immutable object keys, so it must remain
+    # serializable by the actual publisher, including after a scope repair.
+    assert StaticSourceLandingService._object_key(item).endswith(item.filename)
+
+
+@pytest.mark.parametrize("source_id", ["worldpop_vnm_2025", "cop_dem_glo30_2024_1"])
+def test_acquisition_rejects_pending_aoi_bundle_before_provider_resolution(tmp_path, source_id):
+    from flashflood_data.pipelines.static_landing.acquisition import SourcePreconditionError
+
+    paths = ProjectPaths.discover(tmp_path)
+    aoi_dir = paths.harmonized / "aoi"
+    aoi_dir.mkdir(parents=True)
+    (aoi_dir / ".aoi_bundle_pending.json").write_text("{}")
+    context = SourceContext(
+        paths=paths,
+        catalog=object(),
+        study_area=StudyAreaConfig(),
+        environment=EnvironmentSettings(_env_file=None),
+        run_id="fixture",
+    )
+    policy = LandingSourcePolicy(source_id=source_id, mode="individual")
+    spec = SourceSpec(source_id=source_id, adapter="unused", version="1", license_id="fixture")
+    with pytest.raises(SourcePreconditionError, match="aoi_bundle_invalid"):
+        acquire_validated_assets(policy, spec, context, object())
 
 
 def test_soilgrids_selects_exact_canonical_scope(tmp_path: Path) -> None:

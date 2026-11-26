@@ -235,6 +235,190 @@ không phải benchmark A/B trên cùng input; không suy ra mức tăng tốc c
 cả 55 tháng. Run tiếp tục bình thường; toàn bộ backfill chưa hoàn tất tại thời
 điểm ghi nhận. Không đổi partition hay expire snapshot trong bản sửa này.
 
+## Weather coverage repair — 08/11/2026
+
+Pilot sửa AOI GSMaP chỉ một giờ nhưng nhánh retry ban đầu gọi lookup Bronze cho
+mọi object của nguồn. Đã lọc candidate metadata theo window, stream, product,
+version, cycle, semantic options và scope trước khi đọc cell evidence. Khi không
+có action, không gọi inventory/evidence lookup. Test xác nhận danh sách object ID
+truyền xuống query chỉ gồm candidate của batch.
+
+Pilot sau sửa: grid đã có mất 6,22 giây, plan retry mất thêm 19,72 giây và trả về
+0 object cần fetch. Vì lần trước đã commit Bronze nhưng audit lỗi khóa DQ, retry
+chủ động parse/audit cùng object; replay sau thành công trả `missing=0`,
+`reparse=[]`. Đây là phép đo một object trên catalog hiện có, không phải benchmark
+A/B hoặc cam kết thời gian mỗi timestamp trong batch lớn.
+
+Metrics của lần recovery ghi `parse=0,002s`, `bronze_commit=3,141s`,
+`audit_quality_results=2,749s`, `audit_lineage_edges=2,651s`,
+`audit_snapshot_ref=16,070s`, `audit_lifecycle_evidence=109,679s`.
+Tổng pilot recovery và replay là 220,65 giây. Nút thắt lifecycle còn tồn tại;
+không kết luận toàn pipeline đã nhanh chỉ vì lookup đã được thu hẹp. Đợt này
+không expire snapshot hoặc rewrite toàn bảng lifecycle để che chi phí còn lại.
+
+Pilot cũng phát hiện hai check readability/required variables dùng cùng khóa
+rule DQ. Đã tách `object_required_variables`; skip repair nay đòi đủ cell/time/
+variable **và** bằng chứng publish thành công. Có dữ liệu nhưng audit chưa xong
+sẽ hoàn tất lại audit bằng Raw hiện có, không tải provider lần nữa.
+
+## GSMaP Standard coverage repair — 15/11/2026
+
+**Baseline thực tế:** ba run campaign sequence 30/31/32, cùng giới hạn 24 object/run:
+
+| Task | Sequence 30 | Sequence 31 | Sequence 32 |
+| --- | ---: | ---: | ---: |
+| `continue_weather_repair` | 559,57 s | 512,05 s | 490,78 s |
+| `parse_bronze` | 179,41 s | 197,00 s | 191,50 s |
+| `fetch_missing_or_revised` | 97,68 s | 50,33 s | 85,26 s |
+| Toàn run | 15,79 phút | 14,69 phút | 14,71 phút |
+
+Nút thắt chính: mỗi continuation audit lại toàn phạm vi đã ingest từ 2020 đến
+12/2022 (25.920 window gốc), gồm đọc cell evidence Bronze và lifecycle. Lọc window
+bằng membership trên list cũng lặp nhiều lần. Chỉ tăng task song song không giải
+quyết bước điều phối này.
+
+**Thay đổi:**
+
+- `pipelines/weather_ingest/repair_campaign.py`: lưu `audit_cursor` vào control và
+  plan có checksum. Chỉ tiến qua prefix có đủ evidence; audit batch chưa xác minh
+  theo execution limit. Continuation vẫn chứng minh batch vừa xử lý trước khi tiến.
+- Cuối campaign vẫn đối soát toàn bộ inventory gốc; window thiếu/mất evidence sẽ
+  block hoặc mở batch sửa tiếp. Full audit chỉ enrich Raw/cache cho số action có
+  thể thực thi trong batch, tránh tải/index đồng loạt tất cả Raw bị lỗi.
+- `runtime.py`: eligibility dùng set; đọc Bronze/lifecycle theo candidate của
+  batch; GSMaP cap 168 object, ERA5 vẫn 1, IFS vẫn 24.
+- `cli/commands/weather_repair.py`: thêm `--next-batch-limit`. Campaign mới có
+  thể chọn `--limit 168`; default vẫn 24. Campaign gốc 24 dùng `--limit 24
+  --next-batch-limit 168` để tăng batch tương lai, không viết lại plan hay request.
+- Pools vẫn một writer mỗi bảng; fetch gom 24 object/task (tối đa 4 slot), Bronze
+  gom 96 object/task. Với 168 object Standard, thông thường có 7 task fetch và
+  2 task parse, thay vì 7 lượt DAG giới hạn 24. Không đổi phép tính dữ liệu/DQ.
+
+**Rollout:** build image Airflow, recreate ba service khi không có task
+running/queued, giữ GSMaP/ERA5 paused. Campaign
+`07f992841f8c4be2b2360ad46d2976a1` vẫn sequence 35, request limit 24; chỉ lưu
+`next_object_limit=168`. Plan `000035.json` giữ SHA-256
+`e515f099df39ca0a3b26e7d93228434f3606cd25bb449b7d377000222095caf1`;
+batch 35 vẫn chạy 24, batch chưa chuẩn bị tiếp theo dùng 168. Backup trước thay đổi:
+`dataset/lakehouse/staging/repairs/gsmap-perf-before-20261115T132552Z/`.
+Không unpause/trigger thêm run, không xóa dữ liệu, không đổi phạm vi campaign.
+
+**Kiểm chứng:** toàn bộ suite 1.001 passed, 2 skipped; có một warning NumPy đã có
+ở test subset. Ruff và review đã qua. Có test legacy plan, pilot limit 1, retry,
+crash giữa plan/control, missing evidence, final reconciliation và cap enrichment.
+Đo chỉ đọc 168 window tiếp theo (prefix sau plan hiện tại: 867): tổng **21,573 s**;
+`_coverage_evidence` 4,973 s, `_provider_cache_evidence` 4,036 s; metadata đã audit
+168 object, lập 168 action, chưa thực thi download/publish. Evidence tại
+`dataset/qa/gsmap_repair_performance_20261115.json`. Ba container có hash source
+khớp host, không có DAG import error và vẫn paused. So sánh này khác phạm vi với
+toàn task continuation baseline; chưa có số đo toàn run 168 object sau sửa nên
+chưa kết luận hệ số tăng tốc hoặc thời gian hoàn tất toàn campaign.
+
+## GSMaP repair worklist — 16/11/2026
+
+Bản kế tiếp tách audit chuẩn bị khỏi dispatch batch. Danh sách cần xử lý được
+lưu thành segment có checksum trên shared staging; mỗi batch có receipt sau khi
+xác minh Bronze/publication, không dùng offset làm bằng chứng hoàn tất. Campaign
+legacy chỉ chuyển ở ranh giới batch khi có yêu cầu migration tường minh.
+
+Phạm vi tối ưu là discovery và lập danh sách thiếu lặp lại. Fetch, scope, parser,
+Iceberg writer và quy tắc DQ giữ nguyên. Audit cuối vẫn đối soát toàn phạm vi theo
+chunk và tạo generation bổ sung khi phát hiện thiếu. Snapshot chuẩn bị được pin
+riêng từng bảng; không coi metadata nhiều bảng là transaction xuyên bảng.
+
+Các phase cần đo: `preparation`, `batch_precheck`, `fetch`, `register_raw_and_meta`,
+`parse_bronze`, `batch_proof`, `receipt_commit`, `continuation`, `reconciliation`.
+Không dùng số đo 21,573 giây của audit cursor trước đó làm số đo worklist mới.
+Kiểm chứng: full suite **1.051 passed, 2 skipped**, một warning NumPy có sẵn;
+Ruff và independent review qua. Test integration chạy ba batch với actual local
+SQL/Iceberg publication rows, receipt/replay/đối soát, cho cả config Standard và
+NOW. Đây là dữ liệu tổng hợp, không phải benchmark tải/parse provider.
+
+Pilot catalog thật: audit sáu window đầu ngày 01/01/2020 mất **27,661 giây**,
+đủ sáu window, pending 0, không tải payload và không ghi Raw/Bronze. Control
+pilot nằm riêng ở `staging/repairs/worklist-readonly-pilot-20261116/`, không thay
+production campaign. Đây là đo chuẩn bị trên phạm vi nhỏ, bao gồm overhead đọc
+inventory; không ngoại suy tuyến tính theo số window.
+
+Đã build/recreate ba service Airflow khi không có task chạy, hash code khớp host,
+không lỗi import; GSMaP/ERA5 vẫn paused. Campaign thật vẫn giữ ID và sequence 47,
+request limit 24, batch limit 168; plan 47 giữ checksum cũ. Đã lưu
+`migration_pending=true`: sau khi batch 47 có proof thành công mới chuẩn bị
+worklist và chuyển mode. Chưa chuyển mode/trigger/unpause hoặc chạy toàn queue.
+Evidence: `dataset/qa/weather_repair_worklist_20261116.json`.
+Chưa có benchmark toàn campaign worklist trên dữ liệu thực tế ở mục này.
+
+## GSMaP worklist — số đo production sau chuyển mode, 16/11/2026
+
+Worklist chuyển thành công sau batch47; batch48–50 success, batch51 đang chạy
+ở lần kiểm tra. Queue generation0 ban đầu23.037 mục, offset504 xác nhận ba batch
+168 mục đã hoàn tất. Control error null. Không can thiệp run đang chạy.
+
+So cùng batch limit168 (khác window, không phải A/B cùng input):
+
+| Nhóm | Run | Tổng run | Continuation |
+| --- | --- | --- | --- |
+| Cursor trước worklist |43/44/45|849/839/833 s|54,7/57,1/56,1 s|
+| Worklist |48/49/50|862/900/890 s|62,9/61,1/68,1 s|
+
+Trung bình tổng run14,01 phút trước và14,73 phút sau: **chưa thấy tăng tốc**,
+sau cao hơn khoảng5,2% trên các mẫu này. Không quy chênh lệch hoàn toàn cho code
+vì input/window/catalog/network khác nhau. Chuẩn bị worklist lần đầu647,913 s
+(~10,8 phút), thực hiện một lần trong continuation batch47. Không dùng tổng elapsed
+batch47 làm benchmark vì run này còn bị pause/recreate trong quá trình triển khai.
+
+Nút thắt đo được tại batch50: hai parse task96 và72 objects, tổng phase204,401 và
+213,022 s. Parse payload chỉ0,075 và0,060 s; downloadRaw0,138 và0,115 s; commit
+Bronze4,969 và4,701 s. **audit_lifecycle_evidence153,363 và160,247 s**,
+khoảng75% thời gian nội bộ hai task, là điểm cần tối ưu tiếp. Task span parse toàn
+batch423,5 s (~7,1 phút), Raw/meta178,2 s (~3 phút), fetch span112,4 s (~1,9 phút).
+Các span có thể overlap, không cộng máy móc để suy total.
+
+Worklist đã loại discovery lặp nhưng vẫn xác minh current batch và resolve Raw/cache
+của batch tiếp; continuation thực tế vẫn khoảng1 phút. Thành quả thông lượng do
+24→168 object/run ở đợt trước không được gán cho worklist mới.
+
+Evidence: `dataset/qa/gsmap_worklist_performance_observed_20261116.json` và Airflow
+logs batch47–50. Chỉ đo/ghi nhận, chưa sửa code hoặc restart task trong lượt này.
+
+## Lifecycle audit — đọc code và probe chỉ đọc 16/11/2026
+
+`mark_bronze_evidence_many` đã batch một commit, không phải96commit. Nó đọc trạng
+thái hiện có bằng object IDs, cập nhật snapshot/quality/lineage/checked_at rồi gọi
+upsert. `_upsert_keyed_rows` đọc lại keys và dùng `table.overwrite` khi row thay đổi.
+
+Probe tại snapshot2877843403390006817: lấy96IDs từ receipt batch50, tổng898 data
+files; predicateIn(object_id) lập kế hoạch554 files chứa29.132 records (toàn bảng
+29.476 records). Đây là số records của các file được chọn, không phải số rows
+thực tế đã decode hoặc tổng byte đọc. Query trả đúng96rows, không lỗi lọc.
+Plan metadata2,677s, read selected query3,626s. File pruning theo batch key kém.
+
+So với153–160s phase lifecycle mỗi parse task, lần đọc probe hiện tại chỉ vài giây;
+code xác nhận có read-before-upsert và overwrite sau đó. Chi phí rewrite/overwrite
+là nghi phạm chính nhưng chưa đo tách riêng overwrite planning/read/rewrite/commit
+trên batch production, và probe dùng snapshot/input khác. Không kết luận chính
+xác phần trăm thời gian thuộc từng bước write khi chưa có instrumentation.
+
+Evidence `dataset/qa/lifecycle_read_probe_20261116.json`. Không ghi bảng hoặc sửa
+DAG trong lượt kiểm tra.
+
+## River hydrologic DEM — 17/11/2026
+
+Kernel mới build metric routing domain một lần và reuse artifact theo content
+signature; không conditioning từng reach/partition. Input archive Raw checksum
+và extracted raster checksum được giữ riêng. Single native Spark partition,
+array preflight default128MiB, one-thread Numba/OMP, JIT cache riêng ghi được.
+
+Pilot thật hai tile,14reach/15node: domain61,3MB array estimate, native process
+RSS peak394,5MB trên host. Cold62,5s, matching parameter variants sau1,9–2,5s khi
+reuse routing. Không coi là ETA toàn Sơn La; total RSS JVM/container khác native
+RSS và domain completeness vẫn local_to_domain. Cả9 tổ hợp chưa có assignment
+full-component đủ tin cậy, giữ null/quality reasons; không hạ QA để chứng minh tốc độ.
+
+Spark smoke trên image Python3.10 đã phát hiện thiếu Shapely và cache JIT root-owned;
+đã pin Shapely và tách cache build/runtime, kiểm lại worker ở container riêng.
+Chưa restart gateway/worker phục vụ job khác, không trigger/publish production.
+
 ## Mẫu bổ sung cho DAG tiếp theo
 
 Sao chép mục này khi có tối ưu mới; ghi rõ baseline và thay đổi nào thực sự được đo.

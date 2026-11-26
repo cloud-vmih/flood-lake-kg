@@ -1,0 +1,24 @@
+policy_name: silver_road_network
+policy_version: v1
+layer: silver
+defaults:
+  published_quality_status: [passed, warning]
+rules:
+  - {rule_id: road_osm_way_identity_valid, rule_version: v1, severity: reject}
+  - {rule_id: road_osm_oneway_supported, rule_version: v1, severity: reject}
+  - {rule_id: road_osm_geometry_valid, rule_version: v1, severity: reject}
+  - {rule_id: road_osm_crs_supported, rule_version: v1, severity: reject}
+  - {rule_id: road_node_key, rule_version: v1, severity: fatal}
+  - {rule_id: road_node_geometry, rule_version: v1, severity: fatal}
+  - {rule_id: road_edge_key, rule_version: v1, severity: fatal}
+  - {rule_id: road_edge_geometry, rule_version: v1, severity: fatal}
+  - {rule_id: road_edge_metrics_valid, rule_version: v1, severity: fatal}
+  - {rule_id: road_edge_nodes_exist, rule_version: v1, severity: fatal}
+  - {rule_id: road_edge_travel_time_available, rule_version: v1, severity: warning}
+  - {rule_id: road_edge_grade_clear, rule_version: v1, severity: warning}
+  - {rule_id: road_basin_key, rule_version: v1, severity: fatal}
+  - {rule_id: road_basin_nonempty, rule_version: v1, severity: fatal}
+  - {rule_id: road_basin_references_exist, rule_version: v1, severity: fatal}
+  - {rule_id: road_basin_ratio_valid, rule_version: v1, severity: fatal}
+  - {rule_id: road_basin_total_ratio_consistent, rule_version: v1, severity: warning}
+  - {rule_id: road_basin_coverage, rule_version: v1, severity: warning}

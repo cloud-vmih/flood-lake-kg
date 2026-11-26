@@ -84,6 +84,191 @@ def weather_business_key_sql(alias: str) -> str:
             expression = f"CAST({expression} AS INT)"
         fields.extend((f"'{name}'", expression))
     return (
-        f"sha2(to_json(named_struct({', '.join(fields)}), "
-        "map('ignoreNullFields', 'false')), 256)"
+        f"sha2(to_json(named_struct({', '.join(fields)}), map('ignoreNullFields', 'false')), 256)"
     )
+
+
+# Revisions are immutable identities. None of the hash fields is an ordering key.
+_REVISION_GROUP = (
+    "source_id",
+    "source_product",
+    "source_grid_version",
+    "spatial_scope_id",
+    "source_cycle_id",
+    "model_run_time",
+    "valid_time",
+    "window_start",
+    "window_end",
+    "variable",
+    "vertical_level",
+)
+
+
+def select_coverage_revision_records(records, required_indices):
+    """Reference selector for small audited fixtures and repair evidence.
+
+    Missing digest is permitted only because actual cells are checked. Supersets
+    are cropped and aligned to the local requirement before deaccumulation.
+    Scientific nodata never changes spatial eligibility or revision authority.
+    """
+    required = sorted(set(required_indices))
+    if not required or len(required) != len(required_indices):
+        raise ValueError("required cell indices are empty or duplicated")
+    records = tuple(records)
+    superseded = {row.get("supersedes_object_id") for row in records}
+    grouped = {}
+    for source in records:
+        indices, values = source["cell_indices"], source["values"]
+        if len(set(indices)) != len(indices):
+            raise ValueError("duplicate weather cell indices")
+        if len(indices) != len(values):
+            raise ValueError("weather arrays differ in length")
+        if (not set(required) <= set(indices) or source.get("superseded_by_object_id")
+                or source.get("object_id") in superseded):
+            continue
+        row = dict(source)
+        by_index = dict(zip(indices, values, strict=True))
+        row.update(cell_indices=required, values=[by_index[index] for index in required])
+        key = tuple(row.get(field) for field in _REVISION_GROUP)
+        grouped.setdefault(key, []).append(row)
+    selected = []
+    for rows in grouped.values():
+
+        def authority(row):
+            issued, retrieved = row.get("provider_issued_at"), row.get("retrieved_at")
+            return (issued is not None, issued, retrieved is not None, retrieved)
+
+        best = max(map(authority, rows))
+        winners = [row for row in rows if authority(row) == best]
+        if len({json.dumps(row["values"], allow_nan=True) for row in winners}) > 1:
+            raise ValueError("ambiguous equally authoritative weather revisions")
+        selected.append(min(winners, key=lambda row: row["slice_id"]))
+    return selected
+
+
+def required_coverage_cells(spark, grid, weights, basins, config):
+    """Resolve local cells from positive-area weights for the pinned basin set."""
+    from pyspark.sql import functions as f
+
+    from flashflood_data.pipelines.silver_weather.weights import build_grid_basin_weights
+
+    # Derive the requirement from pinned geometry, even when the historical
+    # weight table is incomplete. The separate weight application persists
+    # missing rows before these values may be published.
+    weights = build_grid_basin_weights(spark, grid, basins, config)
+    local_weights = weights.join(
+        basins.select("basin_id", "basin_version").distinct(),
+        on=["basin_id", "basin_version"],
+        how="inner",
+    ).filter(
+        (f.col("geometry_processing_version") == config.geometry_processing_version)
+        & (f.col("intersection_area_m2") > 0)
+    )
+    result = (
+        grid.join(
+            local_weights.select("source_id", "source_grid_version", "source_grid_id").distinct(),
+            on=["source_id", "source_grid_version", "source_grid_id"],
+            how="inner",
+        )
+        .groupBy("source_id", "source_grid_version")
+        .agg(f.sort_array(f.collect_set("cell_index")).alias("required_indices"))
+    )
+
+    return result.withColumn("selection_version", f.lit("cell-selection-v1")).withColumn("required_cell_count", f.size("required_indices")).withColumn(
+        "cell_selection_digest", f.sha2(f.to_json(f.struct(
+            f.col("required_indices").alias("cell_indices"),
+            f.col("source_grid_version"),
+        )), 256)
+    )
+
+
+def select_coverage_revisions(spark, bronze, source_objects, requirements):
+    """Select pinned metadata-authoritative, spatially complete slices lazily.
+
+    ``requirements`` contains actual local ``required_indices`` for each grid.
+    A digest/count label never substitutes for this set comparison. Ranking is
+    performed before normalization and keeps products and model cycles apart.
+    """
+    from uuid import uuid4
+
+    views = [f"coverage_revision_{uuid4().hex}" for _ in range(3)]
+    created = []
+    columns = [name for name in bronze.columns if name not in {"cell_indices", "values"}]
+    partition = ", ".join(f"s.{name}" for name in _REVISION_GROUP)
+    output = ", ".join(f"s.{name}" for name in columns)
+    try:
+        for view, frame in zip(views, (bronze, source_objects, requirements), strict=True):
+            frame.createOrReplaceTempView(view)
+            created.append(view)
+        return spark.sql(f"""
+            WITH eligible AS (
+                SELECT b.*, r.required_indices,
+                       CAST(m.provider_issued_at AS TIMESTAMP) AS authority_issued,
+                       m.retrieved_at AS authority_retrieved,
+                       transform(r.required_indices,
+                           i -> element_at(map_from_arrays(b.cell_indices, b.values), i))
+                           AS aligned_values
+                FROM {views[0]} b
+                INNER JOIN {views[1]} m ON b.object_id = m.object_id
+                LEFT ANTI JOIN {views[1]} replacement
+                  ON get_json_object(replacement.provider_metadata_json,
+                                     '$.supersedes_object_id') = b.object_id
+                 AND replacement.status = 'available'
+                INNER JOIN {views[2]} r ON b.source_id = r.source_id
+                    AND b.source_grid_version = r.source_grid_version
+                WHERE size(array_except(r.required_indices, b.cell_indices)) = 0
+                  AND size(r.required_indices) > 0
+                  AND m.status = 'available'
+                  AND get_json_object(m.provider_metadata_json,
+                                      '$.superseded_by_object_id') IS NULL
+                  AND assert_true(size(b.cell_indices) = size(b.values),
+                                  'weather arrays differ in length') IS NULL
+                  AND assert_true(size(array_distinct(b.cell_indices)) = size(b.cell_indices),
+                                  'duplicate weather cell indices') IS NULL
+            ), authoritative AS (
+                SELECT s.*, DENSE_RANK() OVER (
+                    PARTITION BY {partition}
+                    ORDER BY authority_issued DESC NULLS LAST,
+                             authority_retrieved DESC NULLS LAST
+                ) AS authority_rank
+                FROM eligible s
+            ), tied AS (
+                SELECT s.*,
+                       SIZE(COLLECT_SET(to_json(aligned_values)) OVER (
+                           PARTITION BY {partition})) AS distinct_values,
+                       ROW_NUMBER() OVER (PARTITION BY {partition} ORDER BY slice_id) AS tie_rank
+                FROM authoritative s WHERE authority_rank = 1
+            )
+            SELECT {output}, s.required_indices AS cell_indices,
+                   s.aligned_values AS values
+            FROM tied s WHERE tie_rank = 1
+              AND assert_true(distinct_values = 1,
+                              'ambiguous equally authoritative weather revisions') IS NULL
+        """)
+    finally:
+        for view in reversed(created):
+            spark.catalog.dropTempView(view)
+
+
+def active_weather_observations(observations, selected_slices):
+    """Resolve durable historical observations through an explicit selected slice set."""
+    return observations.join(
+        selected_slices.selectExpr("slice_id AS source_slice_id").distinct(),
+        on="source_slice_id",
+        how="left_semi",
+    )
+
+
+def assert_coverage_groups(weather, selected):
+    """A repaired month cannot certify success while a logical input group is missing."""
+    from pyspark.sql import functions as f
+
+    def keys(frame):
+        return frame.select(
+            f.to_json(f.struct(*_REVISION_GROUP), options={"ignoreNullFields": "false"}).alias(
+                "logical_key"
+            )
+        ).distinct()
+
+    if keys(weather).join(keys(selected), on="logical_key", how="left_anti").limit(1).count():
+        raise ValueError("weather coverage repair lacks an eligible logical source slice")

@@ -40,6 +40,24 @@ datasets:
   silver.basin_edge:
     description: "Directed downstream relationship and routing order for each basin version"
     quality_policy_id: silver_basin_topology-v1
+  silver.dim_river_reach:
+    description: "Canonical full HydroRIVERS reach geometry and source identity per network version"
+    quality_policy_id: silver_river_network-v1
+  silver.river_reach_edge:
+    description: "Provider-directed reach connectivity with cycle and boundary quality evidence"
+    quality_policy_id: silver_river_network-v1
+  silver.river_basin:
+    description: "Metric overlap of river reaches with versioned hydrological basins"
+    quality_policy_id: silver_river_network-v1
+  silver.dim_road_node:
+    description: "Versioned endpoints and junctions of the road graph"
+    quality_policy_id: silver_road_network-v1
+  silver.dim_road_edge:
+    description: "Versioned OSM road segments with direction and crossing evidence"
+    quality_policy_id: silver_road_network-v1
+  silver.road_basin:
+    description: "Positive metric overlap of road edges with versioned hydrological basins"
+    quality_policy_id: silver_road_network-v1
   silver.grid_basin_weight:
     description: "Versioned area overlap between source-grid cells and L12 basins"
     quality_policy_id: silver-weather-v1

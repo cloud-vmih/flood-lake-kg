@@ -43,6 +43,7 @@ class WeatherAggregationConfig(BaseModel):
     pipeline_id: Literal["silver_weather_aggregation"]
     contract_version: str
     weather_table: Literal["bronze.weather_raster_slice"]
+    source_object_table: Literal["meta.source_objects"] = "meta.source_objects"
     grid_table: Literal["silver.source_grid"]
     basin_table: Literal["silver.dim_basin"]
     weight_table: Literal["silver.grid_basin_weight"]

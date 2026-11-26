@@ -60,3 +60,27 @@ def test_national_hydrological_aoi_adds_one_direct_upstream_hop(
     assert areas.vietnam_hydrological.symmetric_difference(
         l10_chain.geometry.union_all()
     ).area == pytest.approx(0.0, abs=1e-12)
+
+
+def test_required_local_basins_are_retained_and_geometry_repaired():
+    from shapely.geometry import Polygon
+
+    from flashflood_data.pipelines.study_area.hydro import merge_required_basins
+
+    local = gpd.GeoDataFrame(
+        {"HYBAS_ID": [2], "NEXT_DOWN": [0]},
+        geometry=[Polygon([(104, 20), (105, 21), (104, 21), (105, 20), (104, 20)])],
+        crs=4326,
+    )
+    national = gpd.GeoDataFrame(
+        {"HYBAS_ID": [1], "NEXT_DOWN": [0]}, geometry=[box(103, 20, 104, 21)], crs=4326
+    )
+    merged = merge_required_basins(national, local)
+    assert merged.HYBAS_ID.tolist() == [1, 2]
+    assert not merged.HYBAS_ID.duplicated().any()
+    areas = build_study_areas(
+        box(104, 20, 104.1, 20.1), local, box(103, 20, 104, 21), national, StudyAreaConfig()
+    )
+    assert areas.hydrological.is_valid
+    assert areas.vietnam_hydrological.is_valid
+    assert areas.hydrological.difference(areas.vietnam_hydrological).area < 1e-12

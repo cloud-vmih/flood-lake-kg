@@ -53,9 +53,10 @@ def test_shared_factory_exposes_landing_raw_and_bronze_boundaries() -> None:
     assert "bronze_task_batch_size" in source
     assert '.expand(planned_document=plan["missing"])' not in source
     assert (
-        '@task(retries=0, trigger_rule="none_failed")\n    def verify_contiguous_coverage' in source
+        '@task(retries=0, trigger_rule="none_failed_min_one_success")\n    def verify_contiguous_coverage'
+        in source
     )
-    assert "@task(retries=0, outlets=[WEATHER_BRONZE_ASSET])" in source
+    assert "outlets=[WEATHER_BRONZE_ASSET]" in source
     assert "weather_bronze_updated" in source
     assert "outlets=" in source
     assert 'pool="weather_fetch"' in source
@@ -93,3 +94,41 @@ def test_cleanup_waits_for_every_mapped_raw_registration() -> None:
     }
 
     assert "registered >> [raw_cleanup, staging_cleanup]" in dependencies
+
+
+def test_repair_uses_existing_factory_and_actual_grid_writer_pool():
+    source = (ROOT / "src/flashflood_data/pipelines/weather_ingest/airflow.py").read_text()
+    tree = ast.parse(source)
+    writer = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "ensure_source_grid"
+    )
+    assert any(
+        isinstance(decorator, ast.Call)
+        and any(
+            keyword.arg == "pool"
+            and isinstance(keyword.value, ast.Constant)
+            and keyword.value.value == "weather_bronze_writer"
+            for keyword in decorator.keywords
+        )
+        for decorator in writer.decorator_list
+    )
+    assert "repair_plan_uri" in source
+    assert "object_limit" in source
+    assert "coverage_repair" in source
+
+
+def test_campaign_continuation_preserves_success_dependencies_and_source_identity():
+    source = (ROOT / "src/flashflood_data/pipelines/weather_ingest/airflow.py").read_text()
+    tree = ast.parse(source)
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+    for name in ("finalize_weather_run", "continue_weather_repair"):
+        decorators = [ast.unparse(item) for item in functions[name].decorator_list]
+        assert not any("all_done" in item or "none_failed" in item for item in decorators)
+    assert "finalized = finalize_weather_run(bronze_result, raw_cleanup, staging_cleanup)" in source
+    assert "continue_weather_repair(plan, finalized, weather_run_id)" in source
+    assert "continuation_spec=continuation" in source
+    assert "trigger_dag_id=dag_id" in source
+    assert "batch_sequence" in source
+    assert "auto_continue" in source

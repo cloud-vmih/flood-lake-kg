@@ -3,7 +3,8 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from airflow.exceptions import AirflowFailException
+from airflow.exceptions import AirflowFailException, AirflowSkipException
+from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import Asset, dag, get_current_context, task, task_group
 
 from flashflood_data.core.paths import ProjectPaths
@@ -20,11 +21,37 @@ from flashflood_data.pipelines.weather_ingest.planner import (
     batch_documents,
     verify_weather_outcomes,
 )
+from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaignActive
 from flashflood_data.pipelines.weather_ingest.runtime import build_weather_runtime
 from flashflood_data.shared.batching import batch_object_refs
 from flashflood_data.shared.quality import DataQualityBlock
 
 WEATHER_BRONZE_ASSET = Asset("iceberg://flood_lakehouse/bronze/weather_bronze_updated")
+
+
+class RepairCampaignTriggerOperator(TriggerDagRunOperator):
+    """Trigger only an explicit durable successor, skipping completed campaigns."""
+
+    template_fields = (*TriggerDagRunOperator.template_fields, "continuation_spec")
+
+    def __init__(self, *, continuation_spec, **kwargs):
+        super().__init__(
+            reset_dag_run=False,
+            skip_when_already_exists=True,
+            wait_for_completion=False,
+            **kwargs,
+        )
+        self.continuation_spec = continuation_spec
+
+    def execute(self, context):
+        spec = self.continuation_spec
+        if not spec["trigger"]:
+            raise AirflowSkipException("Weather repair has no successor batch")
+        if not spec.get("trigger_run_id") or not isinstance(spec.get("conf"), dict):
+            raise ValueError("Weather repair successor requires durable run ID and conf")
+        self.trigger_run_id = spec["trigger_run_id"]
+        self.conf = spec["conf"]
+        return super().execute(context)
 
 
 def build_project_weather_dag(dag_id: str, config_filename: str):
@@ -48,7 +75,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
     def register_dynamic_registry() -> dict[str, int]:
         return build_weather_runtime(config_path).register_meta()
 
-    @task(retries=2)
+    @task(retries=2, pool="weather_bronze_writer")
     def ensure_source_grid() -> dict[str, object]:
         return build_weather_runtime(config_path).ensure_source_grid().to_document()
 
@@ -70,9 +97,28 @@ def build_weather_dag(dag_id: str, config_path: Path):
         requested_end: str,
         requested_limit: str,
         grid_document: dict[str, object],
+        repair_plan_uri: str,
+        auto_continue: object,
+        campaign_id: str,
+        batch_sequence: str,
+        weather_run_id: str,
     ) -> dict[str, object]:
         grid = GridRegistration.from_document(grid_document)
-        return build_weather_runtime(config_path).plan_document(
+        runtime = build_weather_runtime(config_path)
+        if _boolean(auto_continue):
+            if mode != "coverage_repair" or not campaign_id:
+                raise ValueError("Auto continuation requires a coverage repair campaign")
+            return runtime.repair_campaign_plan(
+                campaign_id=campaign_id,
+                batch_sequence=int(batch_sequence),
+                run_id=weather_run_id,
+                grid=grid,
+            )
+        try:
+            runtime.assert_no_active_repair_campaign()
+        except RepairCampaignActive as error:
+            raise AirflowSkipException(str(error)) from error
+        return runtime.plan_document(
             cursors,
             safe_ends,
             mode=mode,
@@ -80,6 +126,8 @@ def build_weather_dag(dag_id: str, config_path: Path):
             requested_end=requested_end,
             requested_limit=requested_limit,
             spatial_scope_id=grid.scope_id,
+            grid_registration=grid,
+            repair_plan_uri=repair_plan_uri,
         )
 
     @task(retries=0)
@@ -246,7 +294,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
             )
         return results
 
-    @task(retries=0, trigger_rule="none_failed")
+    @task(retries=0, trigger_rule="none_failed_min_one_success")
     def verify_contiguous_coverage(
         plan: dict[str, object], outcomes: list[list[dict[str, object]]]
     ) -> list[dict[str, object]]:
@@ -263,11 +311,14 @@ def build_weather_dag(dag_id: str, config_path: Path):
         _landing_result: dict[str, object], force_reprocess: object
     ) -> list[dict[str, object]]:
         runtime = build_weather_runtime(config_path)
-        object_ids = runtime.bronze_service().discover(
-            config.source_id,
-            parser_version=config.parser_version,
-            force_reprocess=_boolean(force_reprocess),
-        )
+        if _landing_result.get("mode") == "coverage_repair":
+            object_ids = tuple(map(str, _landing_result.get("repair_object_ids", ())))
+        else:
+            object_ids = runtime.bronze_service().discover(
+                config.source_id,
+                parser_version=config.parser_version,
+                force_reprocess=_boolean(force_reprocess),
+            )
         return batch_object_refs(
             config.source_id,
             object_ids,
@@ -290,8 +341,10 @@ def build_weather_dag(dag_id: str, config_path: Path):
         except DataQualityBlock as error:
             raise AirflowFailException(str(error)) from error
 
-    @task(retries=0, outlets=[WEATHER_BRONZE_ASSET])
-    def publish_bronze_update(results: list[dict[str, object]]) -> dict[str, object]:
+    @task(retries=0, outlets=[WEATHER_BRONZE_ASSET], trigger_rule="none_failed_min_one_success")
+    def publish_bronze_update(
+        results: list[dict[str, object]], landing_result: dict[str, object]
+    ) -> dict[str, object]:
         return {
             "source_id": config.source_id,
             "published_objects": sum(len(result.get("object_ids", ())) for result in results),
@@ -319,6 +372,19 @@ def build_weather_dag(dag_id: str, config_path: Path):
             "staging_cleanup": staging_cleanup,
         }
 
+    @task(retries=2)
+    def continue_weather_repair(
+        plan: dict[str, object],
+        finalized: dict[str, object],
+        weather_run_id: str,
+    ) -> dict[str, object]:
+        """Compute a successor only after every finalization dependency succeeds."""
+        if not plan.get("campaign_id"):
+            return {"trigger": False, "status": "standalone", "trigger_run_id": None, "conf": None}
+        return build_weather_runtime(config_path).continue_repair_campaign(
+            plan, run_id=weather_run_id
+        )
+
     @task_group(group_id="landing_raw")
     def landing_raw_group(
         weather_run_id: str,
@@ -326,6 +392,10 @@ def build_weather_dag(dag_id: str, config_path: Path):
         requested_start: str,
         requested_end: str,
         requested_limit: str,
+        repair_plan_uri: str,
+        auto_continue: object,
+        campaign_id: str,
+        batch_sequence: str,
     ):
         registry = register_dynamic_registry()
         grid = ensure_source_grid()
@@ -340,6 +410,11 @@ def build_weather_dag(dag_id: str, config_path: Path):
             requested_end,
             requested_limit,
             grid,
+            repair_plan_uri,
+            auto_continue,
+            campaign_id,
+            batch_sequence,
+            weather_run_id,
         )
         missing = extract_missing_batches(plan)
         fetched = fetch_missing_or_revised.partial(
@@ -355,7 +430,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
             scoped_documents=scoped
         )
         verified = verify_contiguous_coverage(plan, registered)
-        return advance_cursor(plan, verified, weather_run_id), registered
+        return advance_cursor(plan, verified, weather_run_id), registered, plan
 
     @task_group(group_id="bronze")
     def bronze_group(
@@ -363,7 +438,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
     ):
         batches = discover_unparsed_batches(landing_result, force_reprocess)
         parsed = parse_bronze.partial(weather_run_id=weather_run_id).expand(batch_ref=batches)
-        return publish_bronze_update(parsed)
+        return publish_bronze_update(parsed, landing_result)
 
     @dag(
         dag_id=dag_id,
@@ -381,16 +456,34 @@ def build_weather_dag(dag_id: str, config_path: Path):
         mode = "{{ dag_run.conf.get('mode', 'catchup') if dag_run else 'catchup' }}"
         requested_start = "{{ dag_run.conf.get('start', '') if dag_run else '' }}"
         requested_end = "{{ dag_run.conf.get('end', '') if dag_run else '' }}"
-        requested_limit = "{{ dag_run.conf.get('max_objects', '') if dag_run else '' }}"
+        requested_limit = "{{ dag_run.conf.get('object_limit', dag_run.conf.get('max_objects', '')) if dag_run else '' }}"
+        repair_plan_uri = "{{ dag_run.conf.get('repair_plan_uri', '') if dag_run else '' }}"
         force_reprocess = "{{ dag_run.conf.get('force_reprocess', false) if dag_run else false }}"
-        landed, registered = landing_raw_group(
-            weather_run_id, mode, requested_start, requested_end, requested_limit
+        auto_continue = "{{ dag_run.conf.get('auto_continue', false) if dag_run else false }}"
+        campaign_id = "{{ dag_run.conf.get('campaign_id', '') if dag_run else '' }}"
+        batch_sequence = "{{ dag_run.conf.get('batch_sequence', '') if dag_run else '' }}"
+        landed, registered, plan = landing_raw_group(
+            weather_run_id,
+            mode,
+            requested_start,
+            requested_end,
+            requested_limit,
+            repair_plan_uri,
+            auto_continue,
+            campaign_id,
+            batch_sequence,
         )
         bronze_result = bronze_group(landed, weather_run_id, force_reprocess)
         raw_cleanup = expire_transient_raw()
         staging_cleanup = cleanup_weather_staging(weather_run_id)
         bronze_result >> [raw_cleanup, staging_cleanup]
         registered >> [raw_cleanup, staging_cleanup]
-        finalize_weather_run(bronze_result, raw_cleanup, staging_cleanup)
+        finalized = finalize_weather_run(bronze_result, raw_cleanup, staging_cleanup)
+        continuation = continue_weather_repair(plan, finalized, weather_run_id)
+        RepairCampaignTriggerOperator(
+            task_id="trigger_next_repair_batch",
+            trigger_dag_id=dag_id,
+            continuation_spec=continuation,
+        )
 
     return weather_dag()

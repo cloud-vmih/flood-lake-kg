@@ -155,3 +155,39 @@ def test_publisher_compares_spark_types_without_requiring_equal_nullability() ->
     ).publish(Source(), key_fields=("basin_id", "basin_version"), mode="merge")
 
     assert output.snapshot_id == 91
+
+
+def test_immutable_append_rerun_does_not_create_redundant_iceberg_commit():
+    from flashflood_data.shared.spark.publish import SparkTablePublisher
+
+    class Unchanged(_Spark):
+        def sql(self, statement):
+            if 'AS change_count' in statement:
+                self.statements.append(statement)
+                return _Result([{'change_count': 0}])
+            return super().sql(statement)
+
+    spark = Unchanged()
+    output = SparkTablePublisher(spark, 'flood_lakehouse.silver.dim_river_reach').publish(
+        _Frame(), key_fields=('basin_id', 'basin_version'), mode='append',
+    )
+    assert output.snapshot_id == 91
+    assert any('AS conflict_count' in sql for sql in spark.statements)
+    assert not any(sql.startswith('MERGE INTO') for sql in spark.statements)
+
+
+def test_only_configured_columns_can_change_in_guarded_merge():
+    from flashflood_data.shared.spark.publish import SparkTablePublisher
+
+    spark = _Spark()
+    SparkTablePublisher(spark, "silver.dim_basin").publish(
+        _Frame(), key_fields=("basin_id",), mode="merge", mutable_fields=("value",),
+    )
+
+    conflict = next(sql for sql in spark.statements if "AS conflict_count" in sql)
+    assert "t.`basin_version` <=> s.`basin_version`" in conflict
+    assert "`value`" not in conflict
+    merge = next(sql for sql in spark.statements if sql.startswith("MERGE INTO"))
+    assert merge.split("UPDATE SET ", 1)[1].split(" WHEN NOT MATCHED", 1)[0] == (
+        "t.`value` = s.`value`"
+    )

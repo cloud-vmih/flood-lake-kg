@@ -140,3 +140,43 @@ def test_grid_registration_rejects_changed_existing_cell_definition(tmp_path: Pa
             aoi_path=scope_path.relative_to(tmp_path),
             spatial_scope_name="scope",
         )
+
+
+def test_selection_digest_depends_on_cell_ids_and_rejects_duplicates():
+    import pytest
+
+    from flashflood_data.pipelines.weather_ingest.grids import cell_selection_digest
+
+    assert cell_selection_digest("v1", (1, 2)) != cell_selection_digest("v1", (1, 3))
+    assert cell_selection_digest("v1", (2, 1)) == cell_selection_digest("v1", (1, 2))
+    with pytest.raises(ValueError, match="unique"):
+        cell_selection_digest("v1", (1, 1))
+
+
+def test_registry_keeps_local_cells_outside_national_and_historical_cells(tmp_path):
+    import geopandas as gpd
+
+    from flashflood_data.pipelines.weather_ingest.grids import GridRegistration
+
+    national = tmp_path / "national.parquet"
+    local = tmp_path / "local.parquet"
+    gpd.GeoDataFrame(geometry=[box(103.2, 20.2, 103.4, 20.4)], crs=4326).to_parquet(national)
+    gpd.GeoDataFrame(geometry=[box(103.2, 20.2, 105.4, 20.4)], crs=4326).to_parquet(local)
+    writer = MemoryGridWriter()
+    historical = build_grid_rows(_definition(), box(100.2, 20.2, 100.4, 20.4), "old")
+    writer.rows.extend(historical)
+    grid = WeatherGridRegistry(writer, tmp_path).ensure_grid(
+        definition=_definition(),
+        grid_scope_path=national,
+        aoi_path=local,
+        spatial_scope_name="local",
+    )
+    expected = build_grid_rows(_definition(), box(103.2, 20.2, 105.4, 20.4), "local")
+    assert set(grid.cell_index_by_grid_id.values()) == {r["cell_index"] for r in expected}
+    assert grid.required_cell_count == len(expected)
+    assert GridRegistration.from_document(grid.to_document()) == grid
+    legacy = grid.to_document()
+    for key in ("cell_selection_digest", "selection_version", "required_cell_count"):
+        legacy.pop(key)
+    assert GridRegistration.from_document(legacy) == grid
+    assert all(row in writer.rows for row in historical)

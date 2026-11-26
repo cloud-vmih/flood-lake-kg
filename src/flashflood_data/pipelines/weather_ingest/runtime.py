@@ -1,21 +1,36 @@
 """Production dependency composition and restart-safe weather planning."""
 
 import json
+import re
 import shutil
+import tempfile
+from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.weather_ingest.bronze import WeatherBronzeService
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
+from flashflood_data.pipelines.weather_ingest.coverage_repair import (
+    complete_slice_evidence,
+    plan_coverage_repairs,
+    read_repair_plan,
+    repair_plan_document,
+)
 from flashflood_data.pipelines.weather_ingest.fetch_audit import FetchAttemptSpool
 from flashflood_data.pipelines.weather_ingest.grids import (
     GridRegistration,
     WeatherGridRegistry,
+    _load_geometry,
+    _scope_id,
+    build_grid_rows,
+    cell_selection_digest,
     grid_definition_for_provider,
 )
 from flashflood_data.pipelines.weather_ingest.landing import WeatherLandingService
@@ -39,7 +54,11 @@ from flashflood_data.pipelines.weather_ingest.planner import (
 from flashflood_data.pipelines.weather_ingest.providers.era5_land import Era5LandProvider
 from flashflood_data.pipelines.weather_ingest.providers.gsmap import GsmapProvider
 from flashflood_data.pipelines.weather_ingest.providers.ifs_openmeteo import IfsOpenMeteoProvider
-from flashflood_data.pipelines.weather_ingest.subset import scope_fetched_object
+from flashflood_data.pipelines.weather_ingest.subset import (
+    _checksum,
+    scope_fetched_object,
+    scoped_payload_evidence,
+)
 from flashflood_data.pipelines.weather_ingest.watermarks import IngestWatermarkStore
 from flashflood_data.shared.metadata.service import MetaRecorder
 from flashflood_data.shared.quality import (
@@ -52,7 +71,11 @@ from flashflood_data.shared.quality import (
     load_quality_policy,
     quality_rows,
 )
-from flashflood_data.storage.iceberg import SourceObjectInventory, load_polaris_catalog
+from flashflood_data.storage.iceberg import (
+    SourceObjectInventory,
+    load_polaris_catalog,
+    require_snapshot,
+)
 from flashflood_data.storage.iceberg_tables import IcebergTableStore
 from flashflood_data.storage.object_store import ObjectPublisher, PyArrowS3ObjectStore
 
@@ -67,11 +90,27 @@ def _datetime(value: object) -> datetime:
     return parsed.astimezone(UTC)
 
 
+def _repair_logical_key(source_id, source_version, product, selection):
+    """Identify a request independently of Raw revision and spatial subset."""
+    lower = _datetime(selection["window_start"])
+    options = {key: value for key, value in selection.get("options", {}).items() if key != "aoi_bounds"}
+    if source_id == "gsmap" and options.get("value_kind") == "preceding_hour_sum":
+        options["value_kind"] = "rate"
+    cycle = str(selection.get("source_cycle_id", lower.strftime("%Y%m%dT%H%MZ")))
+    if cycle in {lower.isoformat(), lower.strftime("%Y-%m-%dT%H:%M:%SZ")}:
+        cycle = lower.strftime("%Y%m%dT%H%MZ")
+    return (
+        str(source_id), str(source_version), str(product), str(selection["stream_id"]),
+        lower, _datetime(selection["window_end"]), tuple(selection["variables"]), cycle,
+        json.dumps(options, sort_keys=True, separators=(",", ":")),
+    )
+
+
 def _matches_planned_object(row, planned: PlannedWeatherObject) -> bool:
     """Require one inventory row to match the full planned request contract."""
     if (
         row.source_type != "dynamic"
-        or row.asset_id != planned.asset_id
+        or (planned.cell_selection_digest is None and row.asset_id != planned.asset_id)
         or row.source_version != planned.source_version
         or row.product != planned.product
     ):
@@ -86,13 +125,35 @@ def _matches_planned_object(row, planned: PlannedWeatherObject) -> bool:
         and matches_legacy_gsmap_rate_options(selection["options"], planned.options)
     ):
         selection["options"] = planned.options
+    if planned.cell_selection_digest is not None:
+        try:
+            actual = cell_selection_digest(
+                str(selection["source_grid_version"]), selection["cell_indices"]
+            )
+        except (ValueError, TypeError, KeyError):
+            return False
+        if str(selection["source_grid_version"]) != planned.source_grid_version:
+            return False
+        if not set(planned.cell_indices) <= set(selection["cell_indices"]):
+            return False
+        if selection.get("cell_selection_digest", actual) != actual:
+            return False
+        # A complete legacy superset can satisfy the new requirement even when
+        # the provider request's bounding box was wider than today's scope.
+        selection["options"] = {
+            key: value for key, value in selection.get("options", {}).items() if key != "aoi_bounds"
+        }
     expected = {
         "stream_id": planned.stream_id,
         "spatial_scope_id": planned.spatial_scope_id,
         "window_start": planned.window.start.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "window_end": planned.window.end.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "variables": list(planned.variables),
-        "options": planned.options,
+        "options": (
+            {key: value for key, value in planned.options.items() if key != "aoi_bounds"}
+            if planned.cell_selection_digest
+            else planned.options
+        ),
     }
     return all(
         json.dumps(selection.get(key), sort_keys=True, separators=(",", ":"))
@@ -128,6 +189,7 @@ class WeatherRuntime:
     table_store: IcebergTableStore
     meta: MetaRecorder
     object_store: PyArrowS3ObjectStore
+    config_path: Path | None = None
 
     @property
     def watermarks(self) -> IngestWatermarkStore:
@@ -140,6 +202,36 @@ class WeatherRuntime:
         return (
             f"{self.config.source_id}:{self.config.source_version}:{self.config.provider}:{streams}"
         )
+
+    def start_repair_campaign(
+        self, *, start: datetime, end: datetime, limit: int, strategy: str | None = None
+    ) -> dict:
+        from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaign
+
+        self._validate_scope_bundle(allow_legacy=False)
+        options = {} if strategy is None else {"strategy": strategy}
+        return RepairCampaign(self).start_repair_campaign(
+            start=start, end=end, limit=limit, **options
+        )
+
+    def repair_campaign_plan(
+        self, *, campaign_id: str, batch_sequence: int, run_id: str, grid: GridRegistration
+    ) -> dict:
+        from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaign
+
+        return RepairCampaign(self).repair_campaign_plan(
+            campaign_id=campaign_id, batch_sequence=batch_sequence, run_id=run_id, grid=grid
+        )
+
+    def continue_repair_campaign(self, plan: dict, *, run_id: str) -> dict:
+        from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaign
+
+        return RepairCampaign(self).continue_repair_campaign(plan, run_id=run_id)
+
+    def assert_no_active_repair_campaign(self) -> None:
+        from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaign
+
+        RepairCampaign(self).assert_no_active_repair_campaign()
 
     def run_staging_dir(self, run_id: str) -> Path:
         """Return a credential-free and path-safe directory for one pipeline run."""
@@ -155,6 +247,7 @@ class WeatherRuntime:
 
     def ensure_source_grid(self) -> GridRegistration:
         """Register the provider's stable national grid and current AOI membership."""
+        self._validate_scope_bundle(allow_legacy=False)
         resolutions = {
             float(stream.options.get("grid_resolution_degrees", 0.1))
             for stream in self.config.streams
@@ -169,6 +262,673 @@ class WeatherRuntime:
             spatial_scope_name=self.config.spatial_scope_name,
         )
 
+    def _validate_scope_bundle(self, *, allow_legacy: bool):
+        aoi = self.root / self.config.aoi_path
+        if aoi.name == "hydrological_aoi.geoparquet":
+            from flashflood_data.pipelines.study_area.diagnostics import validate_aoi_bundle
+
+            return validate_aoi_bundle(aoi.parent, allow_legacy=allow_legacy)
+        return None
+
+    def read_source_grid(self) -> GridRegistration:
+        """Compute current full local requirement without publishing registry rows."""
+        self._validate_scope_bundle(allow_legacy=True)
+        resolution = {
+            float(s.options.get("grid_resolution_degrees", 0.1)) for s in self.config.streams
+        }
+        if len(resolution) != 1:
+            raise ValueError("all weather streams must share a grid")
+        definition = grid_definition_for_provider(self.config.provider, resolution.pop())
+        geometry = _load_geometry(self.root, self.config.aoi_path)
+        scope = _scope_id(self.config.spatial_scope_name, geometry)
+        rows = build_grid_rows(definition, geometry, scope)
+        return GridRegistration(
+            definition.source_grid_version,
+            scope,
+            {str(row["source_grid_id"]): int(row["cell_index"]) for row in rows},
+            definition,
+        )
+
+    @contextmanager
+    def repair_discovery_session(
+        self, snapshot_refs: dict[str, int | None] | None = None,
+        *, discover_inventory: bool = True,
+    ):
+        """Pin each evidence table separately and discover inventory once per audit."""
+        from pyiceberg.exceptions import NoSuchTableError
+
+        active = getattr(self, "_repair_discovery", None)
+        if active is not None:
+            if snapshot_refs is not None and snapshot_refs != active["snapshots"]:
+                raise ValueError("cannot change snapshots inside repair discovery session")
+            yield dict(active["snapshots"])
+            return
+        names = (
+            "meta.source_objects", "bronze.weather_raster_slice",
+            "meta.lineage_edges", "meta.pipeline_runs",
+        )
+        if snapshot_refs is not None and set(snapshot_refs) != set(names):
+            raise ValueError("repair discovery requires the complete input snapshot mapping")
+        refs = {} if snapshot_refs is None else dict(snapshot_refs)
+        tables = {}
+        for name in names:
+            try:
+                table = (
+                    self.inventory.table if name == "meta.source_objects"
+                    else self.table_store.catalog.load_table(tuple(name.split(".")))
+                )
+                table.refresh()
+            except NoSuchTableError as error:
+                if refs.get(name) is not None:
+                    raise ValueError(f"repair discovery snapshot unavailable: {name}") from error
+                refs[name] = None
+                continue
+            tables[name] = table
+            if snapshot_refs is None:
+                snapshot = table.current_snapshot()
+                refs[name] = None if snapshot is None else int(snapshot.snapshot_id)
+            if refs[name] is not None:
+                if type(refs[name]) is not int:
+                    raise ValueError(f"invalid repair discovery snapshot: {name}")
+                require_snapshot(table, refs[name], name)
+        discover = getattr(self.inventory, "iter_available_objects", self.inventory.available_objects)
+        rows = (
+            () if not discover_inventory or refs["meta.source_objects"] is None else discover(
+                self.config.source_id, snapshot_id=refs["meta.source_objects"]
+            )
+        )
+        index = defaultdict(list)
+        for row in rows:
+            try:
+                selection = json.loads(row.selection_json)
+                identity = (
+                    str(selection["stream_id"]), _datetime(selection["window_start"]).isoformat(),
+                    _datetime(selection["window_end"]).isoformat(),
+                )
+            except (ValueError, TypeError, KeyError):
+                continue
+            index[identity].append(row)
+        self._repair_discovery = {"snapshots": refs, "tables": tables, "index": index}
+        try:
+            yield dict(refs)
+        finally:
+            del self._repair_discovery
+
+    def coverage_inventory_rows(self):
+        """Reuse initial discovery when freezing campaign windows."""
+        session = getattr(self, "_repair_discovery", None)
+        if session is None:
+            return self.inventory.available_objects(self.config.source_id)
+        return (row for rows in session["index"].values() for row in rows)
+
+    def _coverage_evidence(self, object_ids: tuple[str, ...]):
+        """Batch indexed metadata reads; never read weather value arrays."""
+        if not object_ids:
+            return [], {"bronze.weather_raster_slice": None}
+        session = getattr(self, "_repair_discovery", None)
+        helper = getattr(self.table_store, "coverage_slice_evidence", None)
+        if callable(helper) and session is None:
+            return helper(object_ids)
+        from pyiceberg.exceptions import NoSuchTableError
+        from pyiceberg.expressions import In
+
+        name = "bronze.weather_raster_slice"
+        if session is not None and session["snapshots"][name] is None:
+            return [], {name: None}
+        catalog = self.table_store.catalog
+        try:
+            table = catalog.load_table(("bronze", "weather_raster_slice"))
+        except NoSuchTableError as error:
+            if session is not None:
+                raise ValueError(f"repair discovery snapshot unavailable: {name}") from error
+            return [], {"bronze.weather_raster_slice": None}
+        table.refresh()
+        snapshot = (
+            table.current_snapshot() if session is None
+            else SimpleNamespace(snapshot_id=session["snapshots"][name])
+        )
+        if snapshot is None:
+            return [], {"bronze.weather_raster_slice": None}
+        if session is not None:
+            require_snapshot(table, snapshot.snapshot_id, name)
+        rows = []
+        # ERA5 repeats the same cell selection for every variable/hour. Do not
+        # retain millions of independent Python integer lists during an audit.
+        selections = {}
+        scalars = {}
+        for offset in range(0, len(object_ids), 500):
+            scan = table.scan(
+                snapshot_id=snapshot.snapshot_id,
+                row_filter=In("object_id", object_ids[offset : offset + 500]),
+                selected_fields=(
+                    "object_id",
+                    "slice_id",
+                    "variable",
+                    "valid_time",
+                    "spatial_scope_id",
+                    "source_grid_version",
+                    "cell_indices",
+                    "window_start",
+                    "window_end",
+                    "source_revision",
+                ),
+            )
+            for batch in scan.to_arrow_batch_reader():
+                # Arrow batches can be large; bound Python decoding separately.
+                for start in range(0, batch.num_rows, 512):
+                    for row in batch.slice(start, 512).to_pylist():
+                        indices = row.get("cell_indices")
+                        if isinstance(indices, (list, tuple)) and all(
+                            type(index) is int for index in indices
+                        ):
+                            key = tuple(indices)
+                            row["cell_indices"] = selections.setdefault(key, key)
+                        for field in (
+                            "object_id",
+                            "variable",
+                            "spatial_scope_id",
+                            "source_grid_version",
+                        ):
+                            value = row.get(field)
+                            if isinstance(value, str):
+                                row[field] = scalars.setdefault(value, value)
+                        rows.append(row)
+        return rows, {"bronze.weather_raster_slice": int(snapshot.snapshot_id)}
+
+    def _published_coverage_objects(self, object_ids: tuple[str, ...]) -> set[str]:
+        if not object_ids:
+            return set()
+        # Publication inspection does not need policy loading, staging or lifecycle
+        # writes. The service reads only these object IDs and their referenced runs.
+        service = WeatherBronzeService(
+            inventory=self.inventory,
+            object_store=self.object_store,
+            writer=self.table_store,
+            meta=self.meta,
+            lifecycle=None,
+            raw_bucket=getattr(self.settings, "raw_bucket", "raw"),
+            staging_root=getattr(self.settings, "staging_root", self.root),
+            catalog_name=getattr(self.settings, "polaris_catalog", "flood_lakehouse"),
+        )
+        session = getattr(self, "_repair_discovery", None)
+        options = {} if session is None else {"snapshot_refs": session["snapshots"]}
+        return service.published_object_ids(
+            object_ids, getattr(self.config, "parser_version", ""), **options
+        )
+
+    def coverage_repair_report(
+        self,
+        *,
+        start: datetime,
+        end: datetime,
+        limit: int,
+        grid: GridRegistration | None = None,
+        eligible_windows: list[list[str]] | None = None,
+        enrichment_limit: int | None = None,
+        metadata_only: bool = False,
+        candidate_object_ids: list[str] | None = None,
+        eligible_logical_identities: list[dict] | None = None,
+    ) -> dict[str, object]:
+        """Build a read-only spatial audit and bounded executable repair artifact."""
+        if limit < 1 or end <= start or start.tzinfo is None or end.tzinfo is None:
+            raise ValueError("coverage report requires UTC bounds and a positive limit")
+        grid = grid or self.read_source_grid()
+        rows = []
+        aliases = set()
+        # Read predecessor metadata in the same pinned batch, without adding it
+        # to the executable repair scope or inspecting/downloading its Raw payload.
+        evidence_start = start
+        if self.config.source_id == "era5_land":
+            evidence_start = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            evidence_start = (evidence_start - timedelta(hours=1)).replace(day=1, hour=0)
+        stream_steps = {stream.stream_id: stream.step_minutes for stream in self.config.streams}
+        family = re.compile(re.escape(self.config.spatial_scope_name) + r"-[0-9a-f]{16}\Z")
+        eligible = None if eligible_windows is None else {tuple(w) for w in eligible_windows}
+        logical_keys = None if eligible_logical_identities is None else {
+            _repair_logical_key(item["source_id"], item["source_version"], item["product"], item)
+            for item in eligible_logical_identities
+        }
+        session = getattr(self, "_repair_discovery", None)
+        if session is not None:
+            if eligible is not None and self.config.source_id != "era5_land":
+                available = (
+                    row for identity in sorted(eligible)
+                    for row in session["index"].get(identity, ())
+                )
+            else:
+                available = self.coverage_inventory_rows()
+        elif candidate_object_ids is not None:
+            times = tuple(sorted({
+                _datetime(w[1]).strftime("%Y-%m-%dT%H:%M:%SZ")
+                for w in eligible_windows or ()
+            }))
+            available = self.inventory.available_objects(
+                self.config.source_id, object_ids=candidate_object_ids, valid_times=times
+            )
+        else:
+            available = self.inventory.available_objects(self.config.source_id)
+        for row in available:
+            try:
+                selection = json.loads(row.selection_json)
+                scope = str(selection.get("spatial_scope_id", ""))
+                lower, upper = (
+                    _datetime(selection["window_start"]),
+                    _datetime(selection["window_end"]),
+                )
+            except (ValueError, KeyError, TypeError):
+                continue
+            if logical_keys is not None:
+                try:
+                    key = _repair_logical_key(row.source_id, row.source_version, row.product, selection)
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if key not in logical_keys:
+                    continue
+            if (
+                eligible is not None
+                and (str(selection.get("stream_id")), lower.isoformat(), upper.isoformat())
+                not in eligible
+                and not (self.config.source_id == "era5_land" and upper <= start)
+            ):
+                continue
+            if upper <= evidence_start or lower >= end:
+                continue
+            if scope != grid.scope_id and not family.fullmatch(scope):
+                continue
+            if scope != grid.scope_id:
+                aliases.add(scope)
+            rows.append(row)
+        evidence, snapshots = self._coverage_evidence(tuple(row.object_id for row in rows))
+        inventory_table = getattr(self.inventory, "table", None)
+        if session is not None:
+            snapshots.update(session["snapshots"])
+        elif inventory_table is not None:
+            snapshot = inventory_table.current_snapshot()
+            snapshots["meta.source_objects"] = None if snapshot is None else snapshot.snapshot_id
+        items = plan_coverage_repairs(
+            rows,
+            evidence,
+            grid,
+            start=start,
+            end=end,
+            limit=limit,
+            legacy_scope_ids=aliases,
+            stream_steps=stream_steps,
+        )
+        # Legacy rows without cell metadata need a one-time payload index audit.
+        # Only bounded unresolved candidates are downloaded, into temporary files.
+        published = self._published_coverage_objects(
+            tuple(str(item.object_id) for item in items if item.action == "skip_complete")
+        )
+        unresolved_items = [item for item in items if item.action != "skip_complete"]
+        if enrichment_limit is not None and not metadata_only:
+            if type(enrichment_limit) is not int or enrichment_limit < 1:
+                raise ValueError("coverage report enrichment limit must be positive")
+            unresolved_items = unresolved_items[:enrichment_limit]
+        unresolved = set() if metadata_only else {item.object_id for item in unresolved_items}
+        audited_rows = []
+        for row in rows:
+            selection = json.loads(row.selection_json)
+            if row.object_id in unresolved and "cell_indices" not in selection:
+                uri = urlsplit(row.object_uri)
+                if uri.scheme != "s3" or not uri.netloc or ".." in PurePosixPath(uri.path).parts:
+                    raise ValueError("invalid Raw URI in coverage audit")
+                key = f"{uri.netloc}/{uri.path.lstrip('/')}"
+                if self.object_store.exists(key):
+                    with tempfile.TemporaryDirectory(prefix="weather-coverage-") as directory:
+                        local = Path(directory) / PurePosixPath(uri.path).name
+                        self.object_store.download(key, local)
+                        if (
+                            _checksum(local) != row.checksum
+                            or local.stat().st_size != row.size_bytes
+                        ):
+                            raise ValueError("Raw coverage audit checksum mismatch")
+                        actual = scoped_payload_evidence(
+                            local, row.media_type, tuple(selection["variables"])
+                        )
+                        selection["cell_indices"] = list(actual["cell_indices"])
+                    row = row.model_copy(update={"selection_json": json.dumps(selection)})
+            audited_rows.append(row)
+        cache = {} if metadata_only else self._provider_cache_evidence(audited_rows, grid, unresolved)
+        items = plan_coverage_repairs(
+            audited_rows,
+            evidence,
+            grid,
+            start=start,
+            end=end,
+            limit=limit,
+            legacy_scope_ids=aliases,
+            provider_cache=cache,
+            stream_steps=stream_steps,
+            published_object_ids=published,
+        )
+        document = repair_plan_document(
+            items, grid, source_id=self.config.source_id, input_snapshots=snapshots
+        )
+        payload = document["payload"]
+        if metadata_only:
+            payload["candidate_object_ids"] = sorted({str(row.object_id) for row in rows})
+            candidates = defaultdict(list)
+            for row in rows:
+                selection = json.loads(row.selection_json)
+                candidates[_repair_logical_key(
+                    row.source_id, row.source_version, row.product, selection
+                )].append(str(row.object_id))
+            for item in payload["items"]:
+                item["candidate_object_ids"] = sorted(set(candidates[_repair_logical_key(
+                    item["source_id"], item["source_version"], item["product"], item
+                )]))
+        payload["scope_migration"] = {
+            "accepted_legacy_scope_ids": sorted(aliases),
+            "configured_scope_family": self.config.spatial_scope_name,
+        }
+        payload["requested_start"] = start.isoformat()
+        payload["requested_end"] = end.isoformat()
+        payload["object_limit"] = limit
+        payload["summary"] = {
+            "audited_objects": len(rows),
+            "logical_windows": len(items),
+            "complete_windows": sum(i.action == "skip_complete" for i in items),
+            "planned_actions": sum(i.action != "skip_complete" for i in items),
+        }
+        document["checksum"] = sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        ).hexdigest()
+        return document
+
+    def _provider_cache_evidence(self, rows, grid, unresolved):
+        """Locate original provider bytes by immutable archive checksum, once per audit."""
+        target_checksums = {}
+        for row in rows:
+            if row.object_id not in unresolved:
+                continue
+            metadata = json.loads(getattr(row, "provider_metadata_json", "{}"))
+            checksum = metadata.get("provider_payload_checksum")
+            if checksum:
+                target_checksums.setdefault(checksum, []).append(row.object_id)
+        if not target_checksums:
+            return {}
+        staging = self.settings.staging_root.resolve()
+        weather = staging / "weather"
+        if not weather.is_dir():
+            return {}
+        evidence = {}
+        for path in weather.rglob("*"):
+            if not path.is_file() or path.suffix not in {".gz", ".nc", ".json"}:
+                continue
+            if "scoped" in path.name or "manifest" in path.name:
+                continue
+            resolved = path.resolve()
+            if not resolved.is_relative_to(staging):
+                continue
+            checksum = _checksum(path)
+            matches = target_checksums.get(checksum, ())
+            if not matches:
+                continue
+            try:
+                self._verify_provider_coordinates(path, grid)
+            except (ValueError, KeyError, OSError):
+                continue
+            for object_id in matches:
+                evidence[object_id] = {
+                    "uri": "staging://" + path.relative_to(staging).as_posix(),
+                    "checksum": checksum,
+                    "size_bytes": path.stat().st_size,
+                    "checksum_verified": True,
+                    "coordinates_verified": True,
+                    "cell_indices": sorted(grid.cell_index_by_grid_id.values()),
+                }
+        return evidence
+
+    def _verify_provider_coordinates(self, path: Path, grid: GridRegistration) -> None:
+        if self.config.provider == "gsmap":
+            # Grid-aligned binary layout is fixed by the provider contract. The
+            # gzip trailer stores uncompressed bytes; checksum pins the original.
+            with path.open("rb") as stream:
+                stream.seek(-4, 2)
+                size = int.from_bytes(stream.read(4), "little")
+            if size != grid.definition.width * grid.definition.height * 4:
+                raise ValueError("cached GSMaP does not match provider grid")
+        elif self.config.provider == "era5_land":
+            import xarray as xr
+
+            from flashflood_data.pipelines.weather_ingest.grids import grid_cell_center
+
+            with xr.open_dataset(path) as dataset:
+                lat = "latitude" if "latitude" in dataset.coords else "lat"
+                lon = "longitude" if "longitude" in dataset.coords else "lon"
+                centers = [
+                    grid_cell_center(grid.definition, key) for key in grid.cell_index_by_grid_id
+                ]
+                dataset.sel(
+                    {
+                        lat: xr.DataArray([p[0] for p in centers], dims="cell"),
+                        lon: xr.DataArray([p[1] for p in centers], dims="cell"),
+                    },
+                    method="nearest",
+                    tolerance=grid.definition.resolution_x / 4,
+                )
+        else:
+            raise ValueError("cached provider coordinates require supported verifier")
+
+    def _read_repair_plan_uri(self, uri: str):
+        parsed = urlsplit(uri)
+        if parsed.scheme == "s3":
+            if not parsed.netloc or ".." in PurePosixPath(parsed.path).parts:
+                raise ValueError("invalid coverage repair plan URI")
+            return read_repair_plan(
+                self.object_store.read(f"{parsed.netloc}/{parsed.path.lstrip('/')}")
+            )
+        if parsed.scheme not in {"", "file"}:
+            raise ValueError("unsupported coverage repair plan URI")
+        return read_repair_plan(Path(parsed.path))
+
+    def _coverage_repair_plan(
+        self,
+        *,
+        repair_plan_uri: str,
+        requested_limit: str,
+        grid: GridRegistration,
+        requested_start: str,
+        requested_end: str,
+    ):
+        if not requested_limit:
+            raise ValueError("coverage repair requires explicit object limit")
+        limit = int(requested_limit)
+        maximum = {"gsmap": 168, "era5_land": 1}.get(self.config.provider, 24)
+        if limit < 1 or limit > maximum:
+            raise ValueError(f"coverage repair object limit must be within 1..{maximum}")
+        if not repair_plan_uri:
+            raise ValueError("coverage repair requires repair_plan_uri")
+        document = self._read_repair_plan_uri(repair_plan_uri)
+        payload = document["payload"]
+        pinned_grid = GridRegistration.from_document(payload["grid"])
+        if payload["source_id"] != self.config.source_id or pinned_grid != grid:
+            raise ValueError("coverage repair plan does not match current source/grid requirement")
+        actions = [i for i in payload["items"] if i["action"] != "skip_complete"]
+        if requested_start or requested_end:
+            if not requested_start or not requested_end:
+                raise ValueError("coverage repair must provide both requested bounds")
+            lower, upper = _datetime(requested_start), _datetime(requested_end)
+            actions = [
+                i
+                for i in actions
+                if _datetime(i["window_start"]) >= lower and _datetime(i["window_end"]) <= upper
+            ]
+        actions = actions[:limit]
+        if any(i["action"] == "unrecoverable" for i in actions):
+            raise ValueError("coverage repair plan contains unrecoverable spatial gaps")
+
+        # A retry can reuse any already-published complete revision. Indexed
+        # evidence, rather than timestamp/count, establishes completion.
+        def retry_key(source_version, product, selection):
+            lower = _datetime(selection["window_start"])
+            options = {
+                key: value
+                for key, value in selection.get("options", {}).items()
+                if key != "aoi_bounds"
+            }
+            if (
+                self.config.source_id == "gsmap"
+                and options.get("value_kind") == "preceding_hour_sum"
+            ):
+                options["value_kind"] = "rate"
+            return (
+                str(source_version),
+                str(product),
+                str(selection["stream_id"]),
+                _datetime(selection["window_start"]),
+                _datetime(selection["window_end"]),
+                tuple(selection["variables"]),
+                selection.get("source_cycle_id", lower.strftime("%Y%m%dT%H%MZ")),
+                json.dumps(options, sort_keys=True, separators=(",", ":")),
+            )
+
+        requested_keys = {
+            retry_key(item["source_version"], item["product"], item) for item in actions
+        }
+        accepted_scopes = {
+            grid.scope_id,
+            *payload.get("scope_migration", {}).get("accepted_legacy_scope_ids", ()),
+        }
+        existing = []
+        worklist = payload.get("execution_mode") == "worklist_v1" or bool(payload.get("worklist_v1"))
+        inventory_snapshot = None
+        if actions:
+            if worklist:
+                candidate_ids = tuple(sorted({
+                    *payload.get("candidate_object_ids", ()),
+                    *payload.get("output_object_ids", ()),
+                    *(str(item["object_id"]) for item in actions),
+                }))
+                valid_times = tuple(sorted({
+                    representation
+                    for item in actions
+                    for representation in (
+                        _datetime(item["window_start"]).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        _datetime(item["window_start"]).isoformat(),
+                    )
+                }))
+                lookup_options = {"object_ids": candidate_ids, "valid_times": valid_times}
+                inventory_table = getattr(self.inventory, "table", None)
+                if inventory_table is not None:
+                    inventory_table.refresh()
+                    snapshot = inventory_table.current_snapshot()
+                    inventory_snapshot = None if snapshot is None else int(snapshot.snapshot_id)
+                    lookup_options["snapshot_id"] = inventory_snapshot
+                available = self.inventory.available_objects(self.config.source_id, **lookup_options)
+            else:
+                available = self.inventory.available_objects(self.config.source_id)
+            for row in available:
+                if row.source_type != "dynamic":
+                    continue
+                try:
+                    selection = json.loads(row.selection_json)
+                    key = retry_key(row.source_version, row.product, selection)
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if (
+                    key in requested_keys
+                    and selection.get("spatial_scope_id") in accepted_scopes
+                    and selection.get("source_grid_version", grid.source_grid_version)
+                    == grid.source_grid_version
+                ):
+                    existing.append(row)
+        existing = tuple(existing)
+        evidence_ids = tuple(row.object_id for row in existing)
+        if worklist:
+            with self.repair_discovery_session(discover_inventory=False) as proof_snapshots:
+                evidence, _ = self._coverage_evidence(evidence_ids)
+                published = self._published_coverage_objects(evidence_ids)
+            proof_snapshots["meta.source_objects"] = inventory_snapshot
+        else:
+            evidence, proof_snapshots = self._coverage_evidence(evidence_ids)
+            published = self._published_coverage_objects(evidence_ids)
+        missing = []
+        reparse = []
+        confirmed = set()
+        for item in actions:
+            item_key = retry_key(item["source_version"], item["product"], item)
+            matching_existing = tuple(
+                row
+                for row in existing
+                if retry_key(row.source_version, row.product, json.loads(row.selection_json))
+                == item_key
+            )
+            current = plan_coverage_repairs(
+                matching_existing,
+                evidence,
+                grid,
+                start=_datetime(item["window_start"]),
+                end=_datetime(item["window_end"]),
+                limit=1,
+                published_object_ids=published,
+                legacy_scope_ids=payload.get("scope_migration", {}).get(
+                    "accepted_legacy_scope_ids", ()
+                ),
+            )
+            if any(
+                i.action == "skip_complete" and i.stream_id == item["stream_id"] for i in current
+            ):
+                confirmed.update(
+                    str(i.object_id) for i in current
+                    if i.action == "skip_complete" and i.stream_id == item["stream_id"]
+                )
+                continue
+            reusable = next(
+                (
+                    candidate
+                    for candidate in current
+                    if candidate.action == "reparse_raw"
+                    and candidate.stream_id == item["stream_id"]
+                    and candidate.product == item["product"]
+                    and candidate.source_version == item["source_version"]
+                    and candidate.variables == tuple(item["variables"])
+                ),
+                None,
+            )
+            if reusable is not None:
+                reparse.append(str(reusable.object_id))
+                continue
+            if item["action"] == "reparse_raw":
+                reparse.append(str(item["object_id"]))
+                continue
+            stream = self.stream(str(item["stream_id"]))
+            planned = plan_expected_objects(
+                source_id=self.config.source_id,
+                source_version=self.config.source_version,
+                spatial_scope_id=grid.scope_id,
+                stream=stream,
+                start=_datetime(item["window_start"]),
+                end=_datetime(item["window_end"]),
+                request_options=item["options"],
+                source_grid_version=grid.source_grid_version,
+                cell_indices=tuple(grid.cell_index_by_grid_id.values()),
+            )
+            if len(planned) != 1:
+                raise ValueError("coverage repair item must identify one provider object")
+            planned = planned[0].model_copy(
+                update={
+                    "repair_action": item["action"],
+                    "repair_object_id": item["object_id"],
+                    "repair_plan_checksum": document["checksum"],
+                    "repair_evidence": item.get("cache_evidence", {}),
+                }
+            )
+            missing.append(planned.model_dump(mode="json"))
+        return {
+            "mode": "coverage_repair",
+            "spatial_scope_id": grid.scope_id,
+            "repair_plan_checksum": document["checksum"],
+            "repair_plan_uri": repair_plan_uri,
+            "streams": [],
+            "missing": missing,
+            "repair_reparse_object_ids": reparse,
+            "repair_object_ids": [str(i["object_id"]) for i in actions],
+            "confirmed_object_ids": sorted(confirmed),
+            "input_snapshots": proof_snapshots,
+        }
+
     def register_meta(self) -> dict[str, int]:
         valid_from = min(stream.start_at for stream in self.config.streams)
         source = self.meta.register_source(
@@ -176,7 +936,9 @@ class WeatherRuntime:
                 "source_id": self.config.source_id,
                 "source_version": self.config.source_version,
                 "provider": self.config.provider,
-                "dataset": ",".join(stream.product for stream in self.config.streams),
+                # Acquisition streams can share a provider dataset. Registry
+                # identity must not change when adding/reordering such streams.
+                "dataset": ",".join(sorted({stream.product for stream in self.config.streams})),
                 "license_uri": self.config.license_uri,
                 "coverage_ref": str(self.config.aoi_path),
                 "refresh_sla_minutes": min(stream.step_minutes for stream in self.config.streams),
@@ -240,7 +1002,17 @@ class WeatherRuntime:
         requested_end: str = "",
         requested_limit: str = "",
         spatial_scope_id: str,
+        repair_plan_uri: str = "",
+        grid_registration: GridRegistration | None = None,
     ) -> dict[str, object]:
+        if mode == "coverage_repair":
+            return self._coverage_repair_plan(
+                repair_plan_uri=repair_plan_uri,
+                requested_limit=requested_limit,
+                grid=grid_registration or self.read_source_grid(),
+                requested_start=requested_start,
+                requested_end=requested_end,
+            )
         if mode not in {"catchup", "backfill"}:
             raise ValueError("weather mode must be catchup or backfill")
         if mode == "backfill" and (not requested_start or not requested_end):
@@ -255,6 +1027,23 @@ class WeatherRuntime:
             raise ValueError("weather object limit must be positive")
         bounds = _aoi_bounds(self.root, self.config.aoi_path)
         available_rows = self.inventory.available_objects(self.config.source_id)
+        evidence_by_object = defaultdict(list)
+        if grid_registration is not None and available_rows:
+            evidence, _ = self._coverage_evidence(tuple(row.object_id for row in available_rows))
+            for entry in evidence:
+                evidence_by_object[str(entry["object_id"])].append(entry)
+        by_window = defaultdict(list)
+        for row in available_rows:
+            try:
+                selection = json.loads(row.selection_json)
+                key = (
+                    str(selection["stream_id"]),
+                    _datetime(selection["window_start"]),
+                    _datetime(selection["window_end"]),
+                )
+            except (ValueError, TypeError, KeyError):
+                continue
+            by_window[key].append((row, selection))
         stream_documents: list[dict[str, object]] = []
         all_missing: list[dict[str, object]] = []
         for stream in self.config.streams:
@@ -278,15 +1067,46 @@ class WeatherRuntime:
                 start=start,
                 end=end,
                 request_options=request_options,
+                source_grid_version=grid_registration.source_grid_version
+                if grid_registration
+                else None,
+                cell_indices=tuple(grid_registration.cell_index_by_grid_id.values())
+                if grid_registration
+                else (),
             )
-            planned_by_asset = {item.asset_id: item for item in planned}
-            matching_rows = [
-                row
-                for row in available_rows
-                if (item := planned_by_asset.get(row.asset_id)) is not None
-                and _matches_planned_object(row, item)
-            ]
-            existing = {row.asset_id for row in matching_rows}
+            matching_rows = []
+            for item in planned:
+                for row, original_selection in by_window.get(
+                    (item.stream_id, item.window.start, item.window.end), ()
+                ):
+                    selection = dict(original_selection)
+                    if grid_registration is not None and "cell_indices" not in selection:
+                        actual = evidence_by_object.get(str(row.object_id), ())
+                        if not complete_slice_evidence(
+                            actual,
+                            set(item.cell_indices),
+                            item.variables,
+                            grid_registration.source_grid_version,
+                            source_id=self.config.source_id,
+                            window_start=item.window.start,
+                            window_end=item.window.end,
+                            options=item.options,
+                            step_minutes=stream.step_minutes,
+                        ):
+                            continue
+                        selection["cell_indices"] = sorted(
+                            set.intersection(*(set(entry["cell_indices"]) for entry in actual))
+                        )
+                    candidate = SimpleNamespace(
+                        **{
+                            name: getattr(row, name)
+                            for name in ("source_type", "asset_id", "source_version", "product")
+                        },
+                        selection_json=json.dumps(selection),
+                    )
+                    if _matches_planned_object(candidate, item):
+                        matching_rows.append((item.asset_id, row))
+            existing = {asset_id for asset_id, _ in matching_rows}
             if mode == "backfill":
                 expected = tuple(item for item in planned if item.asset_id not in existing)[:limit]
                 missing = expected
@@ -295,10 +1115,12 @@ class WeatherRuntime:
                 expected = planned[:limit]
                 expected_ids = {item.asset_id for item in expected}
                 expected_existing = existing.intersection(expected_ids)
-                recent_rows = [row for row in matching_rows if row.asset_id in expected_ids]
+                recent_rows = [
+                    (asset_id, row) for asset_id, row in matching_rows if asset_id in expected_ids
+                ]
                 recently_committed = {
-                    row.asset_id
-                    for row in recent_rows
+                    asset_id
+                    for asset_id, row in recent_rows
                     if watermark is not None and row.first_seen_at >= watermark.updated_at
                 }
                 overlap = operational_start(stream, watermark) if watermark else safe_end
@@ -361,12 +1183,57 @@ class WeatherRuntime:
         """Fetch one mapped batch while allowing providers to reuse connections."""
         if not planned:
             return iter(())
+        if any(item.repair_action == "rescope_cached_provider" for item in planned):
+            return (self._fetch_repair_item(item, run_id, grid) for item in planned)
         target = self.run_staging_dir(run_id) / "provider"
         provider = self.provider(planned[0].stream_id, grid)
         fetch_many = getattr(provider, "fetch_many", None)
         if callable(fetch_many):
             return iter(fetch_many(planned, target))
         return (provider.fetch(item, target) for item in planned)
+
+    def _fetch_repair_item(self, planned, run_id, grid):
+        if planned.repair_action != "rescope_cached_provider":
+            return self.fetch(planned, run_id, grid=grid)
+        evidence = planned.repair_evidence
+        uri = urlsplit(str(evidence.get("uri", "")))
+        if uri.scheme != "staging":
+            raise ValueError("provider cache path must be staging-relative")
+        relative = PurePosixPath(uri.netloc + uri.path)
+        if relative.is_absolute() or any(part in {".", ".."} for part in relative.parts):
+            raise ValueError("invalid provider cache path")
+        staging = self.settings.staging_root.resolve()
+        source = (staging / relative).resolve()
+        if not source.is_relative_to(staging) or not source.is_file():
+            raise ValueError("provider cache path is outside available staging")
+        if (
+            evidence.get("checksum_verified") is not True
+            or evidence.get("coordinates_verified") is not True
+        ):
+            raise ValueError("provider cache lacks verified coverage evidence")
+        if _checksum(source) != evidence.get("checksum") or source.stat().st_size != evidence.get(
+            "size_bytes"
+        ):
+            raise ValueError("provider cache checksum changed after repair plan")
+        # Copy original immutable provider bytes into this run before scoping;
+        # cleanup never removes another run's recoverable provider cache.
+        target = self.run_staging_dir(run_id) / "provider" / (planned.asset_id + source.suffix)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        now = datetime.now(UTC)
+        return FetchedWeatherObject(
+            planned=planned,
+            path=target,
+            filename=target.name,
+            media_type=self.stream(planned.stream_id).media_type,
+            source_uri=str(evidence["uri"]),
+            retrieved_at=now,
+            available_at=now,
+            provider_metadata={
+                "reused_provider_cache": True,
+                "repair_plan_checksum": planned.repair_plan_checksum,
+            },
+        )
 
     def stage_fetch_attempts(
         self,
@@ -527,8 +1394,24 @@ class WeatherRuntime:
         *,
         run_id: str,
     ) -> dict[str, object]:
-        if plan["mode"] == "backfill":
-            return {"mode": "backfill", "watermarks_updated": 0}
+        if plan["mode"] in {"backfill", "coverage_repair"}:
+            return {
+                "mode": plan["mode"],
+                "watermarks_updated": 0,
+                "repair_plan_checksum": plan.get("repair_plan_checksum"),
+                "repair_object_ids": list(
+                    dict.fromkeys(
+                        [
+                            *plan.get("repair_reparse_object_ids", []),
+                            *(
+                                str(outcome["object_id"])
+                                for outcome in outcomes
+                                if outcome.get("object_id")
+                            ),
+                        ]
+                    )
+                ),
+            }
         statuses = {str(outcome["asset_id"]): str(outcome["status"]) for outcome in outcomes}
         updates = 0
         cursors: dict[str, str] = {}
@@ -626,16 +1509,26 @@ class WeatherRuntime:
         }
 
 
-def build_weather_runtime(config_path: Path, root: Path | None = None) -> WeatherRuntime:
+class _ReadOnlyInventory(SourceObjectInventory):
+    def __init__(self, catalog):
+        self.catalog = catalog
+        self.table_identifier = ("meta", "source_objects")
+        self.table = catalog.load_table(self.table_identifier)
+
+
+def build_weather_runtime(
+    config_path: Path, root: Path | None = None, *, read_only: bool = False
+) -> WeatherRuntime:
     paths = ProjectPaths.discover(root)
     settings = LakehouseSettings(_env_file=paths.root / ".env", project_root=paths.root)
     catalog = load_polaris_catalog(settings)
     store = IcebergTableStore(catalog)
     return WeatherRuntime(
         root=paths.root,
+        config_path=Path(config_path),
         config=load_weather_config(config_path),
         settings=settings,
-        inventory=SourceObjectInventory(catalog),
+        inventory=(_ReadOnlyInventory(catalog) if read_only else SourceObjectInventory(catalog)),
         table_store=store,
         meta=MetaRecorder(store),
         object_store=PyArrowS3ObjectStore.from_settings(settings),

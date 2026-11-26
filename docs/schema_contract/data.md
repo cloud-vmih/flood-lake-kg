@@ -551,10 +551,10 @@ ghi thứ tự bàn giao và trạng thái hiện tại.
 | `silver_basin_static_features` (đang triển khai) | `basin_static_feature`, `basin_feature_lineage` |
 | `silver_weather_aggregation` | `grid_basin_weight`, `basin_weather_value` |
 | Weather ingest + `silver_population` (writer phải serialize) | `source_grid`, mỗi pipeline chỉ quản lý phần grid nguồn của mình và giữ membership cũ |
-| `silver_river_network` (kế hoạch) | `dim_river_reach`, `river_reach_edge`, `river_basin` |
+| `silver_river_network` (đã có code/fixture; chưa publish production) | `dim_river_reach`, `river_reach_edge`, `river_basin` |
 | `silver_facilities` (kế hoạch) | `dim_facility`, `facility_basin` |
 | `silver_population` (kế hoạch) | `population_grid` |
-| `silver_road_network` (kế hoạch) | `dim_road_node`, `dim_road_edge`, `road_basin` |
+| `silver_road_network` | `dim_road_node`, `dim_road_edge`, `road_basin` |
 | `silver_river_crossings` (kế hoạch) | `river_crossing` |
 | `flood_event_mentions` (kế hoạch) | `source_document`, `flood_event_mention` |
 | `silver_flood_events` (kế hoạch) | `observed_flood_event`, `event_evidence`, `event_basin` |
@@ -776,12 +776,14 @@ valid time/window và revision; pipeline kiểm tra uniqueness của business ke
 
 ### `silver.dim_river_reach` — `(river_reach_id, river_version)`
 
-**Vai trò:** Tạo danh mục các đoạn sông chuẩn với hình học và ID ổn định theo phiên bản.
+**Vai trò:** Tạo danh mục các đoạn sông chuẩn có phần chiều dài nằm trong các basin của phạm vi
+đã chọn. River Silver hiện dùng AOI thủy văn Sơn La. Geometry và chiều dài ở đây thuộc cả reach,
+còn chiều dài bên trong từng basin nằm ở `silver.river_basin`.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
 | `river_reach_id` | string ! PK | ID reach chuẩn hóa. |
-| `river_version` | string ! PK | Phiên bản river network. |
+| `river_version` | string ! PK | Phiên bản theo nguồn HydroRIVERS, cách chuẩn hóa và basin version chọn phạm vi. |
 | `geometry_wkb` | binary ! | LineString reach. |
 | `crs` | string ! | CRS geometry. |
 | `hydrorivers_id` | string ? | ID HydroRIVERS gốc. |
@@ -804,9 +806,14 @@ valid time/window và revision; pipeline kiểm tra uniqueness của business ke
 | `downstream_reach_id` | string ? FK | Reach hạ nguồn; null ở sink. |
 | `topology_version` | string ! PK | Phiên bản nối mạng. |
 | `length_km` | double ? | Chiều dài liên kết. |
-| `elevation_drop_m` | double ? | Chênh cao kênh. |
-| `channel_slope_m_m` | double ? | Gradient kênh. |
+| `elevation_drop_m` | double ? | Cao độ endpoint thượng lưu trừ endpoint hạ lưu của reach thượng nguồn, lấy từ DEM đã pin; null nếu thiếu mẫu/QA không đạt. |
+| `channel_slope_m_m` | double ? | `endpoint_pixel`: chia cho `length_km * 1000`; `dem_d8_topology_snap_v1`: chia cho `dem_path_length_m`. Không phải mean terrain slope. Cao độ vật lý lấy từ DEM gốc, không dùng epsilon routing để tạo slope. |
 | `quality_status` | string ! | QA hướng/cycle/dangling. |
+| `dem_path_length_m` | double ? | Chiều dài path D8 đã kiểm connectivity; nullable cho legacy/không trace được. |
+| `hydraulic_method` | string ? | Method lấy mẫu endpoint hoặc hydrologic matching có version. |
+| `hydraulic_quality_status` | string ? | passed/warning/unavailable của đo đạc DEM; tách khỏi QA topology. |
+| `hydraulic_reason_code` | string ? | Lý do null/warning: boundary/nodata/ambiguous/budget/negative/profile/flat... |
+| `hydrology_artifact_id` | string ? | Signature routing artifact chứa grid/DEM/config/checksum; URI và matching diagnostics nằm trong manifest build. |
 
 ### `silver.river_basin` — `(river_reach_id, river_version, basin_id, basin_version, geometry_processing_version)`
 
@@ -890,7 +897,7 @@ hợp cell vào basin theo phương pháp có version. Nodata không tự đổi
 | --- | --- | --- |
 | `road_node_id` | string ! PK | ID nút road graph. |
 | `road_version` | string ! PK | Version road graph. |
-| `osm_node_id` | long ? | OSM node gốc nếu tồn tại. |
+| `osm_node_id` | long ? | OSM node gốc khi nguồn có chuỗi node ID. Bản đầu để trống. |
 | `geometry_wkb` | binary ! | Điểm nút. |
 | `crs` | string ! | CRS geometry. |
 | `elevation_m` | double ? | Cao độ DEM tại nút. |
@@ -911,19 +918,24 @@ hợp cell vào basin theo phương pháp có version. Nodata không tự đổi
 | `geometry_wkb` | binary ! | LineString cạnh. |
 | `crs` | string ! | CRS geometry. |
 | `length_m` | double ! | Chiều dài cạnh. |
-| `base_travel_time_s` | double ? | Thời gian đi khi không xét scenario. |
+| `base_travel_time_s` | double ? | Thời gian đi cơ sở từ chiều dài và tốc độ cấu hình. Để trống nếu chưa có tốc độ. |
 | `oneway` | boolean ! | Hướng đi cho phép. |
 | `highway_class` | string ? | Phân loại OSM. |
 | `surface` | string ? | Loại mặt đường. |
 | `bridge` | boolean ? | Có cầu. |
 | `tunnel` | boolean ? | Có hầm. |
-| `ford` | boolean ? | Tag xác nhận đường qua ngầm/lòng suối; null nếu thiếu hoặc chưa phân giải. Contract bổ sung dự kiến. |
-| `osm_layer` | string ? | Giá trị layer OSM được chuẩn hóa có kiểm chứng; phục vụ QA tách mức giao thông. Contract bổ sung dự kiến. |
+| `ford` | boolean ? | Tag xác nhận đường qua ngầm/lòng suối; null nếu thiếu hoặc chưa phân giải. |
+| `osm_layer` | string ? | Giá trị layer OSM được chuẩn hóa có kiểm chứng; phục vụ QA tách mức giao thông. |
 | `source_object_id` | string ! FK | Snapshot OSM gốc. |
 
 ### `silver.road_basin` — `(road_edge_id, road_version, basin_id, basin_version, geometry_processing_version)`
 
 **Vai trò:** Cho biết đoạn đường đi qua basin nào và phần chiều dài nằm trong basin đó.
+
+Phiên bản hiện tại dùng basin thủy văn Sơn La đã publish. Mỗi cạnh được giữ nguyên
+hình học giữa hai nút, kể cả phần ngoài AOI. Quan hệ `road_basin` chỉ ghi giao
+tuyến có chiều dài dương đo ở EPSG:32648. Một bản Road được công bố khi Meta
+ghi đủ snapshot của node, edge và quan hệ basin trong cùng run.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |

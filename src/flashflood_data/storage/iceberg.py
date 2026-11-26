@@ -6,7 +6,7 @@ from collections.abc import Sequence
 import pyarrow as pa
 from pyiceberg.catalog import Catalog, load_catalog
 from pyiceberg.exceptions import CommitFailedException
-from pyiceberg.expressions import And, EqualTo, In
+from pyiceberg.expressions import And, EqualTo, In, Or
 
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.shared.contracts import RegisteredBatch, SourceObjectRow
@@ -21,6 +21,12 @@ class SourceObjectConflict(RuntimeError):
 
 class IcebergCommitError(RuntimeError):
     """Raised when bounded optimistic retries cannot commit the batch."""
+
+
+def require_snapshot(table, snapshot_id: int, table_name: str) -> None:
+    """Reject expired preparation inputs instead of silently reading a newer view."""
+    if table.snapshot_by_id(snapshot_id) is None:
+        raise ValueError(f"repair discovery snapshot {snapshot_id} unavailable: {table_name}")
 
 
 def source_objects_arrow_schema() -> pa.Schema:
@@ -138,27 +144,64 @@ class SourceObjectInventory:
         source_id: str,
         *,
         object_ids: Sequence[str] | None = None,
+        valid_times: Sequence[str] | None = None,
+        snapshot_id: int | None = None,
+        selected_fields: Sequence[str] | None = None,
     ) -> tuple[SourceObjectRow, ...]:
         """Discover verified raw objects eligible for source-specific Bronze parsing."""
-        requested_ids = tuple(dict.fromkeys(object_ids or ()))
-        if object_ids is not None and not requested_ids:
+        scan = self._available_objects_scan(
+            source_id, object_ids=object_ids, valid_times=valid_times,
+            snapshot_id=snapshot_id, selected_fields=selected_fields,
+        )
+        if scan is None:
             return ()
+        return tuple(
+            SourceObjectRow.model_validate(row)
+            for row in scan.to_arrow().to_pylist()
+            if row["source_id"] == source_id and row["status"] == "available"
+        )
+
+    def iter_available_objects(self, source_id: str, *, snapshot_id: int | None = None):
+        """Stream source metadata for one preparation without a full Arrow table."""
+        scan = self._available_objects_scan(source_id, snapshot_id=snapshot_id)
+        for batch in scan.to_arrow_batch_reader():
+            for offset in range(0, batch.num_rows, 512):
+                for row in batch.slice(offset, 512).to_pylist():
+                    if row["source_id"] == source_id and row["status"] == "available":
+                        yield SourceObjectRow.model_validate(row)
+
+    def _available_objects_scan(
+        self, source_id: str, *, object_ids: Sequence[str] | None = None,
+        valid_times: Sequence[str] | None = None, snapshot_id: int | None = None,
+        selected_fields: Sequence[str] | None = None,
+    ):
+        requested_ids = tuple(dict.fromkeys(object_ids or ()))
+        requested_times = tuple(dict.fromkeys(valid_times or ()))
+        if (object_ids is not None or valid_times is not None) and not (
+            requested_ids or requested_times
+        ):
+            return None
         row_filter = And(
             EqualTo("source_id", source_id), EqualTo("status", "available")
         )
-        if requested_ids:
-            object_filter = (
-                EqualTo("object_id", requested_ids[0])
-                if len(requested_ids) == 1
-                else In("object_id", requested_ids)
+        selectors = []
+        for field, values in (("object_id", requested_ids), ("valid_time", requested_times)):
+            if not values:
+                continue
+            selectors.append(
+                EqualTo(field, values[0]) if len(values) == 1 else In(field, values)
             )
-            row_filter = And(row_filter, object_filter)
+        if selectors:
+            selector = selectors[0] if len(selectors) == 1 else Or(*selectors)
+            row_filter = And(row_filter, selector)
         self.table.refresh()
-        rows = self.table.scan(row_filter=row_filter).to_arrow().to_pylist()
-        return tuple(
-            SourceObjectRow.model_validate(row)
-            for row in rows if row["source_id"] == source_id and row["status"] == "available"
-        )
+        scan_options = {"row_filter": row_filter}
+        if snapshot_id is not None:
+            require_snapshot(self.table, snapshot_id, ".".join(self.table_identifier))
+            scan_options["snapshot_id"] = snapshot_id
+        if selected_fields is not None:
+            scan_options["selected_fields"] = tuple(selected_fields)
+        return self.table.scan(**scan_options)
 
     @staticmethod
     def _assert_matching(

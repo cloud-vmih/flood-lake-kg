@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime
 
 from airflow.exceptions import AirflowException
-from airflow.sdk import dag, task
+from airflow.sdk import dag, get_current_context, task
 
 from flashflood_data.pipelines.silver_weather.pipeline import WeatherBuildPlan
 from flashflood_data.pipelines.silver_weather.runtime import build_weather_silver_runtime
@@ -12,12 +12,31 @@ from flashflood_data.pipelines.silver_weather.runtime import build_weather_silve
 
 @task(retries=1, retry_exponential_backoff=True)
 def plan_weather_build_task() -> dict[str, object]:
-    return build_weather_silver_runtime().plan().to_document()
+    context = get_current_context()
+    conf = context["dag_run"].conf or {}
+    mode = conf.get("mode", "normal")
+    if mode == "normal":
+        return build_weather_silver_runtime().plan().to_document()
+    if mode != "coverage_repair":
+        raise ValueError("unknown Silver weather mode")
+    months = conf.get("month_allowlist")
+    if not isinstance(months, list) or not months:
+        raise ValueError("coverage_repair requires a month_allowlist")
+    return (
+        build_weather_silver_runtime()
+        .plan(
+            month_allowlist=months,
+            repair_plan_checksum=conf.get("repair_plan_checksum"),
+            predecessor_dirty_months=conf.get("predecessor_dirty_months", ()),
+        )
+        .to_document()
+    )
 
 
 @task(retries=1, retry_exponential_backoff=True, pool="silver_writer")
 def execute_weather_plan(
-    plan_document: dict[str, object], orchestrator_run_id: str,
+    plan_document: dict[str, object],
+    orchestrator_run_id: str,
 ) -> dict[str, object]:
     result = build_weather_silver_runtime().execute(
         WeatherBuildPlan.from_document(plan_document),

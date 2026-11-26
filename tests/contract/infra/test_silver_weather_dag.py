@@ -34,3 +34,12 @@ def test_dag_entrypoint_passes_airflow_safe_discovery() -> None:
     source = (ROOT / "airflow/dags/silver_weather_aggregation.py").read_bytes().lower()
     assert b"airflow" in source
     assert b"dag" in source
+
+
+def test_same_weather_dag_accepts_bounded_coverage_repair_conf():
+    source = (ROOT / "src/flashflood_data/pipelines/silver_weather/airflow.py").read_text()
+    assert 'mode != "coverage_repair"' in source
+    assert 'conf.get("month_allowlist")' in source
+    assert 'repair_plan_checksum=conf.get("repair_plan_checksum")' in source
+    assert "predecessor_dirty_months" in source
+    assert source.count("@dag(") == 1

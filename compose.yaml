@@ -389,10 +389,12 @@ services:
       - "8081"
       - spark://spark-master:7077
     environment:
+      PYTHONPATH: /opt/flashflood/src
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?run make lakehouse-init}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
       AWS_REGION: us-east-1
     volumes:
+      - ./src:/opt/flashflood/src:ro,z
       - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/spark-checkpoints:/opt/flashflood/spark-checkpoints:z
     ports:
       - "127.0.0.1:8082:8081"
@@ -427,7 +429,7 @@ services:
     volumes:
       - ./config:/opt/flashflood/config:ro,Z
       - ./spark/jobs:/opt/spark/jobs:ro,Z
-      - ./src:/opt/flashflood/src:ro,Z
+      - ./src:/opt/flashflood/src:ro,z
     restart: "no"
     networks: [lakehouse]
 
@@ -453,7 +455,7 @@ services:
     volumes:
       - ./config:/opt/flashflood/config:ro,Z
       - ./spark/jobs:/opt/spark/jobs:ro,Z
-      - ./src:/opt/flashflood/src:ro,Z
+      - ./src:/opt/flashflood/src:ro,z
       - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/spark-checkpoints:/opt/flashflood/spark-checkpoints:z
     depends_on:
       spark-master:

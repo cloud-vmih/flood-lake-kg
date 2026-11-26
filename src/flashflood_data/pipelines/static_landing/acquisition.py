@@ -18,6 +18,7 @@ from flashflood_data.pipelines.static_landing.bundle import (
 )
 from flashflood_data.pipelines.static_landing.config import LandingSourcePolicy
 from flashflood_data.pipelines.static_landing.models import PreparedObject
+from flashflood_data.pipelines.study_area.diagnostics import validate_aoi_bundle
 from flashflood_data.shared.quality import DataQualityBlock, QualityEvaluation, QualityFinding
 from flashflood_data.storage.http import PayloadMismatch
 from flashflood_data.storage.http.fetcher import HttpFetcher
@@ -88,9 +89,26 @@ def _quarantine_evidence_uri(context: SourceContext, asset_id: str) -> str | Non
     return path.resolve().as_uri() if path.is_file() else None
 
 
+def _validate_existing_aoi_bundle(paths: ProjectPaths) -> None:
+    """Block an interrupted/mismatched bundle for every production static source.
+
+    Legacy directories without a publication marker remain compatible for admin
+    bootstrap and unrelated inputs. National hydro consumption requires a bundle.
+    """
+    aoi_dir = paths.harmonized / "aoi"
+    if (aoi_dir / "aoi_bundle_manifest.json").exists() or (
+        aoi_dir / ".aoi_bundle_pending.json"
+    ).exists():
+        try:
+            validate_aoi_bundle(aoi_dir)
+        except (OSError, ValueError):
+            raise SourcePreconditionError("aoi_bundle_invalid") from None
+
+
 def ensure_environmental_aoi(context: SourceContext) -> None:
     """Validate the AOI required before DEM and soil remote resolution."""
     path = context.paths.harmonized / "aoi" / "environmental_aoi.geoparquet"
+    _validate_existing_aoi_bundle(context.paths)
     if not path.is_file():
         raise SourcePreconditionError("environmental_aoi_missing")
     try:
@@ -109,6 +127,7 @@ def _national_hydrological_aoi(paths: ProjectPaths) -> Path:
     if not path.is_file():
         raise SourcePreconditionError("vietnam_hydrological_aoi_missing")
     try:
+        validate_aoi_bundle(path.parent)
         layer = gpd.read_parquet(path)
         if (
             layer.empty
@@ -160,6 +179,9 @@ def acquire_validated_assets(
     fetcher: HttpFetcher,
 ) -> tuple[AssetRecord, ...]:
     """Acquire or reuse source payloads and stop after raw validation."""
+    _validate_existing_aoi_bundle(context.paths)
+    if policy.mode == "hydro_subset_bundle":
+        _national_hydrological_aoi(context.paths)
     if policy.source_id in {
         "cop_dem_glo30_2024_1",
         "soilgrids_2_0",
@@ -399,9 +421,15 @@ def _prepare_hydro_subset(
         "spatial_scope_id": f"vietnam-l12-h1-{result.aoi_checksum[:12]}",
         "aoi_checksum": result.aoi_checksum,
         "selection_version": result.selection_version,
+        "aoi_bundle_id": result.aoi_bundle_id,
+        "aoi_bundle_version": "aoi-bundle-v1",
         "source_feature_count": result.source_feature_count,
         "selected_feature_count": result.selected_feature_count,
         "selected_hybas_ids_checksum": hybas_checksum,
+        "selected_feature_ids_checksum": result.selected_feature_ids_checksum,
+        "required_local_feature_count": result.required_local_feature_count,
+        "required_local_feature_ids_checksum": result.required_local_feature_ids_checksum,
+        "missing_required_local_feature_count": 0,
     }
     return (
         PreparedObject(
@@ -493,6 +521,8 @@ def prepare_source_objects(
     paths: ProjectPaths | None = None,
 ) -> tuple[PreparedObject, ...]:
     """Select exact canonical objects and package multi-file source formats."""
+    if paths is not None:
+        _validate_existing_aoi_bundle(paths)
     if policy.mode == "shapefile_bundle":
         return _prepare_shapefile_bundle(policy, records, staging_root, run_id)
     if policy.mode == "hydro_subset_bundle":

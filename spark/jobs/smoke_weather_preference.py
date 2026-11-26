@@ -8,12 +8,22 @@ from pyspark.sql import SparkSession
 
 from flashflood_data.pipelines.silver_weather.aggregate import aggregate_weather_slices
 from flashflood_data.pipelines.silver_weather.config import load_weather_aggregation_config
+from flashflood_data.pipelines.silver_weather.normalize import normalize_weather_slices
 from flashflood_data.pipelines.silver_weather.preference import (
     prefer_gsmap,
     remove_superseded_era5,
 )
 from flashflood_data.pipelines.silver_weather.quality import weather_quality_plan
-from flashflood_data.pipelines.silver_weather.spark_job import WEATHER_KEY, _publish_weather_values
+from flashflood_data.pipelines.silver_weather.revisions import (
+    active_weather_observations,
+    select_coverage_revisions,
+)
+from flashflood_data.pipelines.silver_weather.spark_job import (
+    WEATHER_KEY,
+    WeatherQualityBlocked,
+    _assert_repair_predecessors,
+    _publish_weather_values,
+)
 from flashflood_data.shared.spark.publish import SparkTablePublisher, TimestampMergeScope
 from flashflood_data.shared.spark.quality import apply_quality_plan
 
@@ -35,6 +45,109 @@ def row(key, source, *, basin="a", version="v1", minute=0, value=2.0,
             "mm", "interval_sum", coverage)
 
 
+def coverage_revision_smoke(spark, config):
+    """Disposable frames: corrected local cells, boundary hour and old GSMaP."""
+    from pyspark.sql import functions as f
+    bronze_schema = (
+        "slice_id string, object_id string, source_id string, source_product string, "
+        "source_grid_version string, spatial_scope_id string, source_cycle_id string, "
+        "model_run_time timestamp, valid_time timestamp, window_start timestamp, "
+        "window_end timestamp, variable string, vertical_level string, source_revision int, "
+        "cell_indices array<bigint>, values array<double>, unit string, value_kind string, "
+        "available_at timestamp, ingest_run_id string, parser_version string, quality_status string"
+    )
+    boundary = datetime(2020, 2, 1, tzinfo=UTC)
+    previous = boundary - timedelta(hours=1)
+    rows, metadata = [], []
+    for time, cycle, old_value, new_values in (
+        (previous, "jan", 0.001, [0.009, 0.005, 0.002]),
+        (boundary, "feb", 0.003, [0.015, 0.007, 0.005]),
+    ):
+        for tag, indices, values, revision, retrieved in (
+            ("zz-old", [1], [old_value], 99, boundary),
+            ("aa-new", [9, 2, 1], new_values, 1 if cycle == "jan" else 2,
+             boundary + timedelta(days=1)),
+        ):
+            key = f"{cycle}-{tag}"
+            rows.append((key, key, "era5_land", "era5_land", "grid", "local", cycle,
+                         None, time, time - timedelta(hours=1), time,
+                         "total_precipitation", "surface", revision, indices, values,
+                         "m", "accumulation_since_00_utc", retrieved, "ingest", "v1", "passed"))
+            metadata.append((key, None, retrieved, "available", "{}"))
+    bronze = spark.createDataFrame(rows, bronze_schema)
+    objects = spark.createDataFrame(metadata,
+        "object_id string, provider_issued_at string, retrieved_at timestamp, status string, provider_metadata_json string")
+    requirements = spark.createDataFrame([("era5_land", "grid", [1, 2])],
+        "source_id string, source_grid_version string, required_indices array<bigint>")
+    selected = select_coverage_revisions(spark, bronze, objects, requirements).checkpoint(eager=True)
+    assert selected.count() == 2
+    assert {r.slice_id for r in selected.select("slice_id").collect()} == {"jan-aa-new", "feb-aa-new"}
+    normalized_frame = normalize_weather_slices(
+        spark, selected, config, batch_month="2020-02"
+    ).checkpoint(eager=True)
+    _assert_repair_predecessors(normalized_frame)
+    normalized = normalized_frame.collect()
+    assert len(normalized) == 1
+    assert normalized[0].cell_indices == [1, 2]
+    assert all(abs(a - b) < 1e-9 for a, b in zip(normalized[0]["values"], [3.0, 2.0], strict=True))
+    assert normalized[0].normalization_previous_slice_id == "jan-aa-new"
+
+    def assert_dependency_blocked(frame):
+        try:
+            _assert_repair_predecessors(frame)
+        except WeatherQualityBlocked as error:
+            assert "predecessor dependency" in str(error)
+            assert "2020-02-01" in str(error)
+        else:
+            raise AssertionError("repair unexpectedly certified missing ERA5 dependency")
+
+    # The earliest historical month has no previous Bronze row at all. Normal
+    # normalization retains its scientific warning; repair must remain blocked.
+    current_only = selected.filter("slice_id = 'feb-aa-new'")
+    for variable in ("total_precipitation", "surface_runoff", "sub_surface_runoff"):
+        absent = normalize_weather_slices(
+            spark, current_only.withColumn("variable", f.lit(variable)), config,
+            batch_month="2020-02",
+        ).checkpoint(eager=True)
+        sample = absent.collect()[0]
+        assert sample.normalization_previous_slice_id is None
+        assert sample.quality_status == "warning" and sample["values"] == [None, None]
+        assert_dependency_blocked(absent)
+
+    # A prior hour with a different cell set cannot satisfy a repaired boundary.
+    misaligned = selected.withColumn("cell_indices", f.when(
+        f.col("slice_id") == "jan-aa-new", f.array(f.lit(1).cast("bigint"))
+    ).otherwise(f.col("cell_indices"))).withColumn("values", f.when(
+        f.col("slice_id") == "jan-aa-new", f.array(f.lit(0.002))
+    ).otherwise(f.col("values")))
+    assert_dependency_blocked(normalize_weather_slices(
+        spark, misaligned, config, batch_month="2020-02"
+    ).checkpoint(eager=True))
+
+    # 01UTC resets the accumulator and needs no predecessor. Complete cells
+    # with provider nodata also pass this structural gate without inventing rain.
+    reset = current_only.withColumn("valid_time", f.lit(boundary + timedelta(hours=1)))
+    _assert_repair_predecessors(normalize_weather_slices(
+        spark, reset, config, batch_month="2020-02"
+    ).checkpoint(eager=True))
+    nodata = selected.withColumn("values", f.array(
+        f.lit(None).cast("double"), f.lit(None).cast("double")))
+    nodata_normalized = normalize_weather_slices(
+        spark, nodata, config, batch_month="2020-02"
+    ).checkpoint(eager=True)
+    _assert_repair_predecessors(nodata_normalized)
+    assert nodata_normalized.collect()[0]["values"] == [None, None]
+    print("coverage_repair_predecessor_gate_smoke_passed")
+
+    old = spark.createDataFrame([row("old-valid", "gsmap")], SCHEMA).withColumn("source_slice_id", f.lit("old"))
+    current = spark.createDataFrame([row("new-invalid", "gsmap", value=None), row("fallback", "era5_land")], SCHEMA).withColumn(
+        "source_slice_id", f.when(f.col("source_id") == "gsmap", f.lit("new")).otherwise(f.lit("era")))
+    active_ids = spark.createDataFrame([("new",), ("era",)], "slice_id string")
+    active_old = active_weather_observations(old, active_ids)
+    preferred = prefer_gsmap(spark, current, active_old, config, batch_month="2020-02")
+    assert "fallback" in {r.business_key_hash for r in preferred.select("business_key_hash").collect()}
+
+
 config = load_weather_aggregation_config(
     Path("/opt/flashflood/config/pipelines/silver/weather_aggregation.yaml")
 )
@@ -53,6 +166,7 @@ with TemporaryDirectory(prefix="weather-preference-smoke-") as workspace:
     spark.sparkContext.setLogLevel("ERROR")
     spark.sparkContext.setCheckpointDir(f"{workspace}/checkpoints")
     try:
+        coverage_revision_smoke(spark, config)
         spark.sql("CREATE NAMESPACE weather_test.silver")
         spark.sql(f"CREATE TABLE {TABLE} ({SCHEMA}) USING iceberg")
         candidates = spark.createDataFrame([

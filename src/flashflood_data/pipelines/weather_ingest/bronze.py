@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from urllib.parse import urlsplit
 
-from pyiceberg.expressions import EqualTo, In
+from pyiceberg.exceptions import NoSuchTableError
+from pyiceberg.expressions import And, EqualTo, In
 
 from flashflood_data.catalog import sha256_file
 from flashflood_data.pipelines.weather_ingest.parsers import parse_weather_object
@@ -118,25 +119,74 @@ class WeatherBronzeService:
         self.quality_policy = quality_policy or default_weather_quality_policy()
         self.quarantine = quarantine or QuarantineRepository(writer)
 
-    def _published(self, object_ids: tuple[str, ...], parser_version: str) -> set[str]:
+    def published_object_ids(
+        self, object_ids: tuple[str, ...], parser_version: str,
+        *, snapshot_refs: dict[str, int | None] | None = None,
+    ) -> set[str]:
+        """Read bounded successful-run, lineage and Bronze evidence without creating tables."""
+        return self._published(object_ids, parser_version, snapshot_refs=snapshot_refs)
+
+    def _published(
+        self, object_ids: tuple[str, ...], parser_version: str,
+        *, snapshot_refs: dict[str, int | None] | None = None,
+    ) -> set[str]:
         if not object_ids:
             return set()
         helper = getattr(self.writer, "published_weather_objects", None)
-        if helper is not None:
+        if helper is not None and snapshot_refs is None:
             return set(helper(parser_version)) & set(object_ids)
         dataset_id = f"{self.catalog_name}.{self.bronze_namespace}.weather_raster_slice"
         meta_namespace = getattr(self.meta, "meta_namespace", "meta")
-        lineage_table = self.writer.ensure_table((meta_namespace, "lineage_edges"))
+        # A missing or empty table at preparation time remains empty throughout
+        # that view; do not try to load a table that had no pinned snapshot.
+        if snapshot_refs is not None and any(
+            snapshot_refs[f"{namespace}.{name}"] is None
+            for namespace, name in (
+                (meta_namespace, "lineage_edges"), (meta_namespace, "pipeline_runs"),
+                (self.bronze_namespace, "weather_raster_slice"),
+            )
+        ):
+            return set()
+        catalog = getattr(self.writer, "catalog", None)
+        if catalog is None:
+            return set()
+        try:
+            lineage_table = catalog.load_table((meta_namespace, "lineage_edges"))
+            runs_table = catalog.load_table((meta_namespace, "pipeline_runs"))
+            table = catalog.load_table((self.bronze_namespace, "weather_raster_slice"))
+        except NoSuchTableError:
+            if snapshot_refs is not None and any(snapshot_refs.values()):
+                raise
+            return set()
+        def snapshot_options(evidence_table, namespace, table_name):
+            if snapshot_refs is None:
+                return {}
+            from flashflood_data.storage.iceberg import require_snapshot
+
+            name = f"{namespace}.{table_name}"
+            snapshot_id = snapshot_refs[name]
+            if snapshot_id is None:
+                return None
+            require_snapshot(evidence_table, snapshot_id, name)
+            return {"snapshot_id": snapshot_id}
+
         lineage_table.refresh()
         lineage = (
             lineage_table.scan(
+                **snapshot_options(lineage_table, meta_namespace, "lineage_edges"),
+                row_filter=And(
+                    In("input_object_id", object_ids),
+                    EqualTo("output_table", dataset_id),
+                    EqualTo("mapping_version", parser_version),
+                    EqualTo("input_kind", "raw_object"),
+                ),
                 selected_fields=(
                     "pipeline_run_id",
                     "input_kind",
                     "input_object_id",
                     "output_table",
                     "mapping_version",
-                )
+                ),
             )
             .to_arrow()
             .to_pylist()
@@ -152,7 +202,6 @@ class WeatherBronzeService:
         run_ids = tuple(sorted({run_id for _object_id, run_id in candidates}))
         if not run_ids:
             return set()
-        runs_table = self.writer.ensure_table((meta_namespace, "pipeline_runs"))
         runs_table.refresh()
         run_filter = (
             EqualTo("pipeline_run_id", run_ids[0])
@@ -161,6 +210,7 @@ class WeatherBronzeService:
         )
         runs = (
             runs_table.scan(
+                **snapshot_options(runs_table, meta_namespace, "pipeline_runs"),
                 row_filter=run_filter,
                 selected_fields=("pipeline_run_id", "status", "published_at"),
             )
@@ -178,7 +228,6 @@ class WeatherBronzeService:
         }
         if not candidates_with_published_runs:
             return set()
-        table = self.writer.ensure_table((self.bronze_namespace, "weather_raster_slice"))
         table.refresh()
         bronze_ids = tuple(sorted(candidates_with_published_runs))
         expression = (
@@ -187,7 +236,10 @@ class WeatherBronzeService:
             else In("object_id", bronze_ids)
         )
         rows = (
-            table.scan(row_filter=expression, selected_fields=("object_id", "parser_version"))
+            table.scan(
+                row_filter=expression, selected_fields=("object_id", "parser_version"),
+                **snapshot_options(table, self.bronze_namespace, "weather_raster_slice"),
+            )
             .to_arrow()
             .to_pylist()
         )
@@ -284,6 +336,21 @@ class WeatherBronzeService:
                 except (KeyError, TypeError, ValueError) as error:
                     readable = False
                     parse_error = str(error)
+        # Membership can grow after an immutable legacy request was published.
+        # Validate that request against its own observed, declared selection;
+        # current-requirement eligibility is audited separately by coverage repair.
+        if current and selection.get("cell_selection_digest") is None:
+            original = set(current[0]["cell_indices"])
+            if (
+                len(original) == selection.get("cell_count")
+                and original <= allowed_indices
+                and all(set(item["cell_indices"]) == original for item in current)
+            ):
+                allowed_indices = original
+        elif selection.get("cell_indices") is not None:
+            declared = set(map(int, selection["cell_indices"]))
+            if not declared.difference(allowed_indices):
+                allowed_indices = declared
         with _time_phase(timings, "quality"):
             return evaluate_weather_slices(
                 current,
@@ -294,6 +361,9 @@ class WeatherBronzeService:
                     "checksum_valid": checksum_valid,
                     "readable": readable,
                     "error": parse_error,
+                    "required_variables": selection.get("variables", ()),
+                    "cell_selection_digest": selection.get("cell_selection_digest"),
+                    "source_grid_version": source_grid_version,
                 },
             )
 
@@ -586,9 +656,7 @@ class WeatherBronzeService:
                     "published_at": now,
                     "status": status,
                     "output_row_count": len(parsed_rows),
-                    "metrics_json": _timing_metrics(
-                        len(object_ids), timings, quality_result_count
-                    ),
+                    "metrics_json": _timing_metrics(len(object_ids), timings, quality_result_count),
                     "quality_result_json": json.dumps(
                         {
                             "status": "warning" if status == "succeeded_with_warning" else "passed",
@@ -621,9 +689,7 @@ class WeatherBronzeService:
                     **run_record,
                     "finished_at": datetime.now(UTC),
                     "status": "failed",
-                    "metrics_json": _timing_metrics(
-                        len(object_ids), timings, quality_result_count
-                    ),
+                    "metrics_json": _timing_metrics(len(object_ids), timings, quality_result_count),
                     "error_code": type(error).__name__,
                 }
             )

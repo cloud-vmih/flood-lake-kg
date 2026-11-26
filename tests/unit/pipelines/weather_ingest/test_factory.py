@@ -350,3 +350,252 @@ def test_transient_cleanup_confirms_raw_delete_before_marking_expired() -> None:
     assert result["expired"] == ["object-1"]
     assert not object_store.keys
     assert backend.rows["object-1"]["storage_status"] == "expired"
+
+
+def test_reuse_requires_actual_cells_for_legacy_and_exact_digest_for_new_request():
+    from flashflood_data.pipelines.weather_ingest.grids import cell_selection_digest
+
+    planned = _planned().model_copy(
+        update={
+            "cell_selection_digest": cell_selection_digest("v1", (1, 2)),
+            "required_cell_count": 2,
+            "source_grid_version": "v1",
+            "cell_indices": (1, 2),
+        }
+    )
+    assert not _matches_planned_object(_stored(planned), planned)
+    assert not _matches_planned_object(
+        _stored(planned, selection={"cell_indices": [1, 3]}), planned
+    )
+    assert _matches_planned_object(
+        _stored(planned, selection={"cell_indices": [2, 1], "source_grid_version": "v1"}), planned
+    )
+
+
+def test_normal_backfill_reuses_verified_legacy_full_coverage(monkeypatch):
+    from flashflood_data.pipelines.weather_ingest.grids import GridDefinition, GridRegistration
+
+    root = Path(__file__).resolve().parents[4]
+    config = load_weather_config(root / "config/pipelines/weather/gsmap_standard.yaml")
+    definition = GridDefinition.create(
+        source_id="gsmap",
+        resolution_x=1.0,
+        resolution_y=1.0,
+        north=1.0,
+        west=0.0,
+        width=2,
+        height=1,
+    )
+    grid = GridRegistration(
+        definition.source_grid_version, "scope", {"row=0,col=0": 0, "row=0,col=1": 1}, definition
+    )
+    monkeypatch.setattr(
+        "flashflood_data.pipelines.weather_ingest.runtime._aoi_bounds",
+        lambda *_: (103.0, 20.0, 105.0, 22.0),
+    )
+    runtime = WeatherRuntime(
+        root=root,
+        config=config,
+        settings=SimpleNamespace(),
+        inventory=SimpleNamespace(available_objects=lambda _: []),
+        table_store=SimpleNamespace(),
+        meta=SimpleNamespace(),
+        object_store=SimpleNamespace(),
+    )
+    kwargs = {
+        "mode": "backfill",
+        "requested_start": "2020-01-01T00:00:00Z",
+        "requested_end": "2020-01-01T01:00:00Z",
+        "requested_limit": "1",
+        "spatial_scope_id": grid.scope_id,
+        "grid_registration": grid,
+    }
+    safe = {"gauge_standard": "2020-01-01T01:00:00Z"}
+    initial = runtime.plan_document({}, safe, **kwargs)
+    planned = PlannedWeatherObject.model_validate(initial["missing"][0])
+    old = _stored(
+        planned, object_id="legacy", selection={"source_grid_version": grid.source_grid_version}
+    )
+    old.asset_id = "legacy-asset-without-selection-digest"
+    runtime.inventory = SimpleNamespace(available_objects=lambda _: [old])
+    runtime.table_store = SimpleNamespace(
+        coverage_slice_evidence=lambda _: (
+            [
+                {
+                    "object_id": "legacy",
+                    "variable": planned.variables[0],
+                    "valid_time": planned.window.end,
+                    "cell_indices": [0, 1],
+                    "source_grid_version": grid.source_grid_version,
+                }
+            ],
+            {},
+        )
+    )
+    resumed = runtime.plan_document({}, safe, **kwargs)
+    assert resumed["missing"] == []
+
+
+def test_production_grid_registration_rejects_uncommitted_aoi_bundle(tmp_path):
+    from pathlib import Path
+
+    runtime = WeatherRuntime(
+        root=tmp_path,
+        config=SimpleNamespace(
+            aoi_path=Path("aoi/hydrological_aoi.geoparquet"),
+            grid_scope_path=Path("aoi/vietnam_hydrological_aoi.geoparquet"),
+            streams=(),
+        ),
+        settings=SimpleNamespace(),
+        inventory=SimpleNamespace(),
+        table_store=SimpleNamespace(),
+        meta=SimpleNamespace(),
+        object_store=SimpleNamespace(),
+    )
+    with pytest.raises(ValueError, match="bundle"):
+        runtime.ensure_source_grid()
+
+
+@pytest.mark.parametrize("empty_actions", [False, True])
+def test_coverage_retry_reads_only_matching_bounded_object_evidence(
+    monkeypatch, tmp_path, empty_actions
+):
+    from flashflood_data.pipelines.weather_ingest.coverage_repair import (
+        CoverageRepairItem,
+        repair_plan_document,
+    )
+    from flashflood_data.pipelines.weather_ingest.grids import GridDefinition, GridRegistration
+
+    planned = _planned()
+    definition = GridDefinition.create(
+        source_id="era5_land",
+        resolution_x=1.0,
+        resolution_y=1.0,
+        north=1.0,
+        west=0.0,
+        width=1,
+        height=1,
+    )
+    grid = GridRegistration(
+        definition.source_grid_version, planned.spatial_scope_id, {"row=0,col=0": 0}, definition
+    )
+    item = CoverageRepairItem(
+        source_id=planned.source_id,
+        stream_id=planned.stream_id,
+        asset_id=planned.asset_id,
+        object_id="original",
+        window_start=planned.window.start,
+        window_end=planned.window.end,
+        requirement_digest=grid.cell_selection_digest,
+        missing_indices=(0,),
+        action="skip_complete" if empty_actions else "reparse_raw",
+        source_version=planned.source_version,
+        product=planned.product,
+        variables=planned.variables,
+        options=dict(planned.options),
+    )
+    document = repair_plan_document([item], grid, source_id=planned.source_id)
+    document["payload"]["scope_migration"] = {"accepted_legacy_scope_ids": ["legacy-scope"]}
+    matching = _stored(planned, object_id="matching")
+    legacy = _stored(planned, object_id="legacy", selection={"spatial_scope_id": "legacy-scope"})
+    unrelated = [
+        _stored(
+            planned, object_id="other-month", selection={"window_start": "2020-01-01T00:00:00Z"}
+        ),
+        _stored(planned, object_id="other-stream", selection={"stream_id": "other"}),
+        _stored(planned, object_id="other-version", source_version="other"),
+        _stored(planned, object_id="other-cycle", selection={"source_cycle_id": "different"}),
+        _stored(planned, object_id="other-options", selection={"options": {"model": "different"}}),
+        _stored(planned, object_id="other-scope", selection={"spatial_scope_id": "other"}),
+    ]
+    other_product = _stored(planned, object_id="other-product")
+    other_product.product = "other"
+    calls = []
+
+    def evidence(object_ids):
+        calls.append(object_ids)
+        return [], {}
+
+    monkeypatch.setattr(WeatherRuntime, "_read_repair_plan_uri", lambda *_: document)
+    runtime = WeatherRuntime(
+        root=tmp_path,
+        config=SimpleNamespace(source_id=planned.source_id, provider="era5_land"),
+        settings=SimpleNamespace(),
+        inventory=SimpleNamespace(
+            available_objects=lambda _: [matching, legacy, *unrelated, other_product]
+        ),
+        table_store=SimpleNamespace(coverage_slice_evidence=evidence),
+        meta=SimpleNamespace(),
+        object_store=SimpleNamespace(),
+    )
+    result = runtime._coverage_repair_plan(
+        repair_plan_uri="fixture",
+        requested_limit="1",
+        grid=grid,
+        requested_start="",
+        requested_end="",
+    )
+    assert calls == ([] if empty_actions else [("matching", "legacy")])
+    assert result["missing"] == []
+
+
+def test_era5_registry_deduplicates_products_across_history_and_recent_streams():
+    root = Path(__file__).resolve().parents[4]
+    config = load_weather_config(root / "config/pipelines/weather/era5_land.yaml")
+    assert len(config.streams) == 2
+    rows = []
+
+    class StrictMeta:
+        def register_source(self, row):
+            # Existing registry predates the separate recent-window stream.
+            assert row["dataset"] == "reanalysis-era5-land"
+            rows.append(row)
+
+        def register_dataset(self, row):
+            return None
+
+    runtime = WeatherRuntime(
+        root=root,
+        config=config,
+        settings=SimpleNamespace(),
+        inventory=SimpleNamespace(),
+        table_store=SimpleNamespace(),
+        meta=StrictMeta(),
+        object_store=SimpleNamespace(),
+    )
+    assert runtime.register_meta() == {"source_snapshot": 0, "dataset_snapshot": 0}
+    assert rows[0]["source_version"] == config.source_version
+    assert rows[0]["valid_from"] == min(stream.start_at for stream in config.streams)
+
+
+def test_source_registry_product_order_does_not_follow_stream_order():
+    root = Path(__file__).resolve().parents[4]
+    config = load_weather_config(root / "config/pipelines/weather/era5_land.yaml")
+    first, second = config.streams
+    streams = (
+        first.model_copy(update={"product": "z-product"}),
+        second.model_copy(update={"product": "a-product"}),
+    )
+    records = []
+
+    class Meta:
+        def register_source(self, row):
+            records.append(row)
+
+        def register_dataset(self, row):
+            return None
+
+    runtime = WeatherRuntime(
+        root=root,
+        config=config.model_copy(update={"streams": streams}),
+        settings=SimpleNamespace(),
+        inventory=SimpleNamespace(),
+        table_store=SimpleNamespace(),
+        meta=Meta(),
+        object_store=SimpleNamespace(),
+    )
+    runtime.register_meta()
+    runtime.config = config.model_copy(update={"streams": tuple(reversed(streams))})
+    runtime.register_meta()
+    assert records[0] == records[1]
+    assert records[0]["dataset"] == "a-product,z-product"

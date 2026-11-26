@@ -21,6 +21,7 @@ from flashflood_data.pipelines.weather_ingest.models import (
     ScopedWeatherObject,
 )
 from flashflood_data.pipelines.weather_ingest.planner import matches_legacy_gsmap_rate_options
+from flashflood_data.pipelines.weather_ingest.subset import validate_scoped_payload
 from flashflood_data.storage.object_store import ObjectConflict, ObjectPublisher
 
 _LOGGER = logging.getLogger(__name__)
@@ -141,6 +142,10 @@ class WeatherLandingService:
             raise ValueError("scoped weather payload checksum changed before publication")
         if scoped.path.stat().st_size != scoped.scoped_payload_size_bytes:
             raise ValueError("scoped weather payload size changed before publication")
+        if scoped.cell_selection_digest is not None or planned.cell_selection_digest is not None:
+            validate_scoped_payload(
+                scoped.path, scoped.media_type, scoped.cell_indices, planned.variables
+            )
         prefix = self._prefix(scoped, checksum)
         payload = self.publisher.publish_file(
             scoped.path,
@@ -165,6 +170,21 @@ class WeatherLandingService:
             ),
             "options": dict(planned.options),
         }
+        if scoped.cell_selection_digest is not None:
+            selection.update(
+                {
+                    "cell_selection_digest": scoped.cell_selection_digest,
+                    "selection_version": scoped.selection_version,
+                    "required_cell_count": scoped.required_cell_count,
+                    "cell_indices": list(scoped.cell_indices),
+                }
+            )
+        if planned.repair_plan_checksum is not None:
+            selection["coverage_repair"] = {
+                "plan_checksum": planned.repair_plan_checksum,
+                "previous_object_id": planned.repair_object_id,
+                "action": planned.repair_action,
+            }
         expected_manifest = LandingManifest(
             object_id=object_id,
             asset_id=planned.asset_id,
@@ -187,6 +207,14 @@ class WeatherLandingService:
             source_archive_size_bytes=scoped.provider_payload_size_bytes,
             provider_metadata={
                 **dict(scoped.provider_metadata),
+                **(
+                    {
+                        "supersedes_object_id": planned.repair_object_id,
+                        "coverage_repair_plan_checksum": planned.repair_plan_checksum,
+                    }
+                    if planned.repair_object_id is not None
+                    else {}
+                ),
                 "provider_payload_checksum": scoped.provider_payload_checksum,
                 "provider_payload_size_bytes": scoped.provider_payload_size_bytes,
             },
@@ -352,9 +380,7 @@ class WeatherLandingService:
                 "object_count": len(scoped_objects),
                 "prepared_count": len(prepared),
                 "reused_count": sum(item.reused for item in prepared),
-                "phase_seconds": {
-                    phase: round(timings[phase], 3) for phase in _PUBLISH_PHASES
-                },
+                "phase_seconds": {phase: round(timings[phase], 3) for phase in _PUBLISH_PHASES},
             }
             _LOGGER.info(
                 "weather_raw_publish_timings source_id=%s run_id=%s status=%s "

@@ -1,8 +1,20 @@
 # TODO ưu tiên triển khai FloodLakeKG
 
-**Cập nhật:** 08/11/2026
+**Cập nhật:** 15/11/2026
 
 **Mục tiêu:** sắp xếp các plan hiện có theo dependency thực tế, tránh triển khai Silver rồi phải sửa lại toàn bộ vì DQ, revision hoặc idempotency chưa được chốt.
+
+**Ưu tiên vừa xác minh 08/11:** sửa AOI national/local và spatial coverage trước
+nghiệm thu dữ liệu thật cho River/Weather. [Plan repair 8 task](superpowers/plans/2026-11-08-aoi-coverage-repair.vi.md)
+giữ 179 basin, bổ sung reach/grid thiếu, audit Raw và chọn repaired revisions.
+Code đã triển khai; AOI mới và HydroRIVERS Raw/Bronze đã apply, Weather/Silver
+đang pilot nên chưa chứng nhận đủ spatial coverage toàn lịch sử. Không xóa dữ
+liệu hoặc chạy lại mọi nguồn.
+
+**River Network 15/11:** Đã triển khai config/schema, revision selection, Spark/Sedona job,
+DQ/quarantine, runtime/audit và DAG manual hai task. Fixture dùng ba bảng Iceberg tạm đã kiểm tra
+publish/retry. Việc tiếp theo của River là cập nhật image khi các task đang chạy kết thúc rồi
+nghiệm thu production; xem [hướng dẫn](../src/flashflood_data/pipelines/silver_river/README.md).
 
 ## Cách sử dụng file này
 
@@ -447,3 +459,11 @@ Weather đã triển khai. Đề xuất phần mới: Người 1 nhận Road →
 Facilities → Population sau Flood Events. Có thể đổi owner phần mới theo tiến độ.
 Chi tiết và checkpoint nằm tại [file phân công](phan_cong_trien_khai_silver_2_nguoi.md)
 và [master plan](superpowers/plans/2026-11-08-silver-remaining-pipelines.vi.md).
+## Checkpoint AOI/coverage 08/11/2026
+
+Code repair đang được nghiệm thu theo
+[plan AOI](superpowers/plans/2026-11-08-aoi-coverage-repair.vi.md): AOI mới và
+HydroRIVERS Raw/Bronze đã apply; chưa hoàn tất Weather/Silver historical repair.
+Không đánh dấu hoàn tất chỉ vì có code hoặc có dòng Bronze: phải có DQ, lineage,
+lifecycle và replay evidence thành công. Policy giữ lịch sử revision Silver đang
+được trao đổi; chưa có migration xóa hoặc đổi khóa.

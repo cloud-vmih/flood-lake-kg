@@ -101,6 +101,17 @@ class Meta:
 
     def record_qualities(self, rows):
         requested = list(rows)
+        key_fields = (
+            "pipeline_run_id",
+            "check_phase",
+            "dataset_id",
+            "rule_id",
+            "rule_version",
+            "scope_key",
+        )
+        keys = [tuple(row[field] for field in key_fields) for row in requested]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate requested key in quality_results")
         self.qualities.extend(requested)
         return len(requested)
 
@@ -499,3 +510,160 @@ def test_weather_bronze_keeps_valid_slice_but_retains_raw_when_one_slice_is_reje
     assert writer.rows[0]["variable"] == "soil_moisture_0_to_7cm"
     assert len(writer.quarantine["rejected_rows"]) == 1
     assert lifecycle.evidence[0][2] == "failed"
+
+
+def test_legacy_request_stays_valid_when_registry_later_gains_cells(tmp_path):
+    payload = json.dumps(
+        {
+            "responses": [
+                {
+                    "cell_index": 121,
+                    "hourly": {"time": ["2026-09-01T01:00"], "precipitation": [2.5]},
+                    "hourly_units": {"precipitation": "mm"},
+                }
+            ]
+        }
+    ).encode()
+
+    class ExpandedGridWriter(Writer):
+        def source_grid_indices(self, *args):
+            return {121, 122}
+
+    writer = ExpandedGridWriter()
+    service = WeatherBronzeService(
+        inventory=Inventory(_raw_row(payload)),
+        object_store=ObjectStore(payload),
+        writer=writer,
+        meta=Meta(),
+        lifecycle=Lifecycle(),
+        raw_bucket="raw",
+        staging_root=tmp_path,
+    )
+    result = service.process_object("ifs_openmeteo", "raw-1", run_id="legacy", parser_version="v1")
+    assert result["status"] == "succeeded"
+    assert writer.rows[0]["cell_indices"] == [121]
+
+
+def test_scoped_repair_retry_recovers_after_postcommit_audit_failure(tmp_path):
+    from flashflood_data.pipelines.weather_ingest.grids import cell_selection_digest
+
+    payload = json.dumps(
+        {
+            "responses": [
+                {
+                    "cell_index": 121,
+                    "hourly": {"time": ["2026-09-01T01:00"], "precipitation": [2.5]},
+                    "hourly_units": {"precipitation": "mm"},
+                }
+            ]
+        }
+    ).encode()
+    raw = _raw_row(payload)
+    selection = json.loads(raw.selection_json)
+    selection.update(
+        cell_indices=[121], cell_selection_digest=cell_selection_digest("grid-v1", [121])
+    )
+    raw = raw.model_copy(update={"selection_json": json.dumps(selection)})
+
+    class FailOnceMeta(Meta):
+        def record_qualities(self, rows):
+            super().record_qualities(rows)  # Enforce the actual keyed-store contract.
+            if not hasattr(self, "failed_once"):
+                self.failed_once = True
+                raise RuntimeError("postcommit audit unavailable")
+            return len(rows)
+
+    writer, meta, lifecycle = Writer(), FailOnceMeta(), Lifecycle()
+    service = WeatherBronzeService(
+        inventory=Inventory(raw),
+        object_store=ObjectStore(payload),
+        writer=writer,
+        meta=meta,
+        lifecycle=lifecycle,
+        raw_bucket="raw",
+        staging_root=tmp_path,
+    )
+    with pytest.raises(RuntimeError, match="postcommit audit unavailable"):
+        service.process_object("ifs_openmeteo", raw.object_id, run_id="repair", parser_version="v1")
+    assert len(writer.rows) == 1
+    assert lifecycle.evidence == []
+    result = service.process_object(
+        "ifs_openmeteo", raw.object_id, run_id="repair", parser_version="v1"
+    )
+    assert result["status"] == "succeeded"
+    assert len(writer.rows) == 1
+    assert len(lifecycle.evidence) == 1
+    object_rules = {row["rule_id"] for row in meta.qualities if row["scope_key"] == raw.object_id}
+    assert {"object_readable", "object_required_variables"} <= object_rules
+
+
+@pytest.mark.parametrize("missing_table", [False, True])
+def test_publication_evidence_is_read_only_and_filters_every_table(tmp_path, missing_table):
+    from types import SimpleNamespace
+
+    from pyiceberg.exceptions import NoSuchTableError
+
+    calls = []
+    records = {
+        "lineage_edges": [
+            {
+                "pipeline_run_id": "run",
+                "input_kind": "raw_object",
+                "input_object_id": "target",
+                "output_table": "flood_lakehouse.bronze.weather_raster_slice",
+                "mapping_version": "v1",
+            }
+        ],
+        "pipeline_runs": [
+            {
+                "pipeline_run_id": "run",
+                "status": "succeeded",
+                "published_at": datetime(2026, 1, 1, tzinfo=UTC),
+            }
+        ],
+        "weather_raster_slice": [{"object_id": "target", "parser_version": "v1"}],
+    }
+
+    class Table:
+        def __init__(self, name):
+            self.name = name
+
+        def refresh(self):
+            pass
+
+        def scan(self, *, row_filter, selected_fields):
+            calls.append((self.name, str(row_filter), selected_fields))
+            return SimpleNamespace(
+                to_arrow=lambda: SimpleNamespace(to_pylist=lambda: records[self.name])
+            )
+
+    class Catalog:
+        def load_table(self, identifier):
+            if missing_table:
+                raise NoSuchTableError("fixture")
+            return Table(identifier[1])
+
+    class StrictReadOnlyStore:
+        catalog = Catalog()
+
+        def ensure_table(self, *args):
+            pytest.fail("read-only evidence must never create tables")
+
+    service = WeatherBronzeService(
+        inventory=None,
+        object_store=None,
+        writer=StrictReadOnlyStore(),
+        meta=SimpleNamespace(),
+        lifecycle=None,
+        raw_bucket="raw",
+        staging_root=tmp_path,
+    )
+    result = service.published_object_ids(("target",), "v1")
+    assert result == (set() if missing_table else {"target"})
+    if not missing_table:
+        assert [name for name, _, _ in calls] == [
+            "lineage_edges",
+            "pipeline_runs",
+            "weather_raster_slice",
+        ]
+        assert "target" in calls[0][1] and "run" in calls[1][1] and "target" in calls[2][1]

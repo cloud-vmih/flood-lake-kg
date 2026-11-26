@@ -1,5 +1,27 @@
 # Kế hoạch triển khai mạng sông ở Silver
 
+> **Implementation 15/11/2026:** Đã bổ sung package `pipelines/silver_river/`, YAML config/policy,
+> ba physical schema/registry, DAG manual hai task, Spark job và kiểm thử.
+> Luồng hiện thực: plan pin bốn snapshot (Bronze reach, raster coverage, Meta source objects, dim_basin) → chọn
+> object available đã parse và basin version có successful audit → Spark normalize/reject →
+> topology/overlay/DQ → publish immutable version rows → manifest → Meta audit.
+> Mọi Python/PyIceberg writer và interface batch service trong ví dụ cũ dưới đây chỉ là lịch sử
+> thiết kế; hiện dùng `RiverSilverRuntime.plan/execute` và một Spark application.
+> **Bổ sung DEM:** [plan sampling](2026-11-15-river-dem-sampling.vi.md) bổ sung elevation drop và
+> channel slope theo endpoint, pinned DEM revisions và native Rasterio kernel theo partition.
+> Ngoài DEM/nodata/drop âm/multipart không nối thì null/warning. Normalize v2 sửa GeometryN
+> theo Sedona1.9.1. Worker cần image mới và source mount; không tự restart run đang chạy.
+> Provider NEXT_DOWN là nguồn hướng duy nhất ở v1, chưa bật snap inference. Corrupt WKB/CRS
+> làm thất bại build nguồn; row thiếu ID/geometry rỗng/non-line vào quarantine. Empty local
+> overlay bị chặn bằng fatal `river_basin_nonempty`. Reject độc lập vẫn giữ khi có fatal.
+> Không commit/merge tự động; code kiểm thử bằng fixture, chưa trigger production.
+> [Thứ tự đọc từng file và chạy](../../../src/flashflood_data/pipelines/silver_river/README.md).
+
+> **Prerequisite 08/11/2026:** Bronze có đủ field HydroRIVERS nhưng thiếu 16 reach
+> giao AOI Sơn La do national AOI chưa phủ local AOI. Thực hiện
+> [AOI coverage repair](2026-11-08-aoi-coverage-repair.vi.md) và đối soát subset trước
+> nghiệm thu dữ liệu thật. Có thể viết/test River domain bằng fixture trong lúc chờ.
+
 > **Cập nhật runtime 10/10/2026:** Plan này giữ contract nghiệp vụ, schema, công thức và test domain.
 > Phần thực thi phải theo [kiến trúc Spark Bronze → Silver](../../spark_bronze_to_silver_architecture.md):
 > Airflow gọi `spark-submit`, Spark/Sedona transform + DQ + commit Iceberg, Python chỉ chạy job
@@ -52,6 +74,9 @@ src/flashflood_data/pipelines/silver_river/
   quality.py
   pipeline.py
   runtime.py
+  airflow.py
+  spark_job.py
+  README.md
 tests/unit/pipelines/silver_river/
   test_config.py
   test_normalize.py

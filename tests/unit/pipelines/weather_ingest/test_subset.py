@@ -182,3 +182,30 @@ def test_ifs_subset_rejects_response_outside_requested_scope(tmp_path: Path) -> 
             grid,
         )
     assert source.exists()
+
+
+def test_raw_payload_validation_checks_actual_indices_not_metadata(tmp_path):
+    import pytest
+
+    from flashflood_data.pipelines.weather_ingest.subset import validate_scoped_payload
+
+    path = tmp_path / "wrong.npz"
+    np.savez(path, cell_indices=np.array([1, 3]), values=np.array([2.0, np.nan]))
+    with pytest.raises(ValueError, match="cell"):
+        validate_scoped_payload(path, "application/x-npz", (1, 2), ("precipitation",))
+    # A present nodata pixel remains spatially complete.
+    np.savez(path, cell_indices=np.array([2, 1]), values=np.array([np.nan, 2.0]))
+    validate_scoped_payload(path, "application/x-npz", (1, 2), ("precipitation",))
+
+
+def test_raw_payload_validation_rejects_missing_netcdf_variable(tmp_path):
+    import pytest
+
+    from flashflood_data.pipelines.weather_ingest.subset import validate_scoped_payload
+
+    path = tmp_path / "missing.nc"
+    xr.Dataset(
+        {"tp": (("time", "cell_index"), [[1.0, 2.0]])}, coords={"time": [0], "cell_index": [1, 2]}
+    ).to_netcdf(path)
+    with pytest.raises(ValueError, match="variable"):
+        validate_scoped_payload(path, "application/x-netcdf", (1, 2), ("tp", "swvl1"))

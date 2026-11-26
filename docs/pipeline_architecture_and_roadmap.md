@@ -11,6 +11,14 @@ Tài liệu này phân biệt rõ:
 
 Schema chi tiết của từng bảng nằm tại [schema_contract/data.md](schema_contract/data.md). README vẫn là tài liệu cài đặt và vận hành nhanh; file này tập trung vào cách pipeline hoạt động và thứ tự đọc code.
 
+**Repair AOI 08/11/2026:** đã dựng bundle national chứa đủ local selection (179
+basin; gap 0 m²), giữ nguyên core. HydroRIVERS revision mới đã vào Raw/Bronze
+với 43.512 reach. Weather có mode `coverage_repair` với immutable plan, bounded
+actions và kiểm actual cell/time/variable; ERA5 khai báo predecessor dependency
+riêng. Chưa chứng nhận repair toàn lịch sử hoặc production Silver. Xem
+[runbook repair](runbooks/aoi_coverage_repair.md) và
+[plan/checkpoint](superpowers/plans/2026-11-08-aoi-coverage-repair.vi.md).
+
 Runtime Bronze → Silver đã chốt tại
 [spark_bronze_to_silver_architecture.md](spark_bronze_to_silver_architecture.md); implementation plan
 nền tảng nằm tại
@@ -60,6 +68,7 @@ Không truyền file lớn qua Airflow XCom. Task chỉ truyền `source_id`, `o
 | `ifs_ingest` | Đã triển khai, chưa chạy provider thật | IFS HRES Single Runs theo cycle 6 giờ: request Open-Meteo, commit Raw/Meta và parse forecast grid vào Bronze. |
 | `silver_basin_topology` | Đã ghi 179 basin Sơn La vào hai bảng Silver | Pin Bronze snapshot, chọn revision HydroBASINS/BasinATLAS, lọc ID theo `hydrological_aoi.geoparquet`, normalize L12, dựng topology, DQ/quarantine, MERGE và audit Meta. |
 | `silver_weather_aggregation` | Đã triển khai; người dùng xác nhận hoàn tất implementation | Pin snapshot, weight grid–basin, normalize/aggregate/DQ theo tháng, ưu tiên GSMaP, MERGE giới hạn tháng, manifest và Meta audit. Backfill/nghiệm thu từng run xem log và Meta. |
+| `silver_road_network` | Đã triển khai và smoke test | Pin OSM/basin, chuẩn hóa way, dựng graph, tính road–basin, DQ/quarantine và công bố ba snapshot đã audit. |
 
 Hai DAG static đều `schedule=None`, `catchup=False` và mặc định pause khi tạo. Bốn DAG weather có
 schedule riêng, `catchup=False`, `max_active_runs=1` và cũng pause khi tạo. Việc chạy lại là
@@ -118,7 +127,34 @@ pipeline tạo `silver.source_grid`, `bronze.weather_raster_slice` và `meta.obj
 
 `historical_flood_evidence_2020_2026` đã được gỡ khỏi cấu hình của cả hai static DAG. Raw object, Meta audit/lineage và 32 dòng `bronze.historical_event_raw` từ các lần chạy trước vẫn được giữ để pipeline flood-event riêng tiếp quản mà không ingest lại.
 
+### River Network — triển khai code 15/11/2026
+
+DAG manual `silver_river_network` có bốn task. `plan_river_network` pin các snapshot
+đầu vào và chọn mạng HydroRIVERS cùng basin version. `build_river_network` dùng
+Spark/Sedona để chuẩn hóa reach, dựng graph theo NEXT_DOWN, kiểm tra cycle và đo
+phần giao với basin Sơn La. Core ghi `silver.dim_river_reach`,
+`silver.river_reach_edge` và `silver.river_basin`.
+
+Sau core, `enrich_river_osm` cập nhật tên và OSM way ID, còn
+`refresh_river_hydraulics` cập nhật chênh cao, slope và QA thủy lực. Hai task có
+snapshot đầu vào, build signature và audit riêng. Ba task ghi chạy qua pool
+`silver_writer`. Đổi riêng snapshot OSM hoặc DEM chỉ làm mới nhánh liên quan.
+
+Có kiểm thử config/planner/runtime, fixture Spark/Sedona và publish ba bảng Iceberg tạm;
+retry giữ snapshot nếu dữ liệu không đổi. Preview chỉ đọc dữ liệu thật đã qua DQ: 43.512 reach,
+43.512 edge, 2.208 quan hệ với 179 basin, 0 reject. Chưa publish River production. Meta audit bị gián đoạn có thể hoàn tất từ manifest;
+manifest có snapshot đã mất sẽ chạy lại application idempotent. Mọi fatal gate chạy trước
+business commit; row rejects vẫn được quarantine độc lập. Chưa tự trigger production hoặc
+restart Airflow đang phục vụ các run repair.
+
+Đọc từng file và lệnh triển khai tại [README của River](../src/flashflood_data/pipelines/silver_river/README.md).
+
 ### 2.5. Kế hoạch Silver còn lại — 08/11/2026
+
+**Gate dữ liệu mới phát hiện:** national hydro AOI chưa chứa đủ local Sơn La,
+gây thiếu 16 HydroRIVERS reach và một số cell GSMaP/ERA5. Hai basin liên quan đã
+có trong Bronze/Silver basin. [Plan AOI/coverage repair](superpowers/plans/2026-11-08-aoi-coverage-repair.vi.md)
+đã apply AOI và bổ sung 16 reach HydroRIVERS vào Raw/Bronze; Weather repair theo campaign còn cần theo dõi toàn lịch sử. River triển khai code ngày 15/11, chưa nghiệm thu production.
 
 Ngoài Static Feature teammate đang triển khai, còn **6 nhóm domain / 7 DAG**.
 Không triển khai DAG Exposure gom chung. Chi tiết từng file, thứ tự triển khai và
@@ -126,17 +162,17 @@ phân công đề xuất ở [master plan Silver](superpowers/plans/2026-11-08-s
 
 | Pipeline | Input chính | Đầu ra | Dependency cần chờ |
 | --- | --- | --- | --- |
-| River Network | HydroRIVERS Bronze + basin | Reach, river edge, river–basin | Basin đã có |
+| River Network — code 15/11 | HydroRIVERS Bronze + Meta object revision + basin | Reach, river edge, river–basin | Đã có DAG và fixture; chờ triển khai image/chạy production |
 | Flood Event Mentions → Silver Flood Events (hai DAG) | News/historical Bronze + basin | Document version, mention, event/evidence, event–basin | Bronze evidence đủ trước production |
 | Facilities | OSM Bronze + basin | Facility, facility–basin | Không cần River |
 | Population | WorldPop Bronze/Meta + exposure AOI | Population cell có revision, cell registry | Không cần River/Static Feature |
-| Road Network | OSM Bronze + basin | Road node/edge, road–basin | Không cần River |
+| Road Network | OSM Bronze + basin | Road node/edge, road–basin | Đã có DAG và schema, chạy production sau review preview |
 | River Crossings | Road + River Silver | Giao cắt có evidence | Cả hai network có bundle Meta hoàn tất |
 
 Các domain dùng chung Spark/DQ/publisher/audit, có package/config/DAG riêng.
 Population serialize writer `source_grid` với weather; không tạo registrar khác.
 Facilities/Population/Road có thể phát triển độc lập; chỉ Crossing cần chờ hai network.
-Các thay đổi contract trong plan chưa được áp dụng vào schema vật lý.
+Road Network đã có ba schema trong registry Iceberg. Xem [README của Road](../src/flashflood_data/pipelines/silver_road/README.md) để đọc theo từng task.
 
 ## 3. Pipeline `static_source_landing` hiện có
 

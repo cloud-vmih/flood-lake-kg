@@ -4,7 +4,7 @@ Repository xây dựng Lakehouse địa không gian để tích hợp dữ liệ
 lưu vực nhỏ và chuẩn bị dữ liệu cho threat B0–B3, Knowledge Graph và routing lũ quét tại Sơn La.
 
 Luồng vận hành hiện tại dùng **HydroBASINS level 12 (L12)**, hai DAG static, bốn DAG
-weather động và DAG Silver basin đầu tiên:
+weather động và các DAG Silver Basin, Weather, River Network:
 
 ```mermaid
 flowchart LR
@@ -18,6 +18,12 @@ flowchart LR
     F --> H[Quality và lineage trong meta]
     G --> I[silver_basin_topology qua Spark/Sedona]
     I --> J[silver.dim_basin + silver.basin_edge]
+    G --> R[silver_river_network qua Spark/Sedona]
+    J --> R
+    R --> O[dim_river_reach + river_reach_edge + river_basin]
+    G --> RD[silver_road_network qua Spark/Sedona]
+    J --> RD
+    RD --> RO[dim_road_node + dim_road_edge + road_basin]
     B --> W[GSMaP NOW / Standard<br/>ERA5-Land / IFS ingest]
     W --> D
     W --> E
@@ -30,7 +36,7 @@ hướng dẫn chạy lại pipeline đó.
 
 ## Trạng thái hiện tại
 
-Cập nhật ngày **08/11/2026** (số liệu Iceberg bên dưới là lần kiểm tra cũ, không phải số liệu Silver Weather):
+Cập nhật code ngày **15/11/2026** (số liệu Iceberg bên dưới là lần kiểm tra cũ, không phải số liệu Silver Weather):
 
 | Hạng mục | Trạng thái |
 | --- | --- |
@@ -43,6 +49,8 @@ Cập nhật ngày **08/11/2026** (số liệu Iceberg bên dưới là lần ki
 | DQ/quarantine | Contract/policy/quarantine đã tích hợp vào Landing, Bronze và Silver basin; fatal chặn build, row reject vào quarantine và warning vẫn được publish có trạng thái |
 | Silver L12 | `silver_basin_topology` đã ghi `dim_basin` và `basin_edge` cho 179 basin thuộc AOI thủy văn Sơn La; Bronze vẫn giữ subset Việt Nam rộng hơn. Pipeline chọn revision, lọc AOI, normalize, dựng topology, DQ, MERGE và audit/lineage. |
 | Silver Weather | Đã smoke tháng 01–02/2020: 1.817 trọng số grid–basin và 1.805.759 dòng basin weather sau policy ưu tiên GSMaP; giữ 1.618 dòng mưa ERA5 fallback. Spark chạy từng tháng, retry dùng manifest. Chưa xác nhận toàn bộ backfill. |
+| Silver River Network | Đã có code DAG `silver_river_network`, pin revision/snapshot, Spark/Sedona normalize → topology → basin overlay, kernel DEM endpoint cho drop/slope, DQ/quarantine và Meta audit. Đã kiểm thử fixture và preview chỉ đọc 43.512 reach/2.208 quan hệ trên 179 basin; chưa publish production. [Luồng đọc code và lệnh chạy](src/flashflood_data/pipelines/silver_river/README.md). |
+| Silver Road Network | Đã có DAG bốn task, từ OSM Bronze và basin Silver đến ba bảng mạng đường Sơn La. Đã test staging, DQ, quarantine và publish vào catalog tạm. [Luồng đọc code và lệnh chạy](src/flashflood_data/pipelines/silver_road/README.md). |
 | GSMaP, ERA5-Land và IFS | Bốn DAG scoped Raw → Meta → Bronze đã hoàn tất; GSMaP Standard và ERA5-Land đã tối ưu giới hạn backfill, resume theo object thiếu và bốn fetch task song song; các DAG tạo mới đều pause |
 | Threat B0–B3, KG, routing và dashboard | Chưa triển khai |
 
@@ -681,7 +689,9 @@ Kiến trúc và lộ trình chi tiết nằm tại
 │   ├── era5_land_ingest.py            # ERA5-Land Raw → Bronze
 │   ├── ifs_ingest.py                  # IFS/Open-Meteo Raw → Bronze
 │   ├── silver_basin_topology.py       # Bronze basin → Silver dimension + graph
-│   └── silver_weather_aggregation.py  # Bronze weather → Silver basin values
+│   ├── silver_weather_aggregation.py  # Bronze weather → Silver basin values
+│   ├── silver_river_network.py        # HydroRIVERS → Silver river network
+│   └── silver_road_network.py         # OSM way → Silver road graph và overlay basin
 ├── config/
 │   ├── study_area.yaml                # L12, upstream hops, buffer và CRS
 │   ├── sources/*.yaml                 # Adapter, version và policy của nguồn
@@ -699,6 +709,7 @@ Kiến trúc và lộ trình chi tiết nằm tại
 │   ├── pipelines/static_bronze/       # Discover, parse, quality và reconcile
 │   ├── pipelines/weather_ingest/      # Planner, provider, Raw/Bronze và DAG factory
 │   ├── pipelines/silver_weather/       # Spark normalize/weights/aggregate, DQ, runtime và DAG
+│   ├── pipelines/silver_road/          # OSM normalize, graph, staging và publish
 │   ├── pipelines/quality_migration/    # Audit/apply DQ cho Bronze cũ, không fetch provider
 │   ├── pipelines/flood_events/        # Parser/event logic đã tách khỏi static; DAG chưa có
 │   ├── pipelines/silver_static_features/ # Kernel DEM/soil/landcover/population cho Silver
@@ -750,6 +761,46 @@ không cần ingest lại Raw/Bronze; DAG ID, task ID, schema, object key và co
 
 ## Pipeline tiếp theo
 
+**Ưu tiên sửa dữ liệu 08/11/2026:** đã phát hiện AOI quốc gia không phủ hết AOI
+thủy văn Sơn La, làm thiếu HydroRIVERS và một số cell Weather. Implementation
+Weather đã có nhưng coverage dữ liệu cần repair; không reset toàn bộ lakehouse.
+[Implementation plan AOI/coverage repair](docs/superpowers/plans/2026-11-08-aoi-coverage-repair.vi.md)
+quy định audit → sửa AOI/grid → backfill có giới hạn → đối soát Bronze/Silver.
+Lệnh audit, tạo immutable repair plan và chạy pilot nằm trong
+[runbook AOI/coverage repair](docs/runbooks/aoi_coverage_repair.md). Sửa code hoặc
+dựng lại AOI chưa đồng nghĩa dữ liệu lịch sử đã được bổ sung. Không chạy lại toàn
+bộ lịch sử hoặc xóa volume để xử lý lỗi này.
+
+Weather repair có auto-next-batch: nhập source/phạm vi một lần, DAG tự nối các run
+có giới hạn tới khi những window đã ingest trong phạm vi được sửa xong:
+
+```bash
+docker compose exec airflow-scheduler \
+  flashflood-data start-weather-coverage-repair \
+  --root /opt/flashflood --source gsmap_standard \
+  --start 2020-01-01T00:00:00Z --end 2020-02-01T00:00:00Z \
+  --limit 168 --unpause
+```
+
+ERA5 dùng `--source era5_land --limit 1`. `--prepare-only` chỉ lưu/audit campaign,
+chưa trigger hoặc unpause. Campaign/control nằm trong staging bền vững; pause/off
+Docker không làm mất kết quả đã commit. Run failed cần sửa nguyên nhân và retry
+task failed; không reset tất cả. Repair không tự lấy timestamp chưa từng ingest,
+predecessor ngoài phạm vi, hoặc tính lại Silver. Sau completed, cron bình thường
+tiếp tục nếu DAG vẫn unpaused. Chi tiết guard/resume tại runbook trên.
+
+GSMaP có thể xử lý 168 object mỗi run (Standard tương đương 7 ngày), audit theo
+batch và lưu con trỏ tiến độ; cuối campaign vẫn đối soát toàn phạm vi. Campaign
+cũ đã tạo với `--limit 24` phải giữ limit gốc khi resume; thêm
+`--next-batch-limit 168` để tăng những batch chưa được lập plan. Không sửa/xóa
+control hoặc plan cũ. Mặc định CLI vẫn là 24 để tương thích lệnh resume cũ.
+
+GSMaP có thêm cơ chế lập danh sách cần sửa một lần: campaign mới chọn
+`--repair-strategy worklist-v1`; campaign cursor cũ yêu cầu chuyển tại ranh giới
+batch bằng `--migrate-to-worklist`, giữ bounds và limit gốc. Receipt xác nhận
+kết quả từng batch; cuối campaign vẫn đối soát đầy đủ. Xem lệnh và điều kiện
+rollout trong [runbook](docs/runbooks/aoi_coverage_repair.md).
+
 Thứ tự triển khai dự kiến:
 
 1. Đối chiếu `silver_basin_topology` sau mỗi revision/AOI mới; build lại image Airflow trước khi trigger sau khi đổi code Python.
@@ -758,8 +809,7 @@ Thứ tự triển khai dự kiến:
    backfill/DQ từng run trước khi dùng làm nguồn Gold, không giao lại implementation.
 4. Teammate đang xây Static Feature theo Spark planner/publisher + Python hydrology raster.
 5. Xây River Network và hai DAG Flood Events (mention → event/basin).
-6. Tách Exposure thành bốn DAG: Facilities, Population, Road Network, River Crossings.
-   Chỉ Crossings cần cả Road và River hoàn tất. Không tạo DAG Exposure gom chung.
+6. Road Network đã có DAG và schema. Facilities, Population và River Crossings tiếp tục theo plan riêng. Crossings cần cả Road và River có bundle Meta hoàn tất.
 7. Gold, threat B0–B3, Knowledge Graph, routing, API và dashboard sau các input Silver cần thiết.
 
 Kế hoạch cập nhật **08/11/2026**, kèm plan riêng theo từng file cho bốn DAG mới:
@@ -775,10 +825,43 @@ Tổng quan pipeline và kế hoạch tiếp theo nằm tại
 [docs/pipeline_architecture_and_roadmap.md](docs/pipeline_architecture_and_roadmap.md).
 Nhật ký nguyên nhân, thay đổi và số đo tối ưu từng DAG nằm tại
 [docs/pipeline_performance_optimization_log.md](docs/pipeline_performance_optimization_log.md).
+Tổng hợp công việc đã làm từ giai đoạn Silver, kết quả kiểm chứng và phần còn lại:
+[docs/silver_layer_progress_summary.md](docs/silver_layer_progress_summary.md).
 Quyết định runtime Silver nằm tại
 [docs/spark_bronze_to_silver_architecture.md](docs/spark_bronze_to_silver_architecture.md).
 
 ## Phát triển và kiểm tra
+
+Chạy các lệnh từ thư mục gốc project. Nếu chưa có môi trường Python host:
+
+```bash
+make setup
+make lakehouse-python-setup
+.venv/bin/python -m pip install -e .
+```
+
+`make setup` yêu cầu Python 3.11. Cài editable (`-e .`) giúp test đọc code vừa
+merge trong `src/`, tránh dùng bản package cũ. Test host không chạy trong image Airflow.
+
+**Test riêng Bronze/Silver Weather và shared Spark:**
+
+```bash
+PYTHONPATH=src .venv/bin/pytest -q \
+  tests/unit/pipelines/weather_ingest \
+  tests/unit/pipelines/silver_weather \
+  tests/unit/shared/spark \
+  tests/integration/silver \
+  tests/contract/storage/test_silver_weather_schema.py \
+  tests/contract/infra/test_dynamic_weather_dags.py \
+  tests/contract/infra/test_silver_weather_dag.py \
+  tests/contract/infra/test_spark_submit_gateway.py
+```
+
+Nhóm test này dùng fixture/mock, không cần bật Docker, không gọi provider và không
+ghi vào lakehouse thật. Integration test ở đây kiểm tra orchestration/manifest/audit
+qua boundary giả lập; không thay thế việc chạy Spark thật.
+
+**Toàn bộ test và kiểm tra code trước khi push:**
 
 ```bash
 make test
@@ -786,5 +869,33 @@ make lint
 docker compose config --quiet
 ```
 
-Bộ test gần nhất: **703 passed, 1 skipped**. Trước khi push, không commit `.env`, volume dưới
-`dataset/lakehouse/` hoặc credential cá nhân.
+`make test` chạy toàn bộ pytest; `make lint` kiểm tra `src` và `tests` bằng Ruff.
+Đọc phần summary cuối: `passed` là thành công, `failed` cần xem traceback,
+`skipped` là chưa kiểm chứng case đó. Thêm `-x` vào lệnh pytest để dừng ở lỗi đầu
+tiên, hoặc `-vv` để xem tên từng test. Số test thay đổi theo commit; dùng kết quả
+vừa chạy thay vì số liệu test lịch sử trong tài liệu.
+
+**Regression Spark/Iceberg thật cho Silver Weather:**
+
+Nếu chưa có image Spark local, chạy `make spark-build` trước. Khi máy không bận
+DAG/Spark application khác, chạy fixture trên bảng tạm:
+
+```bash
+docker compose --profile spark run --rm --no-deps -T \
+  --entrypoint /opt/spark/bin/spark-submit spark-submit \
+  --driver-memory 512m --master 'local[1]' \
+  /opt/spark/jobs/smoke_weather_preference.py
+```
+
+Script dùng Spark local và Iceberg tạm, không ghi bảng lakehouse production.
+Thành công in `WEATHER_PREFERENCE_SMOKE_OK`; kiểm tra chọn mưa GSMaP/fallback ERA5,
+replay và MERGE giới hạn tháng giữ nguyên dữ liệu tháng khác. Đây chưa phải test
+end-to-end trên Polaris/MinIO; hướng dẫn chạy DAG thật nằm trong
+[README Silver Weather](src/flashflood_data/pipelines/silver_weather/README.md).
+
+Push cả test và script smoke liên quan cùng code/config. Không commit `.env`,
+credential cá nhân, volume dưới `dataset/lakehouse/`, log, checkpoint hoặc cache test.
+
+River DEM có thêm method routing opt-in và shared kernel cho Static Feature.
+Pilot thật hiện **chưa đạt gate matching toàn component**, nên default vẫn lấy
+endpoint và chưa publish lại Silver. Xem [runbook River hydrologic DEM](docs/runbooks/river_hydrologic_dem_pilot.md).

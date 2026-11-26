@@ -18,6 +18,7 @@ from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.silver_weather.pipeline import (
     ALGORITHM_VERSION,
     JOB_NAME,
+    WEATHER_INPUTS,
     WEATHER_OUTPUTS,
     WeatherBuildPlan,
     plan_weather_build,
@@ -39,12 +40,14 @@ from flashflood_data.storage.iceberg_tables import IcebergTableStore
 from flashflood_data.storage.object_store import PyArrowS3ObjectStore
 
 _UTC = timezone.utc  # noqa: UP017 - Spark image currently uses Python 3.10.
-_INPUTS = ("bronze.weather_raster_slice", "silver.source_grid", "silver.dim_basin")
+_INPUTS = WEATHER_INPUTS
 _LOG = logging.getLogger(__name__)
 
 
 def weather_application_request(
-    plan: WeatherBuildPlan, *, orchestrator_run_id: str,
+    plan: WeatherBuildPlan,
+    *,
+    orchestrator_run_id: str,
     outputs: tuple[str, ...] | None = None,
     batch_month: str | None = None,
 ) -> SparkApplicationRequest:
@@ -56,11 +59,15 @@ def weather_application_request(
     if ("silver.basin_weather_value" in selected) != (batch_month is not None):
         raise ValueError("weather value application requires batch_month")
     if batch_month is not None and (
-        len(batch_month) != 7 or batch_month[4] != "-"
-        or not batch_month[:4].isdigit() or not batch_month[5:].isdigit()
+        len(batch_month) != 7
+        or batch_month[4] != "-"
+        or not batch_month[:4].isdigit()
+        or not batch_month[5:].isdigit()
         or not 1 <= int(batch_month[5:]) <= 12
     ):
         raise ValueError("invalid weather batch_month")
+    if plan.month_allowlist and batch_month is not None and batch_month not in plan.month_allowlist:
+        raise ValueError("weather batch_month is outside repair allowlist")
     batch_label = f"batch={batch_month}" if batch_month else "weights"
     digest = hashlib.sha256(
         f"{plan.build_signature}\u001f{batch_label}\u001f{','.join(selected)}".encode()
@@ -68,16 +75,20 @@ def weather_application_request(
     arguments = (f"outputs={','.join(selected)}",)
     if batch_month is not None:
         arguments += (f"batch_month={batch_month}",)
+    if plan.month_allowlist:
+        arguments += (
+            f"repair_months={','.join(plan.month_allowlist)}",
+            f"repair_plan_checksum={plan.repair_plan_checksum}",
+        )
     return SparkApplicationRequest(
         application_id=f"silver-weather-{digest}",
         pipeline_run_id=plan.pipeline_run_id,
-        pipeline=JOB_NAME,
+        pipeline=plan.job_name,
         entrypoint="flashflood_data.pipelines.silver_weather.spark_job",
         snapshots=plan.snapshots,
         build_signature=plan.build_signature,
         output_manifest_uri=(
-            f"s3://staging/silver/{JOB_NAME}/{plan.pipeline_run_id}/"
-            f"{batch_label}/result.json"
+            f"s3://staging/silver/{plan.job_name}/{plan.pipeline_run_id}/{batch_label}/result.json"
         ),
         arguments=arguments,
     )
@@ -110,20 +121,27 @@ class WeatherSilverRuntime:
             raise ValueError(f"Silver weather input has no snapshot: {name}")
         return PinnedSnapshot(name, int(snapshot.snapshot_id))
 
-    def _history(self) -> tuple[BuildRecord, ...]:
+    def _history(self, job_name: str = JOB_NAME) -> tuple[BuildRecord, ...]:
         runs = self.tables.ensure_table(("meta", "pipeline_runs"))
         refs = self.tables.ensure_table(("meta", "table_snapshot_ref"))
-        run_rows = runs.scan(
-            row_filter=EqualTo("job_name", JOB_NAME),
-            selected_fields=("pipeline_run_id", "status", "metrics_json"),
-        ).to_arrow().to_pylist()
+        run_rows = (
+            runs.scan(
+                row_filter=EqualTo("job_name", job_name),
+                selected_fields=("pipeline_run_id", "status", "metrics_json"),
+            )
+            .to_arrow()
+            .to_pylist()
+        )
         ids = tuple(str(row["pipeline_run_id"]) for row in run_rows)
         ref_rows = (
             refs.scan(
                 row_filter=In("pipeline_run_id", ids),
                 selected_fields=("pipeline_run_id", "table_name", "role"),
-            ).to_arrow().to_pylist()
-            if ids else []
+            )
+            .to_arrow()
+            .to_pylist()
+            if ids
+            else []
         )
         outputs: dict[str, list[str]] = {run_id: [] for run_id in ids}
         for row in ref_rows:
@@ -137,17 +155,31 @@ class WeatherSilverRuntime:
                 raise ValueError("invalid weather pipeline metrics_json") from error
             signature = metrics.get("build_signature") if isinstance(metrics, dict) else None
             if isinstance(signature, str) and signature:
-                records.append(BuildRecord(
-                    pipeline_run_id=row["pipeline_run_id"],
-                    status=row["status"],
-                    build_signature=signature,
-                    completed_outputs=tuple(dict.fromkeys(outputs[row["pipeline_run_id"]])),
-                ))
+                records.append(
+                    BuildRecord(
+                        pipeline_run_id=row["pipeline_run_id"],
+                        status=row["status"],
+                        build_signature=signature,
+                        completed_outputs=tuple(dict.fromkeys(outputs[row["pipeline_run_id"]])),
+                    )
+                )
         return tuple(records)
 
-    def plan(self) -> WeatherBuildPlan:
+    def plan(
+        self, *, month_allowlist=(), repair_plan_checksum=None, predecessor_dirty_months=()
+    ) -> WeatherBuildPlan:
         snapshots = tuple(self._snapshot(name) for name in _INPUTS)
-        return plan_weather_build(snapshots, config_hash=self.config_hash, history=self._history())
+        from flashflood_data.pipelines.silver_weather.pipeline import REPAIR_JOB_NAME
+
+        history = self._history(REPAIR_JOB_NAME) if month_allowlist else self._history()
+        return plan_weather_build(
+            snapshots,
+            config_hash=self.config_hash,
+            history=history,
+            month_allowlist=month_allowlist,
+            repair_plan_checksum=repair_plan_checksum,
+            predecessor_dirty_months=predecessor_dirty_months,
+        )
 
     def _prepare_outputs(self) -> None:
         for name in (*WEATHER_OUTPUTS, "quarantine.rejected_rows"):
@@ -158,10 +190,15 @@ class WeatherSilverRuntime:
 
     def _weather_months(self, snapshot: PinnedSnapshot) -> tuple[str, ...]:
         table = self.catalog.load_table(tuple(snapshot.table.split(".")))
-        rows = table.scan(
-            snapshot_id=snapshot.snapshot_id,
-            selected_fields=("valid_time",),
-        ).to_arrow().column("valid_time").to_pylist()
+        rows = (
+            table.scan(
+                snapshot_id=snapshot.snapshot_id,
+                selected_fields=("valid_time",),
+            )
+            .to_arrow()
+            .column("valid_time")
+            .to_pylist()
+        )
         if not rows or any(value is None for value in rows):
             raise ValueError("Bronze weather snapshot has no valid monthly timestamps")
         return tuple(sorted({value.strftime("%Y-%m") for value in rows}))
@@ -183,9 +220,12 @@ class WeatherSilverRuntime:
         return tuple(decoded)
 
     def _run_application(
-        self, request: SparkApplicationRequest, expected_outputs: tuple[str, ...],
-    ) -> tuple[tuple[PublishedSnapshot, ...], tuple[PublishedSnapshot, ...],
-               tuple[dict[str, object], ...]]:
+        self,
+        request: SparkApplicationRequest,
+        expected_outputs: tuple[str, ...],
+    ) -> tuple[
+        tuple[PublishedSnapshot, ...], tuple[PublishedSnapshot, ...], tuple[dict[str, object], ...]
+    ]:
         started = monotonic()
         batch_month = next(
             (arg.partition("=")[2] for arg in request.arguments if arg.startswith("batch_month=")),
@@ -195,7 +235,9 @@ class WeatherSilverRuntime:
         cached = self.object_store.exists(key)
         _LOG.info(
             "weather_silver_batch_started application_id=%s batch_month=%s reused=%s",
-            request.application_id, batch_month, cached,
+            request.application_id,
+            batch_month,
+            cached,
         )
         result: SparkApplicationResult | None = None
         if not cached:
@@ -206,10 +248,32 @@ class WeatherSilverRuntime:
                 raise ValueError("weather Spark result manifest URI differs from request")
         manifest = json.loads(self.object_store.read(key).decode("utf-8"))
         if not isinstance(manifest, dict) or (
-            manifest.get("application_id"), manifest.get("pipeline_run_id"),
+            manifest.get("application_id"),
+            manifest.get("pipeline_run_id"),
             manifest.get("build_signature"),
         ) != (request.application_id, request.pipeline_run_id, request.build_signature):
             raise ValueError("weather Spark manifest identity mismatch")
+        if manifest.get("algorithm_version") != ALGORITHM_VERSION:
+            raise ValueError("weather Spark manifest algorithm mismatch")
+        if "silver.basin_weather_value" in expected_outputs:
+            evidence = manifest.get("selection_evidence")
+            if (not isinstance(evidence, dict)
+                    or evidence.get("build_signature") != request.build_signature
+                    or evidence.get("algorithm_version") != ALGORITHM_VERSION
+                    or evidence.get("batch_month") != batch_month):
+                raise ValueError("weather Spark manifest lacks matching selection evidence")
+            for name in ("selected_slices_parts", "requirements_parts"):
+                parts = evidence.get(name)
+                if not isinstance(parts, list) or not parts:
+                    raise ValueError("weather Spark manifest lacks selection evidence parts")
+                for part in parts:
+                    if (not isinstance(part, dict)
+                            or not isinstance(part.get("uri"), str)
+                            or not isinstance(part.get("sha256"), str)
+                            or len(part["sha256"]) != 64
+                            or not isinstance(part.get("row_count"), int)
+                            or part["row_count"] <= 0):
+                        raise ValueError("weather Spark selection evidence part is invalid")
         rows = manifest.get("outputs")
         if not isinstance(rows, list):
             raise TypeError("weather Spark manifest lacks output evidence")
@@ -228,12 +292,23 @@ class WeatherSilverRuntime:
         _LOG.info(
             "weather_silver_batch_finished application_id=%s batch_month=%s reused=%s "
             "total_seconds=%.3f output_snapshots=%s",
-            request.application_id, batch_month, cached, monotonic() - started,
+            request.application_id,
+            batch_month,
+            cached,
+            monotonic() - started,
             {row.table: row.snapshot_id for row in outputs},
         )
         return outputs, auxiliary, quality
 
     def execute(self, plan: WeatherBuildPlan, *, orchestrator_run_id: str) -> dict[str, object]:
+        expected = plan_weather_build(
+            plan.snapshots, config_hash=self.config_hash, history=(),
+            month_allowlist=plan.month_allowlist,
+            repair_plan_checksum=plan.repair_plan_checksum,
+        )
+        if (plan.build_signature != expected.build_signature
+                or plan.config_hash != self.config_hash or plan.job_name != expected.job_name):
+            raise ValueError("weather plan config/algorithm/signature mismatch")
         if plan.action == "skip":
             return {"status": "skipped", "build_signature": plan.build_signature}
         self._prepare_outputs()
@@ -241,7 +316,7 @@ class WeatherSilverRuntime:
         audit_request = SparkAuditRequest(
             pipeline_run_id=plan.pipeline_run_id,
             orchestrator_run_id=orchestrator_run_id,
-            job_name=JOB_NAME,
+            job_name=plan.job_name,
             build_signature=plan.build_signature,
             config_hash=plan.config_hash,
             policy_id="silver-weather-v1",
@@ -255,9 +330,11 @@ class WeatherSilverRuntime:
             latest: dict[str, PublishedSnapshot] = {}
             auxiliary_latest: dict[str, PublishedSnapshot] = {}
             quality: list[dict[str, object]] = []
+            selection_manifests: list[str] = []
             if "silver.grid_basin_weight" in plan.missing_outputs:
                 request = weather_application_request(
-                    plan, orchestrator_run_id=orchestrator_run_id,
+                    plan,
+                    orchestrator_run_id=orchestrator_run_id,
                     outputs=("silver.grid_basin_weight",),
                 )
                 outputs, auxiliary, findings = self._run_application(
@@ -268,29 +345,38 @@ class WeatherSilverRuntime:
                 quality.extend(findings)
             if "silver.basin_weather_value" in plan.missing_outputs:
                 bronze = next(
-                    row for row in plan.snapshots
-                    if row.table == "bronze.weather_raster_slice"
+                    row for row in plan.snapshots if row.table == "bronze.weather_raster_slice"
                 )
-                for batch_month in self._weather_months(bronze):
+                available_months = self._weather_months(bronze)
+                if plan.month_allowlist and not set(plan.month_allowlist) <= set(available_months):
+                    raise ValueError("repair month has no pinned Bronze weather")
+                for batch_month in plan.month_allowlist or available_months:
                     request = weather_application_request(
-                        plan, orchestrator_run_id=orchestrator_run_id,
+                        plan,
+                        orchestrator_run_id=orchestrator_run_id,
                         outputs=("silver.basin_weather_value",),
                         batch_month=batch_month,
                     )
                     outputs, auxiliary, findings = self._run_application(
                         request, ("silver.basin_weather_value",)
                     )
+                    selection_manifests.append(request.output_manifest_uri)
                     latest.update((row.table, row) for row in outputs)
                     auxiliary_latest.update((row.table, row) for row in auxiliary)
                     quality.extend(findings)
             outputs = tuple(latest[name] for name in plan.missing_outputs)
             audit.finalize_success(
-                audit_request, outputs,
+                audit_request,
+                outputs,
                 auxiliary_outputs=tuple(auxiliary_latest.values()),
                 quality_rows=tuple(quality),
             )
-            return {"status": "succeeded", "build_signature": plan.build_signature,
-                    "outputs": [row.table for row in outputs]}
+            return {
+                "status": "succeeded",
+                "build_signature": plan.build_signature,
+                "outputs": [row.table for row in outputs],
+                "selection_manifests": selection_manifests,
+            }
         except Exception as error:
             try:
                 audit.finalize_failure(audit_request, f"weather_{type(error).__name__.lower()}")
@@ -306,9 +392,12 @@ def build_weather_silver_runtime(root: Path | None = None) -> WeatherSilverRunti
     catalog = load_polaris_catalog(settings)
     dataset_ids = {f"{catalog.name}.{name}" for name in WEATHER_OUTPUTS}
     rows = tuple(
-        row for row in load_dataset_registry(
-            paths.root / "config/shared/metadata.yaml", catalog_name=catalog.name,
-        ) if row["dataset_id"] in dataset_ids
+        row
+        for row in load_dataset_registry(
+            paths.root / "config/shared/metadata.yaml",
+            catalog_name=catalog.name,
+        )
+        if row["dataset_id"] in dataset_ids
     )
     if {row["dataset_id"] for row in rows} != dataset_ids:
         raise ValueError("weather Silver dataset registry rows are incomplete")

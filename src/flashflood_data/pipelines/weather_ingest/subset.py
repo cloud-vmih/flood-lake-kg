@@ -189,6 +189,9 @@ def scope_fetched_object(
         _scope_ifs(fetched, grid, output)
     else:
         raise ValueError(f"unsupported weather subset provider: {config.provider}")
+    validate_scoped_payload(
+        output, media_type, tuple(grid.cell_index_by_grid_id.values()), fetched.planned.variables
+    )
     scoped_checksum = _checksum(output)
     scoped_size = output.stat().st_size
     return ScopedWeatherObject(
@@ -203,9 +206,69 @@ def scope_fetched_object(
         provider_metadata=fetched.provider_metadata,
         spatial_scope_id=grid.scope_id,
         source_grid_version=grid.source_grid_version,
+        cell_selection_digest=grid.cell_selection_digest,
+        selection_version=grid.selection_version,
+        required_cell_count=grid.required_cell_count,
         cell_indices=tuple(index for _, index in _ordered_cells(grid)),
         provider_payload_checksum=provider_checksum,
         provider_payload_size_bytes=provider_size,
         scoped_payload_checksum=scoped_checksum,
         scoped_payload_size_bytes=scoped_size,
     )
+
+
+def scoped_payload_evidence(path: Path, media_type: str, variables: tuple[str, ...]) -> dict:
+    """Read cell coordinates and array headers, without scanning raster values."""
+    if media_type == "application/x-npz":
+        with np.load(path, allow_pickle=False) as payload:
+            indices = payload["cell_indices"].tolist()
+        with zipfile.ZipFile(path) as archive, archive.open("values.npy") as stream:
+            version = np.lib.format.read_magic(stream)
+            if version == (1, 0):
+                shape, _, _ = np.lib.format.read_array_header_1_0(stream)
+            elif version == (2, 0):
+                shape, _, _ = np.lib.format.read_array_header_2_0(stream)
+            else:
+                raise ValueError("unsupported weather array header version")
+        if len(variables) != 1 or tuple(shape) != (len(indices),):
+            raise ValueError("weather payload variable/value arrays do not align with cells")
+        present = variables
+    elif media_type == "application/x-netcdf":
+        with xr.open_dataset(path) as payload:
+            indices = payload.cell_index.values.tolist()
+            present = tuple(payload.data_vars)
+            if any("cell_index" not in value.dims for value in payload.data_vars.values()):
+                raise ValueError("weather variable lacks cell_index dimension")
+    elif media_type == "application/json":
+        payload = json.loads(path.read_bytes())
+        responses = payload.get("responses", ())
+        indices = [item["cell_index"] for item in responses]
+        for item in responses:
+            hourly = item.get("hourly", {})
+            times = hourly.get("time", ())
+            if any(
+                variable not in hourly or len(hourly[variable]) != len(times)
+                for variable in variables
+            ):
+                raise ValueError("weather payload variable/time arrays do not align")
+        present = variables
+    else:
+        raise ValueError(f"unsupported scoped weather payload: {media_type}")
+    if not indices or any(
+        not isinstance(index, int) or isinstance(index, bool) or index < 0 for index in indices
+    ):
+        raise ValueError("weather payload cell indices must be nonempty nonnegative integers")
+    if len(indices) != len(set(indices)):
+        raise ValueError("weather payload cell indices must be unique")
+    if not set(variables) <= set(present):
+        raise ValueError("weather payload is missing required variable")
+    return {"cell_indices": tuple(indices), "variables": tuple(variables)}
+
+
+def validate_scoped_payload(
+    path: Path, media_type: str, cell_indices: tuple[int, ...], variables: tuple[str, ...]
+) -> None:
+    """Verify actual cell arrays and field dimensions before immutable publication."""
+    evidence = scoped_payload_evidence(path, media_type, variables)
+    if set(evidence["cell_indices"]) != set(cell_indices):
+        raise ValueError("weather payload does not cover required cell indices")

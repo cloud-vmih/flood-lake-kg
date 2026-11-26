@@ -1,0 +1,13 @@
+# Same tested kernel versions on Spark driver/executor (Python 3.10).
+numpy==2.2.6
+pysheds==0.5
+scipy==1.15.3
+numba==0.61.2
+scikit-image==0.25.2
+pyproj==3.7.0
+pandas==2.3.3
+networkx==3.4.2
+geojson==3.2.0
+looseversion==1.3.0
+pyarrow==21.0.0
+shapely==2.1.2

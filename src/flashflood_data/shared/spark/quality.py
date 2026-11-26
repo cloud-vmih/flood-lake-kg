@@ -206,7 +206,7 @@ def quarantine_projection(
 
 def build_quarantine_frame(rejected: Any, **kwargs: Any) -> Any:
     """Project a rejected DataFrame to the shared quarantine Iceberg schema."""
-    return rejected.selectExpr(quarantine_projection(rejected.columns, **kwargs))
+    return rejected.selectExpr(*quarantine_projection(rejected.columns, **kwargs))
 
 
 def _failure(functions: Any, rule: SparkQualityRule) -> Any:
@@ -243,7 +243,7 @@ def apply_quality_plan(
         if not counts:
             raise RuntimeError("Spark quality aggregation returned no result")
         failed_counts = {
-            rule.rule_id: int(counts[0][rule.rule_id]) for rule in plan.rules
+            rule.rule_id: int(counts[0][rule.rule_id] or 0) for rule in plan.rules
         }
     for rule in plan.rules:
         count = failed_counts[rule.rule_id]

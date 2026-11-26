@@ -141,6 +141,30 @@ class PlannedWeatherObject(ImmutableModel):
     source_revision: int = Field(default=0, ge=0)
     model_run_time: datetime | None = None
     options: dict[str, object] = Field(default_factory=dict)
+    source_grid_version: str | None = None
+    cell_selection_digest: str | None = None
+    selection_version: str = "cell-selection-v1"
+    required_cell_count: int | None = Field(default=None, gt=0)
+    cell_indices: tuple[int, ...] = ()
+    repair_action: str | None = None
+    repair_object_id: str | None = None
+    repair_plan_checksum: str | None = None
+    repair_evidence: dict[str, object] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> "PlannedWeatherObject":
+        if self.cell_selection_digest is not None:
+            from flashflood_data.pipelines.weather_ingest.grids import cell_selection_digest
+
+            if not self.source_grid_version or self.required_cell_count != len(self.cell_indices):
+                raise ValueError("planned weather selection requires grid version and exact count")
+            if self.cell_selection_digest != cell_selection_digest(
+                self.source_grid_version, self.cell_indices
+            ):
+                raise ValueError("planned weather selection digest mismatch")
+            if self.selection_version != "cell-selection-v1":
+                raise ValueError("unsupported planned weather selection version")
+        return self
 
 
 class FetchAttemptRecord(ImmutableModel):
@@ -200,6 +224,27 @@ class ScopedWeatherObject(ImmutableModel):
     provider_payload_size_bytes: int = Field(ge=0)
     scoped_payload_checksum: str
     scoped_payload_size_bytes: int = Field(ge=0)
+    cell_selection_digest: str | None = None
+    selection_version: str = "cell-selection-v1"
+    required_cell_count: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def validate_scoped_selection(self) -> "ScopedWeatherObject":
+        from flashflood_data.pipelines.weather_ingest.grids import cell_selection_digest
+
+        actual = cell_selection_digest(self.source_grid_version, self.cell_indices)
+        if self.cell_selection_digest is not None and self.cell_selection_digest != actual:
+            raise ValueError("scoped weather selection digest mismatch")
+        if self.required_cell_count is not None and self.required_cell_count != len(
+            self.cell_indices
+        ):
+            raise ValueError("scoped weather selection count mismatch")
+        if self.planned.cell_selection_digest is not None and (
+            self.planned.cell_selection_digest != actual
+            or self.planned.required_cell_count != len(self.cell_indices)
+        ):
+            raise ValueError("scoped weather payload does not cover planned cells")
+        return self
 
 
 class PublishedWeatherObject(ImmutableModel):

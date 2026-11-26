@@ -12,6 +12,7 @@ ARG GEOTOOLS_VERSION=1.9.1-33.5
 ARG GEOTOOLS_SHA512=64d3c4b73e2ddf700efec6d11f08a94fa546c5f88556d7bb76f92f1c5ea15b359035aa7d97c81de8e1c3c853f38ab825e79228210ddbe44e9b3761e39776f7dc
 
 USER root
+ENV NUMBA_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 
 # Domain configs are validated inside the Spark driver. Keep this runtime
 # deliberately smaller than the Airflow ingest image.
@@ -73,6 +74,17 @@ RUN chown spark:spark \
       "/opt/spark/jars/iceberg-aws-bundle-${ICEBERG_VERSION}.jar" \
       "/opt/spark/jars/sedona-spark-shaded-4.1_2.13-${SEDONA_VERSION}.jar" \
       "/opt/spark/jars/geotools-wrapper-${GEOTOOLS_VERSION}.jar"
+
+# Native raster kernel: same bounded sampler runtime in driver and executors.
+RUN python3 -m pip install --no-cache-dir numpy==2.2.6 rasterio==1.4.3
+
+COPY requirements-hydrology.txt /tmp/requirements-hydrology.txt
+RUN python3 -m pip install --no-cache-dir -r /tmp/requirements-hydrology.txt \
+    && python3 -m pip check \
+    && NUMBA_CACHE_DIR=/tmp/flashflood-numba-build NUMBA_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 -c 'from pysheds.grid import Grid; import scipy, numba, rasterio'
+
+ENV NUMBA_CACHE_DIR=/tmp/flashflood-numba-runtime
+ENV FLASHFLOOD_HYDROLOGY_NATIVE_MAX_BYTES=134217728
 
 USER spark
 

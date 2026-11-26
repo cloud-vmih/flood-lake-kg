@@ -99,6 +99,7 @@ def merge_sql(
     *,
     update_matches: bool,
     merge_scope: TimestampMergeScope | None = None,
+    mutable_fields: Sequence[str] | None = None,
 ) -> str:
     target = _quoted(target_table)
     source = _column(source_view)
@@ -116,11 +117,12 @@ def merge_sql(
     values = ", ".join(_column(name, "s") for name in columns)
     matched = ""
     if update_matches:
+        update_columns = columns if mutable_fields is None else mutable_fields
         equal = " AND ".join(
-            f"{_column(name, 't')} <=> {_column(name, 's')}" for name in columns
+            f"{_column(name, 't')} <=> {_column(name, 's')}" for name in update_columns
         )
         assignments = ", ".join(
-            f"{_column(name, 't')} = {_column(name, 's')}" for name in columns
+            f"{_column(name, 't')} = {_column(name, 's')}" for name in update_columns
         )
         matched = f" WHEN MATCHED AND NOT ({equal}) THEN UPDATE SET {assignments}"
     return (
@@ -248,6 +250,7 @@ class SparkTablePublisher:
         mode: PublishMode,
         overwrite_filter: str | None = None,
         merge_scope: TimestampMergeScope | None = None,
+        mutable_fields: Sequence[str] | None = None,
     ) -> PublishedSnapshot:
         if self._committed:
             raise RuntimeError(f"publisher already committed table: {self.table}")
@@ -261,6 +264,16 @@ class SparkTablePublisher:
             raise ValueError("overwrite mode requires a bounded safe filter")
 
         keys = tuple(key_fields)
+        columns = tuple(frame.columns)
+        if mutable_fields is not None:
+            mutable_fields = tuple(mutable_fields)
+            if (
+                mode != "merge"
+                or not mutable_fields
+                or len(set(mutable_fields)) != len(mutable_fields)
+                or not set(mutable_fields) <= set(columns) - set(keys)
+            ):
+                raise ValueError("mutable fields must be non-key columns of a merge")
         if merge_scope is not None and (mode != "merge" or merge_scope.column not in keys):
             raise ValueError("merge scope requires merge mode and its column in the key")
         view = "_flashflood_publish_" + hashlib.sha256(
@@ -269,13 +282,13 @@ class SparkTablePublisher:
         frame.createOrReplaceTempView(view)
         try:
             self._validate_frame(frame, keys, view, merge_scope)
-            columns = tuple(frame.columns)
             if mode in {"append", "merge"}:
-                if mode == "append":
-                    conflicts = self._conflict_count(view, columns, keys)
+                if mode == "append" or mutable_fields is not None:
+                    fixed_columns = tuple(c for c in columns if c not in (mutable_fields or ()))
+                    conflicts = self._conflict_count(view, fixed_columns, keys)
                     if conflicts:
-                        raise ValueError("immutable append key conflicts with existing target row")
-                if mode != "merge" or self._change_count(view, columns, keys, merge_scope):
+                        raise ValueError("immutable columns conflict with existing target row")
+                if self._change_count(view, columns, keys, merge_scope):
                     self.spark.sql(
                         merge_sql(
                             self.table,
@@ -284,6 +297,7 @@ class SparkTablePublisher:
                             keys,
                             update_matches=mode == "merge",
                             merge_scope=merge_scope,
+                            mutable_fields=mutable_fields,
                         )
                     )
             else:

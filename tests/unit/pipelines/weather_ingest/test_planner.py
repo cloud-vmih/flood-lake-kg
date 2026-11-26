@@ -297,3 +297,30 @@ def test_era5_monthly_cutover_and_daily_tail_do_not_overlap() -> None:
     assert recent[0].window.start == old[-1].window.end
     assert recent[-1].window.end == daily_end
     assert all(item.window.end - item.window.start == timedelta(days=1) for item in recent)
+
+
+def test_selection_requirement_changes_request_and_asset_identity():
+    from pathlib import Path
+
+    from flashflood_data.pipelines.weather_ingest.config import load_weather_config
+    from flashflood_data.pipelines.weather_ingest.grids import cell_selection_digest
+    from flashflood_data.pipelines.weather_ingest.planner import plan_expected_objects
+
+    config = load_weather_config(
+        Path(__file__).resolve().parents[4] / "config/pipelines/weather/gsmap_standard.yaml"
+    )
+    stream = config.streams[0]
+    kwargs = {
+        "source_id": config.source_id,
+        "source_version": config.source_version,
+        "spatial_scope_id": "same",
+        "stream": stream,
+        "start": stream.start_at,
+        "end": stream.start_at + timedelta(hours=1),
+        "source_grid_version": "v1",
+    }
+    (a,) = plan_expected_objects(**kwargs, cell_indices=(1, 2))
+    (b,) = plan_expected_objects(**kwargs, cell_indices=(1, 3))
+    assert a.asset_id != b.asset_id
+    assert a.request_fingerprint != b.request_fingerprint
+    assert a.cell_selection_digest == cell_selection_digest("v1", (1, 2))

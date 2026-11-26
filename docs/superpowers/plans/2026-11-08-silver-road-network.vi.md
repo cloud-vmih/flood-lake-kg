@@ -1,156 +1,106 @@
 # Kế hoạch triển khai Silver Road Network
 
-> **Dành cho người triển khai:** dùng `executing-plans`, làm theo thứ tự file và
-> review contract/topology trước khi wire DAG. Checkbox chưa đánh dấu là chưa làm;
-> không tự commit hoặc merge branch khác.
+> **Trạng thái 26/11/2026:** đã triển khai DAG và chạy preview chỉ đọc. Triển khai image Airflow và publish Road vào lakehouse là bước nghiệm thu còn mở.
 
-**Mục tiêu:** xây graph đường có version, giữ thuộc tính OSM và quan hệ road–basin.
+**Mục tiêu:** tạo mạng đường phục vụ bản đồ Sơn La, tra đường theo basin và cung cấp đầu vào cho River Crossings.
 
-**Kiến trúc:** DAG `silver_road_network` chỉ sở hữu node, edge và road–basin.
-Spark/Sedona đọc snapshot OSM/Basin, dựng graph theo policy bảo thủ, chạy DQ và
-publish bundle ba bảng. Crossing đọc output này bằng DAG độc lập.
+**Kiến trúc:** Airflow pin snapshot và điều phối ba Spark application độc lập. Spark/Sedona chuẩn hóa way, dựng graph, rồi kiểm tra và công bố ba bảng Iceberg với một bộ bằng chứng xuất bản trong Meta.
 
-**Công nghệ:** Spark/Sedona, Iceberg, Airflow, Pydantic, shared Spark quality/audit.
+**Công nghệ:** Airflow, Spark/Sedona, Iceberg, shared Spark DQ/publisher/audit.
 
-**Thiết kế:** [Exposure tách domain](../specs/2026-11-08-silver-exposure-split-design.vi.md).
+**Thiết kế gốc:** [Exposure tách domain](../specs/2026-11-08-silver-exposure-split-design.vi.md).
+**Schema:** [Road Silver](../../schema_contract/data.md#silverdim_road_node--road_node_id-road_version).
 
-## Ràng buộc
+## Phạm vi bản đầu
 
-- Input `bronze.osm_feature_raw`, Meta revision và `silver.dim_basin`; pin snapshot.
-- Chọn whole way giao exposure AOI, không cắt đứt line trước dựng graph.
-- Output `silver.dim_road_node`, `silver.dim_road_edge`, `silver.road_basin`.
-- Bronze đang lọc critical transport, chưa giữ way node-reference sequence; bản
-  đầu là graph suy từ geometry có method version, không tuyên bố đủ routing/sơ tán.
-- Endpoint/shared vertex cùng level mới được dùng làm junction; không planarize
-  mọi giao 2D. `layer`, bridge, tunnel mâu thuẫn → không nối tự động.
-- Không lấy ID node OSM từ tọa độ suy đoán. `osm_node_id` chỉ có khi có bằng chứng.
-- `oneway=yes/1/true`, `oneway=-1`, `oneway=no` và roundabout xử lý bằng mapping
-  cụ thể. Một dòng edge là một segment có hướng from→to chuẩn; edge two-way giữ
-  `oneway=false`, consumer graph mới tạo hai cung, không nhân đôi geometry ở Silver.
-- `base_travel_time_s` chỉ suy từ speed policy có version; thiếu tốc độ hợp lệ để
-  null/warning, không tốc độ ngẫu định. Routing động thuộc Gold.
-- Dùng EPSG:4326 để lưu, metric CRS để tính; mốc/độ chính xác snap nằm trong config.
-- Road version gồm input revision, graph/tag policy và scope; node/edge ID ổn định
-  trong version, không từ partition index, `monotonically_increasing_id` hay run ID.
+- Raw/Bronze tiếp tục dùng phạm vi và quy tắc ingest hiện có. Silver chọn các cạnh đường có phần chiều dài dương trong AOI thủy văn Sơn La, lấy từ một `basin_version` đã publish của `silver.dim_basin`. Giữ geometry nguyên đoạn giữa hai nút đồ thị. Dùng `road_basin.length_inside_m` khi cần thống kê riêng phần nằm trong basin.
+- Từ snapshot OSM Bronze và Meta đã pin, chọn object Geofabrik mới nhất còn khả dụng và đã parse. Mọi way dùng cùng object. Chọn way có geometry tuyến tính và `highway` hợp lệ theo allowlist. Bản đầu ưu tiên các lớp đường chính và bổ sung đường địa phương có bằng chứng cầu/ngầm theo policy. Các loại đang xây, đề xuất, hoặc đường dành riêng cho người đi bộ không tham gia graph xe.
+- Dùng `bridge`, `tunnel`, `ford`, `layer` làm bằng chứng. Thiếu hoặc không hiểu tag cho phép giữ `null` và cảnh báo. Geometry đường và sông giao nhau sẽ được xử lý trong DAG River Crossings sau.
+- Bronze hiện không lưu chuỗi ID node cho từng way. Graph suy từ geometry theo quy tắc bảo thủ. Nối khi có chung vertex và grade tương thích. Giao hình học không có vertex chung, vertex gần nhau và grade mâu thuẫn giữ tách. Các điểm chuyển mức cầu/hầm còn bất định được thống kê để rà soát, vì quy tắc này có thể làm đứt đường thực tế.
+- `oneway=yes/true/1` đi theo thứ tự geometry, `oneway=-1` đảo geometry và thứ tự node, `oneway=no/false/0` là hai chiều. Roundabout suy một chiều khi không có khai báo ngược lại. Giá trị mơ hồ được đưa vào QA và loại khỏi graph xe nếu không thể xác định hướng an toàn. Mỗi đoạn giữ một dòng. Consumer tạo cung ngược từ `oneway=false`.
+- Lưu WGS84, đo mét theo EPSG:32648. `osm_node_id` để rỗng khi thiếu bằng chứng. `base_travel_time_s` để rỗng khi chưa có speed policy; nếu có, ghi method version và dùng chiều dài / tốc độ hợp lệ. Phạm vi coverage phải được kiểm tra trước khi dùng cho định tuyến xe hoặc sơ tán.
 
-## Flow và thứ tự đọc file
+### Preflight đã chạy
 
-```text
-DAG → airflow.py → runtime.py → pipeline.py
- → Spark spark_job.py → reader.py → normalize.py → topology.py
- → basin_overlay.py → quality.py → publish node/edge/relation → manifest → Meta
-```
+Trino ghi nhận **267.727 OSM way** có geometry, QA đạt hoặc cảnh báo và tag `highway` trong object `eaffbbb3187fbc8b728a98ab70c2fe9c490ab200f7bd77ee1785aecb9f62d824`. Có **26 lớp**. Lần lượt **62.813**, **137.226**, **714** và **136.472** way có tag `oneway`, `bridge`, `ford` và `layer`. Đây là số dòng trước lọc AOI và allowlist. Có tag khác với tag dương xác nhận cầu hay ngầm.
 
-File domain tạo trong `src/flashflood_data/pipelines/silver_road/`:
+Các lớp `residential` và `service` có mặt nhưng mẫu thiên về đối tượng được giữ theo tag cầu/ngầm. Dùng [policy Bronze](../../../config/pipelines/static_bronze_osm.yaml) và thống kê theo đúng AOI để báo cáo coverage. Nếu cần toàn bộ đường địa phương, mở rộng policy và backfill Bronze thành công trước khi đổi phạm vi của Road Silver.
 
-| Thứ tự | File | Vai trò | Caller / dependency |
-| ---: | --- | --- | --- |
-| 1 | `config.py` | `RoadNetworkConfig`, `load_road_config(path)`, class/speed/tag/snap/CRS policy | Runtime, transforms |
-| 2 | `models.py` | `RoadNodeRow`, `RoadEdgeRow`, `RoadBasinRow`, `RoadFrames(nodes, edges, relations)` | Transform/job/tests |
-| 3 | `reader.py` | `read_road_inputs(spark, request, config)`; chọn authoritative OSM và basin | Spark job; pinned snapshots |
-| 4 | `normalize.py` | `normalize_roads(osm, config)`; tags, oneway, grade/evidence, whole geometry | Topology |
-| 5 | `topology.py` | `build_road_graph(roads, config)` → node/edge frames | Spark job; geometry/node policy |
-| 6 | `basin_overlay.py` | `link_roads_to_basins(edges, basins, config)` → relation frame | Spark job; Sedona metric overlay |
-| 7 | `quality.py` | `road_node_rules`, `road_edge_rules`, `road_basin_rules`, FK/graph checks | Spark job; shared quality |
-| 8 | `pipeline.py` | Signature, output bundle, build/repair/skip | Runtime |
-| 9 | `spark_job.py` | `run(request)`; DQ và publish ba bảng theo version | Shared CLI |
-| 10 | `runtime.py`, `airflow.py` | Factory `build_road_runtime(root=None)`, submit/audit và factory DAG | Entry DAG |
-| 11 | `__init__.py`, `README.md` | Import nhẹ, ghi rõ graph coverage/limitations | Người đọc |
+## DAG và đầu ra từng task
 
-Tạo `config/pipelines/silver/road_network.yaml`, `config/quality/silver_road_network.yaml`,
-`airflow/dags/silver_road_network.py`. Không dùng package `silver_exposure`.
+| Task | Input | Đầu ra và cách retry |
+| --- | --- | --- |
+| `plan_road_network` | OSM Bronze, Meta nguồn, basin Silver | Pin snapshot, chọn object và basin version, tính build signature và quyết định chạy hoặc skip. |
+| `normalize_road_ways` | Pin từ plan | Spark lọc tag, chuẩn hóa line/hướng, tạo candidate whole way theo AOI và lưu staging. Lỗi ở đây retry từ pin cũ. |
+| `build_road_graph` | Manifest way đã chuẩn hóa | Spark tạo node và edge trong staging, kèm thống kê rejection/component. Retry từ staging way đã ghi. |
+| `publish_road_network` | Staging graph và basin snapshot | Spark tính road–basin, giữ edges trong phạm vi cùng hai node của chúng, chạy toàn bộ QA trước ghi ba bảng. Hoàn tất bằng chứng Meta sau khi đủ snapshot. |
 
-## Công việc 1 — Preflight và contract
+Staging dùng object store hay cơ chế staging dùng chung của Silver, với URI theo build/stage, schema và bằng chứng snapshot/identity. XCom chỉ truyền manifest refs và counters. Manifest chỉ được công nhận sau khi dữ liệu stage ghi xong. Retry tái dùng dữ liệu stage đã được xác minh; stage sau dùng lại đúng snapshot. Cả ba lần Spark submit dùng pool phù hợp với giới hạn gateway hiện tại. DAG manual, `max_active_runs=1`.
 
-**File:** tạo config/model/init, hai YAML;
-sửa `src/flashflood_data/storage/iceberg_schemas.py`, `config/shared/metadata.yaml`;
-tạo `tests/unit/pipelines/silver_road/test_config.py`,
-`tests/contract/storage/test_silver_road_schema.py`.
+## Thứ tự triển khai
 
-- [ ] Đối chiếu Bronze policy và fixture geometry/tags thật. Ghi rõ class nào
-  đã có/thiếu, node refs chưa có; yêu cầu local roads đầy đủ chuyển sang plan
-  Bronze riêng, không âm thầm đọc PBF trong job Silver.
-- [ ] Viết test schema gồm `bridge`, `tunnel`, `ford`, `osm_layer` và config
-  từ chối snap tolerance âm/zero, speed không dương, mapping grade rỗng.
+### 1. Khai báo đầu vào, schema và quy tắc
 
-```python
-def test_road_contract_preserves_crossing_evidence():
-    from flashflood_data.storage.iceberg_schemas import table_schema
-    names = set(table_schema(("silver", "dim_road_edge")).names)
-    assert {"bridge", "tunnel", "ford", "osm_layer", "osm_way_id"} <= names
-```
+**File cần tạo:** package `src/flashflood_data/pipelines/silver_road/`, gồm `config.py`, `models.py` và `__init__.py`; `config/pipelines/silver/road_network.yaml`; `config/quality/silver_road_network.yaml`.
 
-- [ ] Chạy `.venv/bin/pytest tests/unit/pipelines/silver_road/test_config.py tests/contract/storage/test_silver_road_schema.py -q`; xác nhận fail.
-- [ ] Khai báo contract/registry; `ford`/`osm_layer` là bổ sung nullable có version
-  contract. Chạy lại pass; review hướng edge và identity trước transform.
+**File cần cập nhật:** `src/flashflood_data/storage/iceberg_schemas.py`, `config/shared/metadata.yaml`. Mở rộng `data.md` chỗ cần chỉ rõ version và coverage khi áp dụng schema.
 
-## Công việc 2 — Normalize và dựng node/edge
+- [x] Thêm ba schema `dim_road_node`, `dim_road_edge`, `road_basin`. Edge lưu `osm_way_id`, `source_object_id`, `bridge`, `tunnel`, `ford` và `osm_layer` đúng kiểu trong contract. Pipeline Crossing cần truy được tag nguồn bằng khóa object và OSM way.
+- [x] Định nghĩa allowlist, quy tắc hướng, bảng parse tag và grade, hai CRS, quy tắc chuẩn hóa tọa độ, cùng version cho graph và overlay. Dùng phép nối vertex quy định rõ trong config; lượng tử hóa chỉ xử lý sai số biểu diễn.
+- [x] Viết kiểm tra contract và config. Chạy `.venv/bin/pytest tests/unit/pipelines/silver_road/test_config.py tests/contract/storage/test_silver_road_schema.py -q`.
 
-**File:** tạo reader/normalize/topology;
-`tests/unit/pipelines/silver_road/test_normalize.py`,
-`tests/integration/silver/test_road_topology.py`.
+### 2. Đọc pin, kiểm tra coverage và chuẩn hóa đường
 
-**Giao diện:** `normalize_roads` trả frame có source way/object, canonical direction,
-geometry và grade evidence; `build_road_graph` trả `(nodes, edges)` theo models.
+**File cần tạo:** `reader.py`, `normalize.py`. Giao diện `read_road_inputs(spark, request, config)` lấy đúng object đã pin và basin version; `normalize_roads(osm, basins, config)` tạo way sạch, bằng chứng topology và các finding.
 
-- [ ] Fixture bắt buộc: hai đường shared vertex, hai line cắt không shared vertex,
-  bridge qua đường layer khác, T-junction không đủ evidence, oneway ngược và
-  self-crossing/multipart. Không có raw node ID thì output `osm_node_id=null`.
+- [x] Đọc bằng Spark snapshot manager. Thống kê tối thiểu theo class và lý do loại, số way có tag hướng/grade, cùng phần bao phủ trên các basin. Lỗi thiếu input đã pin dừng stage, đưa ra lý do riêng với lớp đường bị policy loại.
+- [x] Parse tags một lần, bảo toàn provenance, chuẩn WGS84 và ép line về bộ phận tuyến tính hợp lệ. Geometry rỗng, type sai và ID sai đi quarantine. Chuẩn hóa multipart tại từng phần có thứ tự xác định. Tìm các way giao AOI bằng spatial join. Giữ geometry toàn way để dựng graph trước khi chọn từng đoạn.
+- [x] Test biến thể oneway, roundabout, bridge/tunnel/ford và `layer` bị thiếu hoặc mâu thuẫn. So trực tiếp thứ tự đầu/cuối của way `oneway=-1`. Chạy `.venv/bin/pytest tests/unit/pipelines/silver_road/test_normalize.py -q`.
 
-```python
-def test_bridge_and_ground_road_do_not_share_junction(bridge_graph):
-    nodes, edges = bridge_graph
-    road_a = edges.where("osm_way_id = 101").first()
-    road_b = edges.where("osm_way_id = 202").first()
-    assert {road_a.from_node_id, road_a.to_node_id}.isdisjoint(
-        {road_b.from_node_id, road_b.to_node_id})
-```
+### 3. Dựng graph và gắn basin
 
-- [ ] Chạy `.venv/bin/pytest tests/unit/pipelines/silver_road/test_normalize.py tests/integration/silver/test_road_topology.py -q`; fixture đặt way IDs như trên, xác nhận fail trước transform.
-- [ ] Parse tag một lần; normalize direction trước split, snap có tolerance và
-  canonicalization xác định. Candidate spatial buckets chỉ phục vụ tìm vertex,
-  không quyết định kết nối thay evidence. ID segment từ source way, endpoint và
-  geometry fingerprint để input order không ảnh hưởng. Tính metric length.
-- [ ] Chạy test pass, đảo row/partition order vẫn cùng graph. Ghi những junction
-  chưa xác minh thành DQ findings; không tạo kết nối để ép graph hết component.
+**File cần tạo:** `topology.py` với `build_road_graph(roads, config)`; `basin_overlay.py` với `link_roads_to_basins(edges, basins, config)`.
 
-## Công việc 3 — Road–basin, DQ và Spark publish
+- [x] Chỉ split way ở endpoint, vertex chung có bằng chứng, hoặc điểm cần thiết để giữ đường khép kín hợp lệ. Dùng grade để tách cầu/hầm. Tránh Cartesian join giữa mọi way hoặc thu toàn bộ geometry về driver. Tạo ID từ object/way, thành phần, tọa độ canonical, endpoint và fingerprint geometry. Các ID không phụ thuộc thứ tự partition.
+- [x] Dựng node từ vertex có bằng chứng, đếm component và điểm nối còn mơ hồ. Không dùng kiểm tra DAG acyclic của River cho Road. Roundabout và các vòng đường là cấu trúc hợp lệ.
+- [x] Exact overlay với basin version trong CRS mét. Tính tỷ lệ bằng `length_inside_m / length_m`. Loại đoạn chỉ chạm biên hoặc nằm ngoài tất cả basin, rồi giữ đủ from/to node của các cạnh còn lại.
+- [ ] Test vertex chung, giao 2D không chung vertex, cầu/hầm khác mức, T-junction thiếu bằng chứng, oneway ngược, edge xuyên biên và giao hai basin. So ID khi đổi partition order. Chạy `.venv/bin/pytest tests/integration/silver/test_road_topology.py tests/integration/silver/test_road_overlay.py -q`.
 
-**File:** tạo basin_overlay/quality/spark_job;
-`tests/integration/silver/test_road_overlay.py`,
-`tests/unit/pipelines/silver_road/test_quality.py`,
-`tests/integration/silver/test_road_publish.py`.
+### 4. Pipeline, audit, DAG và nghiệm thu
 
-- [ ] Test trước: metric length fixture kiểm tay, edge đi hai basin, endpoint
-  reference thiếu, duplicate segment, length không dương, null travel time.
-- [ ] Chạy `.venv/bin/pytest tests/integration/silver/test_road_overlay.py tests/unit/pipelines/silver_road/test_quality.py tests/integration/silver/test_road_publish.py -q`; xác nhận fail.
-- [ ] Bbox/spatial join rồi exact intersection. `intersection_ratio` theo chiều
-  dài edge đầy đủ; tổng phần giao không vượt edge ngoài tolerance khi basin không
-  overlap. Không dùng degree làm mét, không coi touch-only là chiều dài dương.
-- [ ] DQ unique/FK/geometry trước publish; road cycle bình thường không bị cấm
-  như directed river cycle. Chỉ chặn invalid segment/self-reference vô nghĩa theo
-  policy. Publish nodes→edges→relations, manifest sau đủ snapshot/quarantine.
-- [ ] Test retry sau từng commit và replay không trùng; chạy lại pass.
+**File cần tạo:** `quality.py`, `pipeline.py`, `spark_job.py`, `runtime.py`, `airflow.py`, `README.md` trong package; `airflow/dags/silver_road_network.py`; `spark/jobs/smoke_silver_road.py`.
 
-## Công việc 4 — Runtime/DAG và gate consumer
+- [x] Tính `road_version` từ object OSM, basin version và policy graph/tag/scope. Build signature giữ snapshot liên quan, config và algorithm. Revision thay đổi của domain khác trong Meta chỉ làm chạy lại nếu làm thay đổi object OSM được chọn.
+- [x] Viết QA theo từng stage. Chặn key trùng, geometry lỗi còn lọt, chiều dài không hợp lệ, thiếu FK node/basin và dòng khác version. Kiểm tra tổng phần giao theo tolerance nếu basin không overlap. Ghi warning cho tag bất định và tỷ lệ coverage thấp. Cho phép speed chưa rõ là `null/warning`.
+- [x] Ghi node → edge → road–basin. Công bố bundle qua Meta sau ba snapshot hợp lệ. Nếu gián đoạn giữa các commit, repair thiếu phần còn lại từ input/staging đã pin; consumer chỉ dùng bundle đã audit thành công. Use case build lặp cùng đầu vào phải giữ số dòng và snapshot khi nội dung giống nhau.
+- [x] Kiểm tra unit, contract và parse/serialize DAG trong image Airflow. Chạy `spark/jobs/smoke_silver_road.py` với Iceberg tạm, mô phỏng lỗi tại commit edge rồi retry từ graph đã lưu. Snapshot của bảng node giữ nguyên qua retry.
+- [x] Preview Sơn La qua snapshot thật. Báo số way đầu vào theo class, node/edge trong phạm vi, edge mất nối tại biên, số bridge/ford theo giá trị tag thực, số component, độ phủ, lỗi FK và thời gian từng bước.
+- [ ] Sau review preview, triển khai image Airflow và trigger build vào Silver.
 
-**File:** tạo pipeline/runtime/airflow/README và DAG entrypoint;
-`tests/unit/pipelines/silver_road/test_pipeline.py`,
-`tests/contract/infra/test_silver_road_dag.py`.
+### Preview Sơn La ngày 26/11/2026
 
-- [ ] Test trước build/skip/repair, downstream chỉ thấy bundle đã hoàn tất;
-  DAG không yêu cầu River Network, không import eager Spark.
+Đã pin object và basin version ở phần preflight. Preview Spark local đọc 267.727
+way có tag `highway` và giữ 2.913 way sau lọc AOI và lớp đường, tạo các ứng viên sau.
 
-```python
-def test_road_dag_is_independent_from_river(dag):
-    assert dag.dag_id == "silver_road_network"
-    assert dag.catchup is False
-    assert dag.max_active_runs == 1
-```
+| Chỉ số | Giá trị |
+| --- | ---: |
+| Basin có quan hệ đường / tổng basin | 165 / 179 |
+| Node / cạnh / quan hệ road–basin | 5.150 / 3.485 / 3.859 |
+| Cạnh có tag cầu / đường qua ngầm | 1.482 / 7 |
+| Cạnh loại sau overlay / node kề cạnh bị loại | 7 / 8 |
+| Thành phần liên thông vô hướng / node trong component lớn nhất | 1.884 / 156 |
+| Way bị reject vì hướng không xác định trong tập nguồn áp policy | 4 |
 
-- [ ] Chạy `.venv/bin/pytest tests/unit/pipelines/silver_road tests/contract/infra/test_silver_road_dag.py -q`; xác nhận fail phần orchestration mới.
-- [ ] Wire shared runtime/submit/audit; DAG manual paused, writer pool; log
-  input count, rejected count, component count, phase timing và output snapshot.
-- [ ] Test pass, smoke bảng tạm; production AOI sau review. Trino đối chiếu
-  edge–node FK/version, road–basin length, bridge tags, replay skip. README ghi
-  giới hạn critical-road coverage và geometry-derived topology trước Gold routing.
+DQ không báo fatal. Có cảnh báo từ 87 dòng road–basin thuộc các cạnh có tổng độ
+phủ dưới 90%, và 3.485 cạnh chưa có thời gian đi do policy chưa đặt tốc độ. Số cạnh
+có tag cầu là số đoạn sau khi tách way, mỗi đoạn giữ tag từ way nguồn. Mức độ liên
+thông hiện phù hợp làm lớp bản đồ và tra đường theo basin. Sử dụng cho định tuyến
+cần đối chiếu các chỗ đứt đường và phạm vi của OSM Bronze.
+
+Spark local đo khoảng 396 giây cho đọc và chuẩn hóa, 8 giây dựng graph, 38 giây
+overlay, thống kê và DQ. Đây là thời gian preview trên một core Spark lúc ERA5
+repair đang chạy. Preview không ghi snapshot hay audit production.
+
+### Bàn giao cho River Crossings
+
+Crossing đọc `dim_road_edge` theo `road_version` đã công bố, hình học và các trường bằng chứng `bridge/tunnel/ford/osm_layer/osm_way_id/source_object_id`. Trong version review report, kèm basin scope và danh sách snapshot IDs. Crossing phải chọn đúng river version từ bundle còn hiện hành và xác nhận phạm vi AOI tương thích. Quan hệ giao cắt và độ cao mặt cầu thuộc [plan River Crossings](2026-11-08-silver-river-crossings.vi.md).

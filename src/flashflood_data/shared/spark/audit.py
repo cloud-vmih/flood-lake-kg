@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
@@ -39,6 +39,7 @@ class SparkAuditRequest:
     retry_count: int = 0
     code_git_sha: str | None = None
     image_digest: str | None = None
+    build_metadata: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         strings = (
@@ -91,6 +92,11 @@ class SparkAudit:
                     output.table: output.snapshot_id for output in outputs
                 },
                 "policy_id": request.policy_id,
+                **(
+                    {"build_metadata": dict(request.build_metadata)}
+                    if request.build_metadata
+                    else {}
+                ),
             },
             sort_keys=True,
             separators=(",", ":"),

@@ -163,8 +163,9 @@ def normalize_weather_slices(
                            PARTITION BY c.slice_id
                            ORDER BY CASE WHEN p.source_cycle_id = c.source_cycle_id
                                          THEN 0 ELSE 1 END,
-                                    p.available_at DESC NULLS LAST, p.slice_id DESC
-                       ) AS predecessor_rank
+                                    p.available_at DESC NULLS LAST
+                       ) AS predecessor_rank,
+                       COUNT(p.slice_id) OVER (PARTITION BY c.slice_id) AS predecessor_count
                 FROM current_rows c
                 LEFT JOIN source_rows p
                   ON p.source_id = c.source_id
@@ -183,6 +184,8 @@ def normalize_weather_slices(
             ),
             era5_previous AS (
                 SELECT * FROM era5_candidates WHERE predecessor_rank = 1
+                  AND assert_true(predecessor_count <= 1,
+                                  'ambiguous ERA5 predecessor after coverage selection') IS NULL
             )
             SELECT c.slice_id, c.object_id, c.source_id, c.source_product,
                    c.source_grid_version, c.spatial_scope_id,

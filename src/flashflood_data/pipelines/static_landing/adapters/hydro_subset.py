@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
 import pyogrio
 
-from flashflood_data.catalog import sha256_file
 from flashflood_data.pipelines.static_landing.adapters.hydro_fields import BASINATLAS_RAW_FIELDS
+from flashflood_data.pipelines.study_area.diagnostics import validate_aoi_bundle
 
 _FEATURE_IDS = {
     "hydrobasins_v1c": "HYBAS_ID",
@@ -33,7 +34,15 @@ class HydroSubsetResult:
     selected_feature_count: int
     selected_hybas_ids: tuple[int, ...]
     aoi_checksum: str
-    selection_version: str = "vietnam-l12-h1-v1"
+    aoi_bundle_id: str
+    selected_feature_ids_checksum: str
+    required_local_feature_count: int
+    required_local_feature_ids_checksum: str
+    selection_version: str = "vietnam-l12-h1-v2-coverage"
+
+
+def _ids_checksum(ids: Collection[int]) -> str:
+    return sha256(",".join(map(str, sorted(set(map(int, ids))))).encode("ascii")).hexdigest()
 
 
 def _aoi(path: Path) -> gpd.GeoDataFrame:
@@ -115,6 +124,10 @@ def build_hydro_subset(
     """Write a complete-feature national subset ready for deterministic bundling."""
     if source_id not in _FEATURE_IDS:
         raise ValueError(f"unsupported hydro subset source: {source_id}")
+    bundle = validate_aoi_bundle(aoi_path.parent)
+    if aoi_path.name != "vietnam_hydrological_aoi.geoparquet":
+        raise ValueError("hydro subset requires the committed national hydrological AOI")
+    aoi_checksum = str(bundle["members"][aoi_path.name]["checksum"])
     if not source_path.is_file():
         raise FileNotFoundError(source_path)
     info = pyogrio.read_info(source_path)
@@ -159,17 +172,50 @@ def build_hydro_subset(
         raise ValueError(f"{source_id} national subset contains no features")
     frame[id_field] = ids
     frame = frame.sort_values(id_field).reset_index(drop=True)
+    # Independently query the local native source to prove that the national
+    # subset retains all required local features. Do not clip whole reaches.
+    local = _aoi(aoi_path.parent / "hydrological_aoi.geoparquet").to_crs(source_crs)
+    local_geometry = local.geometry.union_all()
+    local_native = pyogrio.read_dataframe(
+        source_path,
+        bbox=local_geometry.bounds,
+        columns=[id_field],
+    )
+    local_native = local_native.loc[local_native.geometry.intersects(local_geometry)]
+    required_local_ids = set(_integer_ids(local_native, id_field))
+    if source_id == "basinatlas_v10":
+        # BasinATLAS's geometry can drift from the authoritative HydroBASINS ID
+        # selection; audit the ID requirement rather than adding unrelated rows.
+        required_local_ids &= wanted
+    missing_local = required_local_ids - set(frame[id_field])
+    if missing_local:
+        raise ValueError(
+            f"{source_id} subset is missing required local features: {sorted(missing_local)}"
+        )
     output_dir.mkdir(parents=True, exist_ok=True)
     target = output_dir / _OUTPUT_NAMES[source_id]
     frame.to_file(target, driver="ESRI Shapefile", index=False)
     _normalize_dbf_date(target.with_suffix(".dbf"))
+    written = pyogrio.read_dataframe(target, columns=[id_field])
+    if tuple(_integer_ids(written, id_field)) != tuple(frame[id_field]):
+        raise ValueError("hydro subset write changed native source feature IDs")
+    if not written.geometry.geom_equals(frame.geometry).all():
+        raise ValueError("hydro subset write changed native source geometries")
     hybas_ids = (
         tuple(int(value) for value in frame["HYBAS_ID"]) if "HYBAS_ID" in frame.columns else ()
     )
+    # Reading native sources and writing a subset may outlive an AOI publication.
+    # Never label a payload made with reopened members as the earlier bundle.
+    if validate_aoi_bundle(aoi_path.parent) != bundle:
+        raise ValueError("AOI bundle changed during hydro subset construction; retry")
     return HydroSubsetResult(
         path=target,
         source_feature_count=int(info["features"]),
         selected_feature_count=len(frame),
         selected_hybas_ids=hybas_ids,
-        aoi_checksum=sha256_file(aoi_path),
+        aoi_checksum=aoi_checksum,
+        aoi_bundle_id=str(bundle["bundle_id"]),
+        selected_feature_ids_checksum=_ids_checksum(tuple(frame[id_field])),
+        required_local_feature_count=len(required_local_ids),
+        required_local_feature_ids_checksum=_ids_checksum(required_local_ids),
     )

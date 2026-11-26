@@ -80,6 +80,8 @@ def plan_expected_objects(
     start: datetime,
     end: datetime,
     request_options: Mapping[str, object] | None = None,
+    source_grid_version: str | None = None,
+    cell_indices: tuple[int, ...] = (),
 ) -> tuple[PlannedWeatherObject, ...]:
     """Enumerate every expected provider object in a half-open interval."""
     if start.tzinfo is None or end.tzinfo is None:
@@ -93,6 +95,11 @@ def plan_expected_objects(
         raise ValueError("calendar_day planning bounds must be midnight UTC")
     if end <= start:
         return ()
+    from flashflood_data.pipelines.weather_ingest.grids import cell_selection_digest
+
+    selection_digest = (
+        cell_selection_digest(source_grid_version, cell_indices) if source_grid_version else None
+    )
     chunk = timedelta(minutes=stream.chunk_minutes)
     options = dict(stream.options if request_options is None else request_options)
     objects: list[PlannedWeatherObject] = []
@@ -127,10 +134,14 @@ def plan_expected_objects(
             "variables": list(stream.variables),
             "options": options,
         }
+        if selection_digest:
+            identity["cell_selection_digest"] = selection_digest
+            identity["selection_version"] = "cell-selection-v1"
         canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"))
         fingerprint = sha256(canonical.encode("utf-8")).hexdigest()
         cycle = cursor.strftime("%Y%m%dT%H%MZ")
-        scope_token = sha256(spatial_scope_id.encode()).hexdigest()[:12]
+        scope_identity = spatial_scope_id + (":" + selection_digest if selection_digest else "")
+        scope_token = sha256(scope_identity.encode()).hexdigest()[:12]
         objects.append(
             PlannedWeatherObject(
                 source_id=source_id,
@@ -145,6 +156,10 @@ def plan_expected_objects(
                 source_cycle_id=cycle,
                 model_run_time=cursor if source_id == "ifs_openmeteo" else None,
                 options=options,
+                source_grid_version=source_grid_version,
+                cell_selection_digest=selection_digest,
+                required_cell_count=len(cell_indices) if selection_digest else None,
+                cell_indices=tuple(sorted(cell_indices)),
             )
         )
         cursor = (

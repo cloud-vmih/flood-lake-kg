@@ -2,7 +2,7 @@
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -12,6 +12,23 @@ import geopandas as gpd
 import shapely
 from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
+
+SELECTION_VERSION = "cell-selection-v1"
+
+
+def cell_selection_digest(grid_version: str, indices: Iterable[int]) -> str:
+    """Hash a complete cell set independently of ordering; reject ambiguous input."""
+    values = tuple(indices)
+    if not values or any(not isinstance(i, int) or isinstance(i, bool) or i < 0 for i in values):
+        raise ValueError("cell indices must be nonempty nonnegative integers")
+    if len(set(values)) != len(values):
+        raise ValueError("cell indices must be unique")
+    canonical = json.dumps(
+        {"source_grid_version": grid_version, "cell_indices": sorted(values)},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return sha256(canonical.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -65,11 +82,37 @@ class GridRegistration:
     cell_index_by_grid_id: Mapping[str, int]
     definition: GridDefinition
 
+    cell_selection_digest: str = ""
+    selection_version: str = SELECTION_VERSION
+    required_cell_count: int = 0
+
+    def __post_init__(self) -> None:
+        if self.source_grid_version != self.definition.source_grid_version:
+            raise ValueError("grid registration version does not match its definition")
+        indices = tuple(self.cell_index_by_grid_id.values())
+        digest = cell_selection_digest(self.source_grid_version, indices)
+        for grid_id, index in self.cell_index_by_grid_id.items():
+            grid_cell_center(self.definition, grid_id)
+            row, col = (int(part.split("=")[1]) for part in grid_id.split(","))
+            if index != row * self.definition.width + col:
+                raise ValueError("grid registration cell index does not match its definition")
+        if self.cell_selection_digest and self.cell_selection_digest != digest:
+            raise ValueError("grid registration selection digest mismatch")
+        if self.required_cell_count not in (0, len(indices)):
+            raise ValueError("grid registration required cell count mismatch")
+        if self.selection_version != SELECTION_VERSION:
+            raise ValueError("unsupported cell selection version")
+        object.__setattr__(self, "cell_selection_digest", digest)
+        object.__setattr__(self, "required_cell_count", len(indices))
+
     def to_document(self) -> dict[str, object]:
         """Return a JSON-safe Airflow XCom document."""
         return {
             "source_grid_version": self.source_grid_version,
             "scope_id": self.scope_id,
+            "cell_selection_digest": self.cell_selection_digest,
+            "selection_version": self.selection_version,
+            "required_cell_count": self.required_cell_count,
             "cell_index_by_grid_id": dict(self.cell_index_by_grid_id),
             "definition": {
                 name: getattr(self.definition, name) for name in GridDefinition.__dataclass_fields__
@@ -91,6 +134,9 @@ class GridRegistration:
             scope_id=str(document["scope_id"]),
             cell_index_by_grid_id={str(key): int(value) for key, value in mapping.items()},
             definition=definition,
+            cell_selection_digest=str(document.get("cell_selection_digest", "")),
+            selection_version=str(document.get("selection_version", SELECTION_VERSION)),
+            required_cell_count=int(document.get("required_cell_count", 0)),
         )
 
 
@@ -151,8 +197,8 @@ def build_grid_rows(
     scope_id: str,
 ) -> list[dict[str, object]]:
     """Build intersecting cells while retaining their global row/column index."""
-    if geometry.is_empty:
-        raise ValueError("weather grid scope geometry cannot be empty")
+    if geometry.is_empty or not geometry.is_valid:
+        raise ValueError("weather grid scope geometry must be valid and nonempty")
     west, south, east, north = geometry.bounds
     columns = _candidate_range(
         west, east, definition.west, definition.resolution_x, definition.width
@@ -266,7 +312,7 @@ class WeatherGridRegistry:
         local = _load_geometry(self.root, aoi_path)
         national_scope_id = _scope_id("vietnam-hydrological", national)
         local_scope_id = _scope_id(spatial_scope_name, local)
-        rows = build_grid_rows(definition, national, national_scope_id)
+        rows = build_grid_rows(definition, national.union(local), national_scope_id)
         local_ids = {
             str(row["source_grid_id"]) for row in build_grid_rows(definition, local, local_scope_id)
         }
@@ -282,9 +328,18 @@ class WeatherGridRegistry:
             },
         )
         existing_by_id = {str(row["source_grid_id"]): row for row in existing}
-        incoming_ids = {str(row["source_grid_id"]) for row in rows}
-        if set(existing_by_id) - incoming_ids:
-            raise ValueError("existing source grid extends outside its registered definition")
+        # Older scopes remain valid history even when a scope contracts. Validate
+        # their global definition rather than mistaking an AOI boundary for it.
+        for stored in existing:
+            grid_id = str(stored["source_grid_id"])
+            lat, lon = grid_cell_center(definition, grid_id)
+            expected = next(
+                row
+                for row in build_grid_rows(definition, shapely.Point(lon, lat), "validate")
+                if row["source_grid_id"] == grid_id
+            )
+            if any(stored[field] != expected[field] for field in self._IMMUTABLE_FIELDS):
+                raise ValueError(f"source grid cell has changed definition: {grid_id}")
         changed: list[dict[str, object]] = []
         for row in rows:
             stored = existing_by_id.get(str(row["source_grid_id"]))

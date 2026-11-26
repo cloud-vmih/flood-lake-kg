@@ -15,6 +15,11 @@ raster block, framework DQ/quarantine và audit hiện có.
 
 **Thiết kế:** [Tách Exposure Silver](../specs/2026-11-08-silver-exposure-split-design.vi.md).
 
+> **Prerequisite mới xác minh 08/11:** [AOI coverage repair](2026-11-08-aoi-coverage-repair.vi.md)
+> phải qua pilot/đối soát trước nghiệm thu production River/Weather. Không chặn
+> viết domain bằng fixture, nhưng không dùng Bronze hiện tại làm bằng chứng đã đủ
+> mọi reach/cell. Sửa coverage không được tính là thêm pipeline domain Silver.
+
 ## 1. Baseline
 
 | Domain | Trạng thái cho lần lập plan này |
@@ -22,7 +27,7 @@ raster block, framework DQ/quarantine và audit hiện có.
 | Shared Spark + Basin Topology | Đã triển khai, không giao lại |
 | Weather Aggregation | Người dùng xác nhận đã xong; không giao lại phần implementation |
 | Static Basin Features | Teammate đang triển khai; giữ plan/package hiện tại |
-| River Network | Cần triển khai theo plan riêng |
+| River Network | Đã triển khai code/fixture 15/11; chờ image cập nhật và nghiệm thu production |
 | Flood Events | Cần triển khai hai DAG Silver; upstream event/news Bronze là prerequisite riêng |
 | Facilities, Population, Road Network, River Crossings | Bốn pipeline mới thay Exposure gom chung |
 
@@ -30,6 +35,10 @@ Ngoài Static Feature đang làm, còn **6 nhóm domain / 7 DAG**:
 River Network (1), Flood Events (2), Facilities (1), Population (1), Road Network (1),
 River Crossings (1). Tính cả Static Feature thì còn **7 nhóm / 8 DAG** cần hoàn thiện.
 Không tính Landing/Bronze event, Gold, Serving, KG, Qdrant hoặc dashboard vào số này.
+
+**Cập nhật implementation 15/11:** River đã có code và kiểm thử, không giao lại phần viết pipeline.
+Danh sách số lượng phía trên là backlog của mốc 08/11; hiện còn **5 nhóm / 6 DAG** chưa có
+implementation hoàn chỉnh ngoài Static Feature. River vẫn cần chạy/nghiệm thu dữ liệu thật.
 
 ## 2. Dependency và thứ tự
 

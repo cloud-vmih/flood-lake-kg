@@ -51,7 +51,9 @@ def test_reader_pins_weather_grid_and_basin_when_weight_table_is_absent() -> Non
 
     inputs = read_weather_silver_inputs(spark, manager, CONFIG)
 
-    assert manager.pinned == [(CONFIG.weather_table, CONFIG.grid_table, CONFIG.basin_table)]
+    assert manager.pinned == [
+        (CONFIG.weather_table, CONFIG.grid_table, CONFIG.basin_table, CONFIG.source_object_table)
+    ]
     assert [item.table for item in inputs.snapshots] == list(manager.pinned[0])
     assert inputs.weather == "bronze.weather_raster_slice@1"
     assert inputs.grid == "silver.source_grid@2"
@@ -68,9 +70,15 @@ def test_reader_pins_existing_weights_with_other_inputs() -> None:
     inputs = read_weather_silver_inputs(spark, manager, CONFIG)
 
     assert manager.pinned == [
-        (CONFIG.weather_table, CONFIG.grid_table, CONFIG.basin_table, CONFIG.weight_table)
+        (
+            CONFIG.weather_table,
+            CONFIG.grid_table,
+            CONFIG.basin_table,
+            CONFIG.source_object_table,
+            CONFIG.weight_table,
+        )
     ]
-    assert inputs.existing_weights == "silver.grid_basin_weight@4"
+    assert inputs.existing_weights == "silver.grid_basin_weight@5"
     assert manager.read_ids == list(inputs.snapshots)
 
 
@@ -86,7 +94,7 @@ def test_reader_treats_created_but_empty_weight_table_as_no_weights() -> None:
     inputs = read_weather_silver_inputs(_Spark(has_weights=True), manager, CONFIG)
 
     assert inputs.existing_weights is None
-    assert len(inputs.snapshots) == 3
+    assert len(inputs.snapshots) == 4
     assert len(manager.pinned) == 2
 
 
