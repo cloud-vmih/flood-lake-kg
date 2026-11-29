@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import threading
@@ -15,6 +16,7 @@ from flashflood_data.shared.spark.submit import SparkSubmitter
 _MAX_REQUEST_BYTES = 1024 * 1024
 _MAX_PROCESS_TAIL_BYTES = 2 * 1024 * 1024
 _SUBMIT_LOCK = threading.Lock()
+_LOGGER = logging.getLogger(__name__)
 
 
 def _tail(stream, limit: int = _MAX_PROCESS_TAIL_BYTES) -> str:
@@ -22,6 +24,11 @@ def _tail(stream, limit: int = _MAX_PROCESS_TAIL_BYTES) -> str:
     size = stream.tell()
     stream.seek(max(0, size - limit))
     return stream.read().decode("utf-8", errors="replace")
+
+
+def _head(stream, limit: int = 2 * 1024 * 1024) -> str:
+    stream.seek(0)
+    return stream.read(limit).decode("utf-8", errors="replace")
 
 
 def _bounded_run(command, *, text, capture_output, check, timeout):
@@ -36,12 +43,24 @@ def _bounded_run(command, *, text, capture_output, check, timeout):
             check=check,
             timeout=timeout,
         )
-        return subprocess.CompletedProcess(
+        stdout_tail = _tail(stdout)
+        stderr_tail = _tail(stderr)
+        stdout_head = _head(stdout)
+        stderr_head = _head(stderr)
+        bounded = subprocess.CompletedProcess(
             command,
             completed.returncode,
-            stdout=_tail(stdout),
-            stderr=_tail(stderr),
+            stdout=(stdout_head + "\n--- captured stdout tail ---\n" + stdout_tail),
+            stderr=(stderr_head + "\n--- captured stderr tail ---\n" + stderr_tail),
         )
+        if completed.returncode != 0:
+            _LOGGER.error(
+                "spark_submit_process_failed returncode=%s stdout_tail=\n%s stderr_tail=\n%s",
+                completed.returncode,
+                bounded.stdout[-12000:],
+                bounded.stderr[-12000:],
+            )
+        return bounded
 
 
 def _submitter() -> SparkSubmitter:
@@ -101,6 +120,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO)
     server = ThreadingHTTPServer(("0.0.0.0", 8090), Handler)
     server.serve_forever()
 

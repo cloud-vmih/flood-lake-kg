@@ -397,9 +397,11 @@ services:
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
       AWS_REGION: us-east-1
       PYTHONPATH: /opt/flashflood/src:/opt/spark/jobs
+      SPARK_WORKER_DIR: /tmp/spark-worker-work
     volumes:
       - ./src:/opt/flashflood/src:ro,Z
       - ./spark/jobs:/opt/spark/jobs:ro,Z
+      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,Z
       - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,Z
     ports:
       - "127.0.0.1:8082:8081"
@@ -433,6 +435,7 @@ services:
       PYTHONPATH: /opt/flashflood/src:/opt/spark/jobs
     volumes:
       - ./config:/opt/flashflood/config:ro,Z
+      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,Z
       - ./spark/jobs:/opt/spark/jobs:ro,Z
       - ./src:/opt/flashflood/src:ro,Z
     restart: "no"
@@ -460,6 +463,7 @@ services:
     volumes:
       - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,Z
       - ./config:/opt/flashflood/config:ro,Z
+      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,Z
       - ./spark/jobs:/opt/spark/jobs:ro,Z
       - ./src:/opt/flashflood/src:ro,Z
     depends_on:

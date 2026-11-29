@@ -556,6 +556,31 @@ _DEFINITIONS = {
         pipeline_run_id string !
         quality_status string !
     """,
+    ("silver", "dim_facility"): """
+        facility_id string !
+        facility_version string !
+        facility_type string !
+        name string ?
+        geometry_wkb binary !
+        crs string !
+        capacity int ?
+        criticality_level int ?
+        source_object_id string !
+        valid_from timestamp !
+        valid_to timestamp ?
+        is_current boolean !
+    """,
+    ("silver", "facility_basin"): """
+        facility_id string !
+        facility_version string !
+        basin_id string !
+        basin_version string !
+        geometry_processing_version string !
+        spatial_relation string !
+        distance_to_stream_m double ?
+        distance_to_outlet_m double ?
+        quality_status string !
+    """,
     ("silver", "basin_feature_lineage"): """
         basin_id string !
         basin_version string !

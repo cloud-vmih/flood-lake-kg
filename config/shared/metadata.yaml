@@ -48,6 +48,12 @@ datasets:
   silver.basin_static_feature:
     description: "Versioned static features; incomplete feature groups explicitly warning"
     quality_policy_id: silver_static_features-v1
+  silver.dim_facility:
+    description: "Versioned essential facilities normalized from approved OSM tags"
+    quality_policy_id: silver_facilities-v1
+  silver.facility_basin:
+    description: "Spatial relations between versioned facilities and basin versions"
+    quality_policy_id: silver_facilities-v1
   silver.basin_feature_lineage:
     description: "Raw/derived object contributions to each basin static build"
     quality_policy_id: silver_static_features-v1

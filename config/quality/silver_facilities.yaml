@@ -1,0 +1,41 @@
+policy_name: silver_facilities
+policy_version: v1
+layer: silver
+
+defaults:
+  published_quality_status: [passed, warning]
+
+rules:
+  - rule_id: facility_business_key_unique
+    rule_version: v1
+    severity: fatal
+  - rule_id: facility_geometry_valid
+    rule_version: v1
+    severity: reject
+  - rule_id: facility_source_object_present
+    rule_version: v1
+    severity: reject
+  - rule_id: facility_mapping_allowed
+    rule_version: v1
+    severity: reject
+  - rule_id: facility_capacity_available
+    rule_version: v1
+    severity: warning
+  - rule_id: facility_capacity_nonnegative
+    rule_version: v1
+    severity: reject
+  - rule_id: facility_possible_duplicate
+    rule_version: v1
+    severity: warning
+  - rule_id: facility_basin_business_key_unique
+    rule_version: v1
+    severity: fatal
+  - rule_id: facility_basin_foreign_keys_exist
+    rule_version: v1
+    severity: fatal
+  - rule_id: facility_basin_geometry_valid
+    rule_version: v1
+    severity: fatal
+  - rule_id: facility_basin_distance_available
+    rule_version: v1
+    severity: warning

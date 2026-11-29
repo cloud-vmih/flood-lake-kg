@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import logging
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
@@ -15,6 +16,36 @@ from flashflood_data.shared.spark.models import (
 )
 
 RESULT_PREFIX = "FLASHFLOOD_SPARK_RESULT="
+_LOGGER = logging.getLogger(__name__)
+
+
+def _diagnostic_tail(completed: Any, *, max_lines: int = 80, max_chars: int = 12000) -> str:
+    output = "\n".join(
+        part for part in (completed.stdout or "", completed.stderr or "") if part
+    )
+    lines = output.splitlines()
+    # JVM planning failures can print hundreds of repetitive frames after the
+    # actionable exception. Preserve exception headers from anywhere in the
+    # captured output, alongside the final frames, so the cause survives.
+    causes = [
+        line
+        for line in lines
+        if any(
+            marker in line
+            for marker in (
+                "Traceback (most recent call last)",
+                "Exception",
+                "Error",
+                "Caused by",
+                "Py4JJavaError",
+                "java.lang.",
+                "AnalysisException",
+                "StackOverflowError",
+            )
+        )
+    ]
+    selected = causes[-20:] + lines[-max_lines:]
+    return "\n".join(dict.fromkeys(selected))[-max_chars:]
 
 
 class SparkSubmitter:
@@ -89,6 +120,27 @@ class SparkSubmitter:
                     output_manifest_uri=None,
                     error_code="application_identity_mismatch",
                 )
+            if result.status != "succeeded":
+                _LOGGER.error(
+                    "Spark application failed application_id=%s error_code=%s diagnostics_tail=\n%s",
+                    result.application_id,
+                    result.error_code,
+                    _diagnostic_tail(completed),
+                )
+            else:
+                phase_timings = tuple(
+                    dict.fromkeys(
+                        line.strip()
+                        for line in (completed.stdout or "").splitlines()
+                        if "facilities_phase_finished" in line
+                    )
+                )
+                if phase_timings:
+                    _LOGGER.info(
+                        "Spark application phase timings application_id=%s %s",
+                        result.application_id,
+                        " | ".join(phase_timings),
+                    )
             return result
         if completed.returncode != 0:
             return SparkApplicationResult(
