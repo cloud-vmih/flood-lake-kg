@@ -18,6 +18,7 @@ def test_facilities_dag_is_manual_thin_and_single_writer() -> None:
     assert 'pool="silver_writer"' in source
     assert "plan_facilities_build" in source
     assert "execute_facilities_plan" in source
+    assert 'result.get("status") not in {"succeeded", "skipped", "no_data"}' in source
     imported_roots = {
         node.module.split(".", 1)[0]
         for node in ast.walk(tree)

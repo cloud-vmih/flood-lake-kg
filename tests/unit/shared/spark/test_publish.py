@@ -123,6 +123,21 @@ def test_merge_publisher_skips_commit_when_source_matches_target() -> None:
     assert not any(statement.startswith("MERGE INTO") for statement in spark.statements)
 
 
+def test_merge_publisher_can_skip_the_redundant_full_target_change_scan() -> None:
+    from flashflood_data.shared.spark.publish import SparkTablePublisher
+
+    spark = _Spark()
+    SparkTablePublisher(spark, "flood_lakehouse.silver.dim_basin").publish(
+        _Frame(),
+        key_fields=("basin_id", "basin_version"),
+        mode="merge",
+        check_for_changes=False,
+    )
+
+    assert not any("AS change_count" in statement for statement in spark.statements)
+    assert sum(statement.startswith("MERGE INTO") for statement in spark.statements) == 1
+
+
 def test_publisher_compares_spark_types_without_requiring_equal_nullability() -> None:
     from flashflood_data.shared.spark.publish import SparkTablePublisher
 

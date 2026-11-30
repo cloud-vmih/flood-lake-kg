@@ -65,6 +65,6 @@ aoi_path: dataset/harmonized/aoi/exposure_aoi.geoparquet
 aoi_hash: runtime_sha256
 mapping_version: osm-facility-tags-v1
 geometry_processing_version: facilities-spatial-v1
-algorithm_version: facilities-normalization-v1
+algorithm_version: facilities-normalization-v2
 revision_policy_version: osm-current-revision-v1
 quality_policy_path: config/quality/silver_facilities.yaml

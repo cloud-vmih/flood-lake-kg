@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     result = run_request(SparkApplicationRequest.from_json(args.request_json))
     print(RESULT_PREFIX + result.to_json(), flush=True)
-    return 0 if result.status == "succeeded" else 1
+    return 0 if result.status in {"succeeded", "no_data"} else 1
 
 
 if __name__ == "__main__":

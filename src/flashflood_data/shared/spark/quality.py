@@ -243,7 +243,7 @@ def apply_quality_plan(
         if not counts:
             raise RuntimeError("Spark quality aggregation returned no result")
         failed_counts = {
-            rule.rule_id: int(counts[0][rule.rule_id]) for rule in plan.rules
+            rule.rule_id: int(counts[0][rule.rule_id] or 0) for rule in plan.rules
         }
     for rule in plan.rules:
         count = failed_counts[rule.rule_id]

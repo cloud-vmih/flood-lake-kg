@@ -118,7 +118,9 @@ def _validate_input_contract(osm: Any, config: FacilitiesConfig) -> None:
     mapped = tagged.where(F.expr(_facility_type_expression(config)).isNotNull())
     crs_rows = mapped.select("crs").distinct().collect()
     crs_values = {row["crs"] for row in crs_rows}
-    if not crs_values or None in crs_values or any(not str(value).strip() for value in crs_values):
+    if not crs_values:
+        return
+    if None in crs_values or any(not str(value).strip() for value in crs_values):
         raise ValueError("mapped OSM facilities contain a missing CRS")
     geotools_crs = osm.sparkSession._jvm.org.geotools.referencing.CRS
     for value in crs_values:

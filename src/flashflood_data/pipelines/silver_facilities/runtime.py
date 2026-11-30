@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import time
+from contextlib import contextmanager
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +47,20 @@ from flashflood_data.storage.object_store import ObjectStore, PyArrowS3ObjectSto
 _UTC = timezone.utc  # noqa: UP017 - shared code also runs in the Python 3.10 Spark image
 _JOB_NAME = "silver_facilities"
 _AUXILIARY_OUTPUTS = {"quarantine.rejected_rows"}
+_LOGGER = logging.getLogger(__name__)
+
+
+@contextmanager
+def _timed_audit_phase(name: str):
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        _LOGGER.info(
+            "facilities_phase_timing phase=%s elapsed_seconds=%.3f",
+            name,
+            time.perf_counter() - started,
+        )
 
 
 def _distinct_bronze_object_ids(batches: Any) -> tuple[str, ...]:
@@ -285,9 +302,12 @@ class FacilitiesRuntime:
             recorder.register_dataset(row)
 
     def _quality_rows(self, manifest: Mapping[str, object]) -> tuple[dict[str, object], ...]:
-        raw_rows = manifest.get("quality_rows")
+        return self._decode_quality_rows(manifest.get("quality_rows"))
+
+    @staticmethod
+    def _decode_quality_rows(raw_rows: object) -> tuple[dict[str, object], ...]:
         if not isinstance(raw_rows, list) or not raw_rows:
-            raise ValueError("facilities Spark manifest requires quality rows")
+            raise ValueError("facilities Spark outcome requires quality rows")
         rows = []
         for raw in raw_rows:
             if not isinstance(raw, dict) or not isinstance(raw.get("checked_at"), str):
@@ -330,12 +350,43 @@ class FacilitiesRuntime:
             started_at=self.now(),
         )
         audit = SparkAudit(MetaRecorder(self.table_store), now=self.now)
-        audit.start(audit_request)
+        with _timed_audit_phase("meta_audit_start"):
+            audit.start(audit_request)
         failure_recorded = False
         try:
             result: SparkApplicationResult = self.submitter.submit(request)
+            if result.status == "no_data":
+                if result.published_snapshots and any(
+                    output.table in OUTPUT_TABLES
+                    for output in result.published_snapshots
+                ):
+                    raise ValueError("no-data Spark result cannot reference business outputs")
+                auxiliary = tuple(
+                    output
+                    for output in result.published_snapshots
+                    if output.table in _AUXILIARY_OUTPUTS
+                )
+                if set(output.table for output in result.published_snapshots) != set(
+                    output.table for output in auxiliary
+                ):
+                    raise ValueError("no-data Spark result contains an unexpected output")
+                with _timed_audit_phase("meta_audit_finalize_no_data"):
+                    audit.finalize_no_data(
+                        audit_request,
+                        detail=str(result.detail),
+                        quality_rows=self._decode_quality_rows(
+                            list(result.quality_rows)
+                        ),
+                        auxiliary_outputs=auxiliary,
+                    )
+                failure_recorded = True
+                return json.loads(result.to_json())
             if result.status != "succeeded":
-                audit.finalize_failure(audit_request, result.error_code or f"spark_{result.status}")
+                with _timed_audit_phase("meta_audit_finalize_failure"):
+                    audit.finalize_failure(
+                        audit_request,
+                        result.error_code or f"spark_{result.status}",
+                    )
                 failure_recorded = True
                 return json.loads(result.to_json())
             if result.output_manifest_uri != request.output_manifest_uri:
@@ -346,17 +397,22 @@ class FacilitiesRuntime:
             validate_facilities_manifest(manifest, plan=plan, result=result)
             business = tuple(output for output in result.published_snapshots if output.table in OUTPUT_TABLES)
             auxiliary = tuple(output for output in result.published_snapshots if output.table in _AUXILIARY_OUTPUTS)
-            audit.finalize_success(
-                audit_request,
-                business,
-                auxiliary_outputs=auxiliary,
-                quality_rows=self._quality_rows(manifest),
-            )
+            with _timed_audit_phase("meta_audit_finalize_success"):
+                audit.finalize_success(
+                    audit_request,
+                    business,
+                    auxiliary_outputs=auxiliary,
+                    quality_rows=self._quality_rows(manifest),
+                )
             return json.loads(result.to_json())
         except Exception as error:
             if not failure_recorded:
                 try:
-                    audit.finalize_failure(audit_request, f"facilities_runtime_{type(error).__name__.lower()}")
+                    with _timed_audit_phase("meta_audit_finalize_failure"):
+                        audit.finalize_failure(
+                            audit_request,
+                            f"facilities_runtime_{type(error).__name__.lower()}",
+                        )
                 except Exception as audit_error:  # noqa: BLE001 - preserve the original failure
                     error.add_note(f"Meta failure audit also failed: {audit_error}")
             raise

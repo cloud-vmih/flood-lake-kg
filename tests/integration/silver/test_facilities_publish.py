@@ -80,6 +80,28 @@ def test_orphan_facility_basin_relation_blocks_publish(spark):
     assert foreign_key.failed_row_count == 1
 
 
+def test_empty_facility_quality_frame_is_validated_as_no_data(spark):
+    from flashflood_data.pipelines.silver_facilities.quality import evaluate_facilities
+
+    root = Path(__file__).resolve().parents[3]
+    config = load_facilities_config(root / "config/pipelines/silver/facilities.yaml")
+    policy = load_quality_policy(root / config.quality_policy_path)
+    plan = compile_facilities_quality_plans(policy, config.allowed_facility_types).facilities
+    empty = spark.createDataFrame(
+        [],
+        "facility_id STRING, facility_version STRING, facility_type STRING, name STRING, "
+        "geometry_wkb BINARY, crs STRING, capacity INT, criticality_level INT, "
+        "source_object_id STRING, valid_from TIMESTAMP, valid_to TIMESTAMP, is_current BOOLEAN, "
+        "_source_osm_type STRING, _dq_geometry_valid BOOLEAN, _dq_duplicate_candidate BOOLEAN",
+    )
+
+    outcome = evaluate_facilities(empty, plan, pipeline_run_id="empty-facilities")
+
+    assert outcome.blocked is False
+    assert outcome.accepted.count() == 0
+    assert {finding.failed_row_count for finding in outcome.findings} == {0}
+
+
 def test_relation_publish_projection_has_exact_contract_columns(spark):
     from flashflood_data.pipelines.silver_facilities.quality import FACILITY_BASIN_COLUMNS
 

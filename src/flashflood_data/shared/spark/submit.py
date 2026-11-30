@@ -120,7 +120,7 @@ class SparkSubmitter:
                     output_manifest_uri=None,
                     error_code="application_identity_mismatch",
                 )
-            if result.status != "succeeded":
+            if result.status not in {"succeeded", "no_data"}:
                 _LOGGER.error(
                     "Spark application failed application_id=%s error_code=%s diagnostics_tail=\n%s",
                     result.application_id,

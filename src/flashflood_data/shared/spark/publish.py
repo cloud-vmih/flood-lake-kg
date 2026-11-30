@@ -203,6 +203,7 @@ class SparkTablePublisher:
         key_fields: Sequence[str],
         mode: PublishMode,
         overwrite_filter: str | None = None,
+        check_for_changes: bool = True,
     ) -> PublishedSnapshot:
         if self._committed:
             raise RuntimeError(f"publisher already committed table: {self.table}")
@@ -228,7 +229,11 @@ class SparkTablePublisher:
                     conflicts = self._conflict_count(view, columns, keys)
                     if conflicts:
                         raise ValueError("immutable append key conflicts with existing target row")
-                if mode != "merge" or self._change_count(view, columns, keys):
+                if (
+                    mode != "merge"
+                    or not check_for_changes
+                    or self._change_count(view, columns, keys)
+                ):
                     self.spark.sql(
                         merge_sql(
                             self.table,

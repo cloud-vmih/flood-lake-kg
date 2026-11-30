@@ -64,6 +64,16 @@ def _timed_phase(name: str):
         )
 
 
+def _quality_result_rows(findings: tuple[Any, ...]) -> tuple[dict[str, object], ...]:
+    rows = []
+    for finding in findings:
+        row = dict(finding)
+        if isinstance(row.get("checked_at"), datetime):
+            row["checked_at"] = row["checked_at"].isoformat()
+        rows.append(row)
+    return tuple(rows)
+
+
 def _print_java_exception(error: Exception) -> None:
     """Print compact Java cause details before Spark's potentially huge trace."""
     current = getattr(error, "java_exception", None)
@@ -94,6 +104,43 @@ def _publish(spark: Any, catalog: str, table: str, frame: Any, keys: tuple[str, 
         frame,
         key_fields=keys,
         mode="merge",
+        # Iceberg MERGE already matches only the source business keys. Skip the
+        # publisher's redundant pre-merge whole-target change-count scan.
+        check_for_changes=False,
+    )
+
+
+def _publish_rejected_facilities(
+    spark: Any,
+    *,
+    catalog: str,
+    rejected: Any,
+    request: SparkApplicationRequest,
+    policy_id: str,
+    input_snapshot: Any,
+    algorithm_version: str,
+    rejected_at: datetime,
+) -> tuple[PublishedSnapshot, ...]:
+    if not rejected.limit(1).count():
+        return ()
+    quarantine = build_quarantine_frame(
+        rejected,
+        pipeline_run_id=request.pipeline_run_id,
+        target_dataset_id="silver.dim_facility",
+        quality_policy_id=policy_id,
+        input_table=input_snapshot.table,
+        input_snapshot_id=input_snapshot.snapshot_id,
+        parser_version=algorithm_version,
+        rejected_at=rejected_at,
+    )
+    return (
+        _publish(
+            spark,
+            catalog,
+            "quarantine.rejected_rows",
+            quarantine,
+            ("rejection_id",),
+        ),
     )
 
 
@@ -102,7 +149,12 @@ def _retire_superseded_facilities(existing: Any, incoming: Any, closed_at: datet
     from pyspark.sql import functions as F
 
     incoming_versions = incoming.select("facility_id", "facility_version").distinct().alias("new")
-    old = existing.where(F.col("is_current")).alias("old")
+    incoming_ids = incoming_versions.select("facility_id").distinct()
+    old = (
+        existing.where(F.col("is_current"))
+        .join(incoming_ids, on="facility_id", how="left_semi")
+        .alias("old")
+    )
     superseded = old.join(
         incoming_versions,
         (F.col("old.facility_id") == F.col("new.facility_id"))
@@ -248,7 +300,38 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
         if facility_quality.blocked:
             raise FacilitiesQualityBlocked("fatal dim_facility quality finding")
         if facility_quality.accepted.limit(1).count() == 0:
-            raise FacilitiesQualityBlocked("no facility rows remain after filtering and quality checks")
+            checked_at = datetime.now(_UTC)
+            facility_findings = quality_rows(
+                facility_quality.findings,
+                pipeline_run_id=request.pipeline_run_id,
+                dataset_id="silver.dim_facility",
+                checked_at=checked_at,
+                snapshot_table="bronze.osm_feature_raw",
+                snapshot_id=next(
+                    s.snapshot_id for s in inputs.snapshots
+                    if s.table == "bronze.osm_feature_raw"
+                ),
+            )
+            rejected_outputs = _publish_rejected_facilities(
+                spark,
+                catalog=runtime.catalog_name,
+                rejected=facility_quality.rejected,
+                request=request,
+                policy_id=policy.policy_id,
+                input_snapshot=next(
+                    s for s in inputs.snapshots if s.table == "bronze.osm_feature_raw"
+                ),
+                algorithm_version=domain_config.algorithm_version,
+                rejected_at=checked_at,
+            )
+            return SparkApplicationResult(
+                application_id=request.application_id,
+                status="no_data",
+                output_manifest_uri=None,
+                published_snapshots=rejected_outputs,
+                detail="no_facilities_after_aoi_and_quality",
+                quality_rows=_quality_result_rows(facility_findings),
+            )
 
         with _timed_phase("facility_basin_spatial_join"):
             relations = link_facilities(facility_quality.accepted, inputs.basins, domain_config)
@@ -266,7 +349,49 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
         if relation_quality.blocked:
             raise FacilitiesQualityBlocked("fatal facility_basin quality finding")
         if relation_quality.accepted.limit(1).count() == 0:
-            raise FacilitiesQualityBlocked("no facility-basin rows remain after spatial linking")
+            checked_at = datetime.now(_UTC)
+            facility_findings = quality_rows(
+                facility_quality.findings,
+                pipeline_run_id=request.pipeline_run_id,
+                dataset_id="silver.dim_facility",
+                checked_at=checked_at,
+                snapshot_table="bronze.osm_feature_raw",
+                snapshot_id=next(
+                    s.snapshot_id for s in inputs.snapshots
+                    if s.table == "bronze.osm_feature_raw"
+                ),
+            )
+            relation_findings = quality_rows(
+                relation_quality.findings,
+                pipeline_run_id=request.pipeline_run_id,
+                dataset_id="silver.facility_basin",
+                checked_at=checked_at,
+                snapshot_table="silver.dim_basin",
+                snapshot_id=next(
+                    s.snapshot_id for s in inputs.snapshots
+                    if s.table == "silver.dim_basin"
+                ),
+            )
+            rejected_outputs = _publish_rejected_facilities(
+                spark,
+                catalog=runtime.catalog_name,
+                rejected=facility_quality.rejected,
+                request=request,
+                policy_id=policy.policy_id,
+                input_snapshot=next(
+                    s for s in inputs.snapshots if s.table == "bronze.osm_feature_raw"
+                ),
+                algorithm_version=domain_config.algorithm_version,
+                rejected_at=checked_at,
+            )
+            return SparkApplicationResult(
+                application_id=request.application_id,
+                status="no_data",
+                output_manifest_uri=None,
+                published_snapshots=rejected_outputs,
+                detail="no_facility_basin_relations_after_spatial_join_and_quality",
+                quality_rows=_quality_result_rows(facility_findings + relation_findings),
+            )
 
         checked_at = datetime.now(_UTC)
         findings = quality_rows(
@@ -289,21 +414,21 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
         # Quarantine evidence is durable before business tables are committed.
         with _timed_phase("quarantine_and_publish_facilities"):
             rejected_facilities = facility_quality.rejected
-            if rejected_facilities.limit(1).count():
-                input_snapshot = next(s for s in inputs.snapshots if s.table == "bronze.osm_feature_raw")
-                quarantine = build_quarantine_frame(
-                    rejected_facilities,
-                    pipeline_run_id=request.pipeline_run_id,
-                    target_dataset_id="silver.dim_facility",
-                    quality_policy_id=policy.policy_id,
-                    input_table=input_snapshot.table,
-                    input_snapshot_id=input_snapshot.snapshot_id,
-                    parser_version=domain_config.algorithm_version,
+            outputs.extend(
+                _publish_rejected_facilities(
+                    spark,
+                    catalog=runtime.catalog_name,
+                    rejected=rejected_facilities,
+                    request=request,
+                    policy_id=policy.policy_id,
+                    input_snapshot=next(
+                        s for s in inputs.snapshots
+                        if s.table == "bronze.osm_feature_raw"
+                    ),
+                    algorithm_version=domain_config.algorithm_version,
                     rejected_at=checked_at,
                 )
-                outputs.append(
-                    _publish(spark, runtime.catalog_name, "quarantine.rejected_rows", quarantine, ("rejection_id",))
-                )
+            )
 
             facility_frame = facility_publish_frame(facility_quality.accepted)
             facility_table = _qualified(runtime.catalog_name, "silver.dim_facility")

@@ -26,7 +26,7 @@ def execute_facilities_plan(
         FacilitiesExecutionPlan.from_document(plan_document),
         orchestrator_run_id=orchestrator_run_id,
     )
-    if result.get("status") not in {"succeeded", "skipped"}:
+    if result.get("status") not in {"succeeded", "skipped", "no_data"}:
         raise AirflowException(json.dumps(result, sort_keys=True))
     return result
 

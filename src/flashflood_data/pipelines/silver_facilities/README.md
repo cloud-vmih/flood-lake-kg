@@ -30,6 +30,14 @@ Chạy lại cùng input/config sẽ skip sau khi Meta ghi nhận đủ hai outp
 partial commit dùng MERGE theo business key và chỉ được xem là hoàn tất khi manifest
 xác nhận cả bundle.
 
+Nếu không có facility hợp lệ trong AOI hoặc không tạo được quan hệ facility-basin
+hợp lệ, run được ghi trạng thái `no_data` kèm lý do và quality evidence. Run này
+không publish hay mượn snapshot Silver cũ để giả làm bundle mới; dữ liệu bị reject
+vẫn có thể được lưu riêng trong quarantine. Log Spark ghi thời gian đọc input,
+chuẩn hóa/spatial join, DQ, publish và ghi manifest; runtime ghi thời gian audit
+Meta. Trước khi merge, danh sách facility ID của batch được dùng để giới hạn các
+version hiện hành cần đóng; MERGE vẫn dùng business key để retry an toàn.
+
 ## Cấu hình và thứ tự đọc
 
 1. `config/pipelines/silver/facilities.yaml`: source OSM, tag allowlist, AOI và version.
@@ -44,6 +52,31 @@ xác nhận cả bundle.
 
 DAG ID: `silver_facilities` (manual trigger). DAG tạo mới ở trạng thái pause; bật
 nó trong Airflow khi Spark gateway, Polaris, MinIO và bảng đầu vào đã sẵn sàng.
+
+### Chạy sau khi checkout hoặc merge nhánh
+
+Mã nguồn và YAML được mount từ repo vào Airflow và Spark container. Với thay đổi
+hiện tại không cần build lại Docker image. Trên máy đã có dữ liệu lakehouse:
+
+```bash
+make lakehouse-init
+make lakehouse-up
+make spark-up
+docker compose exec -T airflow-api-server airflow dags trigger silver_facilities
+```
+
+Máy mới cần dựng AOI trước (`make lakehouse-aoi`, xem hướng dẫn ở README gốc),
+và nạp các input cần thiết vào `bronze.osm_feature_raw`, `meta.source_objects`
+và `silver.dim_basin`. DAG sẽ tự đọc cấu hình mới sau khi checkout/merge; nếu DAG
+processor chưa nhận file mới thì khởi động lại `airflow-dag-processor`.
+
+`algorithm_version` hiện là `facilities-normalization-v2`. Version này nằm trong
+build signature và `facility_version`: với lakehouse đang có output v1, lần chạy
+đầu sẽ tạo output version mới và giữ lịch sử cũ; chạy lại cùng input/config v2 sẽ
+skip. Chỉ tăng version khi thay đổi logic làm đổi ý nghĩa hoặc giá trị output.
+Đổi README, log hay tối ưu không làm thay đổi output thì không cần bump version.
+Chỉ cần build lại image nếu thay Dockerfile hoặc dependency, không phải khi sửa
+Python/YAML đang được bind-mount.
 
 Kiểm thử hẹp:
 
@@ -99,3 +132,24 @@ thành công trên cùng build signature:
 - Unit/contract suite sau bản sửa: 27 test pass. `git diff --check` pass.
 - Số dòng snapshot gồm các phiên bản lưu trong bảng; không nên hiểu là số
   facility/basin relation hiện hành nếu chưa lọc theo cờ phiên bản hiện hành.
+
+### Chạy lại trên lakehouse theo algorithm v2
+
+Ngày 2026-11-30, DAG `silver_facilities` chạy với
+`algorithm_version: facilities-normalization-v2` để không skip bundle theo
+signature của v1. Run Airflow `manual__2026-11-30T12:36:39.783661+00:00`
+hoàn tất thành công; Meta audit ghi trạng thái `succeeded_with_warning`.
+
+| Bảng | Snapshot | Số dòng trong snapshot |
+| --- | ---: | ---: |
+| `silver.dim_facility` | `8782246258710677052` | 408 |
+| `silver.facility_basin` | `103576176707231818` | 384 |
+
+- Manifest `s3://staging/silver/silver_facilities/silver-facilities-d02dca7be75783fb6dd7/result.json`
+  xác nhận bundle đủ hai output.
+- Các kiểm tra fatal/reject trong manifest đều pass. Warning capacity thiếu có
+  136 dòng và warning khoảng cách stream/outlet thiếu có 128 dòng; các giá trị
+  này giữ null đúng thiết kế.
+- Số dòng snapshot có cả các version lịch sử. Vì version thuật toán đổi từ v1
+  sang v2, các facility được tạo version mới; cần lọc version hiện hành khi
+  thống kê nghiệp vụ.

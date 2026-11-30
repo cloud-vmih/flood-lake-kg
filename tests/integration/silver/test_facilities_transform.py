@@ -118,6 +118,22 @@ def test_facilities_are_filtered_normalized_and_linked_to_all_intersecting_basin
     assert all(row.spatial_relation == "intersects" for row in hospital_relations)
 
 
+def test_no_mapped_osm_features_produces_an_empty_frame_not_a_missing_crs_error(
+    spark, config, policy
+):
+    osm = spark.createDataFrame(
+        [],
+        "object_id STRING, osm_type STRING, osm_id STRING, tags_json STRING, "
+        "geometry_wkb BINARY, crs STRING, bbox_wgs84 ARRAY<DOUBLE>, "
+        "source_retrieved_at TIMESTAMP",
+    )
+    aoi = spark.createDataFrame([(_box_wkb(0, 0, 1, 1),)], "geometry BINARY")
+
+    facilities = build_facilities(osm, config, aoi=aoi, policy_id=policy.policy_id)
+
+    assert facilities.count() == 0
+
+
 def test_duplicate_node_and_way_are_warned_but_kept_separate(spark, config, policy):
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     same_geometry = _box_wkb(0.4, 0.4, 0.6, 0.6)
