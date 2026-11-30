@@ -1,5 +1,5 @@
 policy_name: silver_road_network
-policy_version: v1
+policy_version: v2
 layer: silver
 defaults:
   published_quality_status: [passed, warning]
@@ -8,6 +8,7 @@ rules:
   - {rule_id: road_osm_oneway_supported, rule_version: v1, severity: reject}
   - {rule_id: road_osm_geometry_valid, rule_version: v1, severity: reject}
   - {rule_id: road_osm_crs_supported, rule_version: v1, severity: reject}
+  - {rule_id: road_osm_node_refs_aligned, rule_version: v1, severity: reject}
   - {rule_id: road_node_key, rule_version: v1, severity: fatal}
   - {rule_id: road_node_geometry, rule_version: v1, severity: fatal}
   - {rule_id: road_edge_key, rule_version: v1, severity: fatal}

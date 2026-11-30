@@ -23,6 +23,7 @@ from flashflood_data.pipelines.silver_river.osm import enrich_reach_attribution,
 from flashflood_data.pipelines.silver_river.pipeline import (
     OSM_INPUT,
     STAGE_OUTPUTS,
+    river_data_version,
     valid_river_inputs,
 )
 from flashflood_data.pipelines.silver_river.quality import (
@@ -225,24 +226,6 @@ def _write_manifest(
         secret_key=os.environ.get("MINIO_ROOT_PASSWORD") or os.environ["AWS_SECRET_ACCESS_KEY"],
         region=os.environ.get("AWS_REGION", "us-east-1"),
     )
-
-
-def river_data_version(
-    source_object_id: str, config: Any, *, basin_version: str | None = None
-) -> str:
-    """Identify the normalized network and its scope independently of DEM and OSM."""
-    identity = {
-        "source_object_id": source_object_id,
-        "source_id": config.source_id,
-        "transform_version": config.transform_version,
-        "target_crs": config.target_crs,
-        "measurement_crs": config.measurement_crs,
-        "field_map": config.field_map,
-    }
-    if basin_version is not None:
-        identity["scope"] = {"mode": "basin_positive_overlap", "basin_version": basin_version}
-    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
-    return "river-" + hashlib.sha256(encoded).hexdigest()[:16]
 
 
 def _publish(

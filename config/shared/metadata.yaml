@@ -58,6 +58,10 @@ datasets:
   silver.road_basin:
     description: "Positive metric overlap of road edges with versioned hydrological basins"
     quality_policy_id: silver_road_network-v1
+  silver.river_crossing:
+    contract_version: v2
+    description: "Point intersections of versioned road edges with HydroRIVERS or OSM waterways"
+    quality_policy_id: silver_river_crossings-v2
   silver.grid_basin_weight:
     description: "Versioned area overlap between source-grid cells and L12 basins"
     quality_policy_id: silver-weather-v1

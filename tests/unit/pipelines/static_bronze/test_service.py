@@ -746,3 +746,31 @@ def test_reconcile_detects_discrepancies(tmp_path: Path) -> None:
     assert len(report2["duplicate_business_keys"]["raster_coverage"]) == 1
     assert "unreferenced-run" in report2["unreferenced_published_runs"]["missing_snapshot_refs"]
     assert "unreferenced-run" in report2["unreferenced_published_runs"]["missing_lineage_edges"]
+
+
+def test_osm_failed_reparse_preserves_the_existing_slice(tmp_path: Path) -> None:
+    source = "geofabrik_vietnam_snapshot"
+    pbf = Path(__file__).parents[3] / "fixtures" / "osm" / "sample.osm.pbf"
+    raw = _raster_row(pbf).model_copy(
+        update={"source_id": source, "object_uri": f"s3://raw/static/{source}/sample.osm.pbf"}
+    )
+    identifier = ("bronze", "osm_feature_raw")
+    legacy = {"object_id": raw.object_id, "osm_type": "way", "osm_id": "42"}
+    writer = _Writer()
+    writer.ensure_table(identifier).rows.append(legacy)
+    meta = _Meta()
+    service = BronzeService(
+        inventory=_Inventory(raw),
+        object_store=_ObjectStore(pbf),
+        writer=writer,
+        meta=meta,
+        raw_bucket="raw",
+        staging_root=tmp_path / "staging",
+        osm_selection=OsmSelection("v2", {"local_road": {"highway": ("residential",)}}),
+        osm_aoi=OsmAoi("outside-fixture", box(103, 21, 104, 22)),
+    )
+    with pytest.raises(ValueError, match="quality"):
+        service.process_object(source, raw.object_id, run_id="reparse", parser_version="v2")
+    assert writer.ensure_table(identifier).rows == [legacy]
+    assert writer.records == []
+    assert meta.runs[-1]["published_at"] is None

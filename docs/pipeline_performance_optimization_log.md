@@ -419,6 +419,32 @@ Spark smoke trên image Python3.10 đã phát hiện thiếu Shapely và cache J
 đã pin Shapely và tách cache build/runtime, kiểm lại worker ở container riêng.
 Chưa restart gateway/worker phục vụ job khác, không trigger/publish production.
 
+## ERA5-Land repair — cursor cho batch kế tiếp, 26/11/2026
+
+Tám batch đã hoàn tất (7–14) có trung vị 20 phút 06 giây mỗi tháng dữ liệu.
+Riêng `continue_weather_repair` mất 5 phút 26 giây. Batch 14 mất 6 phút 29 giây
+sau bước xác minh để chuẩn bị batch 15 vì vòng audit tìm lại tháng cần sửa từ
+đầu phạm vi campaign.
+
+ERA5 lưu `era5_audit_cursor` trong checkpoint và plan có checksum. Với campaign
+cũ, cursor lấy theo tháng ghi trong plan sau khi batch hiện tại xác minh thành
+công. Audit kiểm tra lại tháng đó để bắt các nhóm logic còn thiếu, sau đó tiến
+theo thứ tự tháng. Mỗi lần audit vẫn chỉ giữ bằng chứng của một tháng và vẫn
+đọc dependency cuối tháng trước. Khi hết phạm vi, một lượt đối soát toàn phạm vi
+có thể mở lại tháng cũ nếu phát hiện thiếu bằng chứng. Retry đọc lại plan kế tiếp
+đã lưu nếu tiến trình bị ngắt trước khi ghi control.
+
+Probe chỉ đọc từ checkpoint đã xác minh batch 14 chỉ kiểm tháng 4 và 5/2021,
+tổng **52,03 giây** cho bước lập batch tiếp theo. Snapshot đã có thêm Raw tháng 5
+tại thời điểm probe, nên kết quả cho thấy số tháng đọc giảm và không phải phép
+đo A/B cố định snapshot. DAG đang chạy vẫn dùng image Airflow hiện tại.
+
+### `era5_land_ingest` — OOM khi lập plan catchup ngày 29/11/2026
+
+- **Nguyên nhân:** `landing_raw.plan_expected_windows` đọc `cell_indices` của mọi Raw object từ Bronze trước khi chọn window của run. Lượt manual và scheduled bị SIGKILL ở giới hạn 1.280 MiB của scheduler.
+- **Cách sửa:** Chọn window theo limit của catchup trước khi đối chiếu. Dùng cell metadata có sẵn trong manifest Raw. Chỉ đọc bằng chứng Bronze theo từng object legacy đúng window và scope nếu manifest thiếu `cell_indices`. Vẫn giữ điều kiện đủ cell, biến và thời gian cho object legacy.
+- **Kết quả đo:** Probe chỉ đọc trên lakehouse thật mất 6,6 giây, peak RSS 242,7 MiB. Manifest đủ bằng chứng cho window tháng 06/2025 nên planner không đọc cell arrays Bronze. Probe chọn 11 file tháng kể từ 07/2025 và 12 file ngày kể từ 01/10/2026.
+
 ## Mẫu bổ sung cho DAG tiếp theo
 
 Sao chép mục này khi có tối ưu mới; ghi rõ baseline và thay đổi nào thực sự được đo.

@@ -29,6 +29,7 @@ def load_dataset_registry(
 
     datasets: list[dict[str, object]] = []
     for name, configured in sorted(document["datasets"].items()):
+        contract_version = document["contract_version"]
         if isinstance(configured, str):
             description = configured
             quality_policy_id = (
@@ -39,14 +40,17 @@ def load_dataset_registry(
         elif isinstance(configured, dict):
             description = str(configured.get("description", "")).strip()
             quality_policy_id = str(configured.get("quality_policy_id", "")).strip()
+            contract_version = configured.get("contract_version", contract_version)
             if not description or not quality_policy_id:
                 raise ValueError(f"dataset contract is incomplete: {name}")
         else:
             raise TypeError(f"dataset contract must be text or mapping: {name}")
+        if not isinstance(contract_version, str) or not contract_version.strip():
+            raise ValueError(f"dataset contract version must be nonempty text: {name}")
         datasets.append(
             {
                 "dataset_id": f"{catalog_name}.{name}",
-                "contract_version": str(document["contract_version"]),
+                "contract_version": contract_version.strip(),
                 "layer": name.split(".", 1)[0],
                 "description": description,
                 "owner": document["owner"],

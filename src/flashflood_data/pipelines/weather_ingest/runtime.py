@@ -1027,11 +1027,6 @@ class WeatherRuntime:
             raise ValueError("weather object limit must be positive")
         bounds = _aoi_bounds(self.root, self.config.aoi_path)
         available_rows = self.inventory.available_objects(self.config.source_id)
-        evidence_by_object = defaultdict(list)
-        if grid_registration is not None and available_rows:
-            evidence, _ = self._coverage_evidence(tuple(row.object_id for row in available_rows))
-            for entry in evidence:
-                evidence_by_object[str(entry["object_id"])].append(entry)
         by_window = defaultdict(list)
         for row in available_rows:
             try:
@@ -1074,14 +1069,23 @@ class WeatherRuntime:
                 if grid_registration
                 else (),
             )
+            if mode == "catchup":
+                planned = planned[:limit]
             matching_rows = []
             for item in planned:
                 for row, original_selection in by_window.get(
                     (item.stream_id, item.window.start, item.window.end), ()
                 ):
-                    selection = dict(original_selection)
+                    selection = original_selection
                     if grid_registration is not None and "cell_indices" not in selection:
-                        actual = evidence_by_object.get(str(row.object_id), ())
+                        if (
+                            selection.get("source_grid_version") != item.source_grid_version
+                            or selection.get("spatial_scope_id") != item.spatial_scope_id
+                        ):
+                            continue
+                        # Legacy manifests may need slice evidence. Keep only
+                        # one candidate object's slices in memory at a time.
+                        actual, _ = self._coverage_evidence((row.object_id,))
                         if not complete_slice_evidence(
                             actual,
                             set(item.cell_indices),
@@ -1094,9 +1098,10 @@ class WeatherRuntime:
                             step_minutes=stream.step_minutes,
                         ):
                             continue
-                        selection["cell_indices"] = sorted(
-                            set.intersection(*(set(entry["cell_indices"]) for entry in actual))
-                        )
+                        covered_cells = set(actual[0]["cell_indices"])
+                        for entry in actual:
+                            covered_cells.intersection_update(entry["cell_indices"])
+                        selection = {**selection, "cell_indices": sorted(covered_cells)}
                     candidate = SimpleNamespace(
                         **{
                             name: getattr(row, name)
@@ -1112,7 +1117,7 @@ class WeatherRuntime:
                 missing = expected
                 expected_existing: set[str] = set()
             else:
-                expected = planned[:limit]
+                expected = planned
                 expected_ids = {item.asset_id for item in expected}
                 expected_existing = existing.intersection(expected_ids)
                 recent_rows = [

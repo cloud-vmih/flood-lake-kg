@@ -2,7 +2,9 @@
 
 import json
 import re
+import sqlite3
 from collections.abc import Iterator, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -10,16 +12,22 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 
 import geopandas as gpd
+import osmium
 import pyogrio
 import yaml
 from pyogrio import _ogr
 from shapely import from_wkb, make_valid, normalize, to_wkb
+from shapely.geometry import LineString
 from shapely.geometry.base import BaseGeometry
+from shapely.prepared import prep
 
 _LAYERS = ("points", "lines", "multipolygons", "multilinestrings", "other_relations")
 _NEGATIVE_VALUES = frozenset({"", "0", "false", "no"})
 _TAG_NAME = re.compile(r"^[a-z][a-z0-9_:]*$")
 _GDAL_CONFIG_LOCK = Lock()
+# Pyosmium's dense ID filter uses 4 MiB bitset chunks. Limit the filter to
+# at most 256 MiB, and use the database lookup for IDs beyond this range.
+_MAX_DENSE_WAY_ID = (1 << 31) - 1
 _CLOSED_WAY_POLYGON_KEYS = (
     "aeroway,amenity,boundary,building,craft,geological,historic,landuse,leisure,"
     "military,natural,office,place,shop,sport,tourism,water,wetland,"
@@ -199,6 +207,7 @@ def _bronze_row(
         "osm_id": osm_id,
         "tags_json": json.dumps(tags, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
         "geometry_wkb": geometry_wkb,
+        "osm_node_refs": None,
         "crs": crs if geometry_wkb else None,
         "bbox_wgs84": bbox,
         "ingest_run_id": run_id,
@@ -210,6 +219,56 @@ def _bronze_row(
     return row
 
 
+def _aligned_node_refs(geometry: LineString, way: osmium.osm.Way) -> list[int] | None:
+    vertices = geometry.coords
+    if len(vertices) != len(way.nodes):
+        return None
+    refs = []
+    for vertex, node in zip(vertices, way.nodes, strict=True):
+        location = node.location
+        if not location.valid() or vertex != (location.lon, location.lat):
+            return None
+        refs.append(node.ref)
+    return refs
+
+
+def _attach_road_node_refs(path: Path, scratch: Path, roads: sqlite3.Connection) -> None:
+    smallest, largest = roads.execute("SELECT MIN(osm_id), MAX(osm_id) FROM roads").fetchone()
+    if smallest is None:
+        return
+    if 0 < smallest <= largest <= _MAX_DENSE_WAY_ID:
+        ids = (osm_id for (osm_id,) in roads.execute("SELECT DISTINCT osm_id FROM roads"))
+        way_filter = osmium.filter.IdFilter(ids)
+    else:
+        way_filter = osmium.filter.KeyFilter("highway")
+
+    # Node locations have a disk-backed index. Filter out unrelated ways
+    # before the location handler resolves their references.
+    locations = osmium.index.create_map(f"sparse_file_array,{scratch / 'node-locations'}")
+    location_handler = osmium.NodeLocationsForWays(locations)
+    location_handler.ignore_errors()
+    ways = (
+        osmium.FileProcessor(path, osmium.osm.NODE | osmium.osm.WAY)
+        .with_filter(way_filter.enable_for(osmium.osm.WAY))
+        .with_filter(location_handler)
+        .with_filter(osmium.filter.EntityFilter(osmium.osm.WAY))
+    )
+    for way in ways:
+        candidates = roads.execute(
+            "SELECT rowid, geometry_wkb, pbf_seen FROM roads WHERE osm_id = ? LIMIT 2",
+            (way.id,),
+        ).fetchall()
+        # Duplicate IDs are ambiguous even if their coordinate sequences match.
+        if len(candidates) != 1:
+            continue
+        row_id, geometry_wkb, pbf_seen = candidates[0]
+        refs = None if pbf_seen else _aligned_node_refs(from_wkb(geometry_wkb), way)
+        roads.execute(
+            "UPDATE roads SET pbf_seen = 1, node_refs = ? WHERE rowid = ?",
+            (json.dumps(refs) if refs is not None else None, row_id),
+        )
+
+
 def iter_osm_batches(
     path: Path,
     *,
@@ -218,9 +277,13 @@ def iter_osm_batches(
     parser_version: str,
     selection: OsmSelection,
     aoi: BaseGeometry,
+    road_aoi: BaseGeometry | None = None,
     batch_size: int = 5_000,
 ) -> Iterator[list[dict[str, object]]]:
-    """Stream selected OSM features without loading the country extract into memory."""
+    """Stream selected OSM features and attach PBF node IDs to matching road vertices.
+
+    The optional road AOI extends selection for linear highway ways.
+    """
     if batch_size < 1:
         raise ValueError("OSM batch_size must be positive")
     if aoi.is_empty:
@@ -228,11 +291,36 @@ def iter_osm_batches(
     if not path.name.lower().endswith(".osm.pbf"):
         raise ValueError("OSM Bronze parser requires an .osm.pbf object")
     sql_filter = _sql_filter(selection)
+    rules = selection.merged_rules()
+    highway_classes = rules.get("highway", ())
+    crossing_rules = tuple(
+        (key, rules[key]) for key in ("bridge", "ford", "tunnel") if key in rules
+    )
+    bbox = aoi.bounds
+    if road_aoi is not None and road_aoi.is_empty:
+        road_aoi = None
+    if road_aoi is not None:
+        west, south, east, north = road_aoi.bounds
+        bbox = (min(bbox[0], west), min(bbox[1], south), max(bbox[2], east), max(bbox[3], north))
     output: list[dict[str, object]] = []
-    with TemporaryDirectory(prefix="flashflood-osm-", dir=path.parent) as temporary:
-        config_path = Path(temporary) / "osmconf.ini"
+    with (
+        TemporaryDirectory(prefix="flashflood-osm-", dir=path.parent) as temporary,
+        closing(sqlite3.connect(Path(temporary) / "roads.sqlite3")) as roads,
+    ):
+        scratch = Path(temporary)
+        # The disposable spool uses a bounded SQLite page cache.
+        roads.execute("PRAGMA journal_mode = OFF")
+        roads.execute(
+            "CREATE TABLE roads (osm_id INTEGER NOT NULL, all_tags TEXT NOT NULL, "
+            "geometry_wkb BLOB NOT NULL, crs TEXT NOT NULL, pbf_seen INTEGER NOT NULL DEFAULT 0, "
+            "node_refs TEXT)"
+        )
+        roads.execute("CREATE INDEX roads_osm_id ON roads (osm_id)")
+        config_path = scratch / "osmconf.ini"
         config_path.write_text(_ogr_config(selection), encoding="utf-8")
         with _GDAL_CONFIG_LOCK:
+            exposure_scope = prep(aoi)
+            road_scope = prep(road_aoi) if road_aoi is not None else None
             previous_config = _ogr.get_gdal_config_option("OSM_CONFIG_FILE")
             previous_tmp = _ogr.get_gdal_config_option("CPL_TMPDIR")
             pyogrio.set_gdal_config_options(
@@ -247,7 +335,7 @@ def iter_osm_batches(
                         path,
                         layer=layer,
                         where=sql_filter,
-                        bbox=aoi.bounds,
+                        bbox=bbox,
                         batch_size=batch_size,
                         use_pyarrow=True,
                     ) as (metadata, reader):
@@ -259,10 +347,50 @@ def iter_osm_batches(
                                 if raw_geometry is None:
                                     continue
                                 geometry = from_wkb(bytes(raw_geometry))
-                                if geometry.is_empty or not geometry.intersects(aoi):
+                                if geometry.is_empty:
+                                    continue
+                                road_line = layer == "lines" and isinstance(geometry, LineString)
+                                in_exposure = exposure_scope.intersects(geometry)
+                                if not in_exposure and (
+                                    not road_line
+                                    or road_scope is None
+                                    or not road_scope.intersects(geometry)
+                                ):
                                     continue
                                 tags = json.loads(str(record["all_tags"]))
-                                if not selection.matching_groups(tags):
+                                matching_groups = selection.matching_groups(tags)
+                                if not matching_groups:
+                                    continue
+                                highway = tags.get("highway")
+                                is_road = (
+                                    road_line
+                                    and (
+                                        _tag_matches(highway, highway_classes)
+                                        or (
+                                            _tag_matches(highway, ("track",))
+                                            and any(
+                                                _tag_matches(tags.get(key), values)
+                                                for key, values in crossing_rules
+                                            )
+                                        )
+                                    )
+                                    and geometry.is_valid
+                                )
+                                if not is_road and (
+                                    not in_exposure or matching_groups == ("local_road",)
+                                ):
+                                    continue
+                                if is_road and crs == "EPSG:4326":
+                                    roads.execute(
+                                        "INSERT INTO roads (osm_id, all_tags, geometry_wkb, crs) "
+                                        "VALUES (?, ?, ?, ?)",
+                                        (
+                                            record["osm_id"],
+                                            record["all_tags"],
+                                            bytes(raw_geometry),
+                                            crs,
+                                        ),
+                                    )
                                     continue
                                 output.append(
                                     _bronze_row(
@@ -282,5 +410,24 @@ def iter_osm_batches(
                 pyogrio.set_gdal_config_options(
                     {"OSM_CONFIG_FILE": previous_config, "CPL_TMPDIR": previous_tmp}
                 )
+        _attach_road_node_refs(path, scratch, roads)
+        for osm_id, tags, wkb, crs, refs in roads.execute(
+            "SELECT osm_id, all_tags, geometry_wkb, crs, node_refs FROM roads ORDER BY rowid"
+        ):
+            row = _bronze_row(
+                "lines",
+                {"osm_id": osm_id, "all_tags": tags, "geometry": wkb},
+                geometry_name="geometry",
+                crs=crs,
+                object_id=object_id,
+                run_id=run_id,
+                parser_version=parser_version,
+            )
+            if refs is not None:
+                row["osm_node_refs"] = json.loads(refs)
+            output.append(row)
+            if len(output) == batch_size:
+                yield output
+                output = []
     if output:
         yield output

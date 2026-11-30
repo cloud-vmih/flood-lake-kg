@@ -69,6 +69,7 @@ Không truyền file lớn qua Airflow XCom. Task chỉ truyền `source_id`, `o
 | `silver_basin_topology` | Đã ghi 179 basin Sơn La vào hai bảng Silver | Pin Bronze snapshot, chọn revision HydroBASINS/BasinATLAS, lọc ID theo `hydrological_aoi.geoparquet`, normalize L12, dựng topology, DQ/quarantine, MERGE và audit Meta. |
 | `silver_weather_aggregation` | Đã triển khai; người dùng xác nhận hoàn tất implementation | Pin snapshot, weight grid–basin, normalize/aggregate/DQ theo tháng, ưu tiên GSMaP, MERGE giới hạn tháng, manifest và Meta audit. Backfill/nghiệm thu từng run xem log và Meta. |
 | `silver_road_network` | Đã triển khai và smoke test | Pin OSM/basin, chuẩn hóa way, dựng graph, tính road–basin, DQ/quarantine và công bố ba snapshot đã audit. |
+| `silver_river_crossings` | V2 đã publish 8.410 dòng ở Sơn La | Pin Road/River/Basin và Bronze OSM đã audit, tìm điểm trong AOI bằng Sedona, phân loại theo tag OSM, DQ/quarantine và publish idempotent. [Luồng chạy](../src/flashflood_data/pipelines/silver_crossings/README.md). |
 
 Hai DAG static đều `schedule=None`, `catchup=False` và mặc định pause khi tạo. Bốn DAG weather có
 schedule riêng, `catchup=False`, `max_active_runs=1` và cũng pause khi tạo. Việc chạy lại là
@@ -167,7 +168,7 @@ phân công đề xuất ở [master plan Silver](superpowers/plans/2026-11-08-s
 | Facilities | OSM Bronze + basin | Facility, facility–basin | Không cần River |
 | Population | WorldPop Bronze/Meta + exposure AOI | Population cell có revision, cell registry | Không cần River/Static Feature |
 | Road Network | OSM Bronze + basin | Road node/edge, road–basin | Đã có DAG và schema, chạy production sau review preview |
-| River Crossings | Road + River Silver | Giao cắt có evidence | Cả hai network có bundle Meta hoàn tất |
+| River Crossings | Road + River Silver, Bronze OSM | `silver.river_crossing` có tag OSM, snapshot refs và DQ | Đã publish v2 từ các snapshot đã audit |
 
 Các domain dùng chung Spark/DQ/publisher/audit, có package/config/DAG riêng.
 Population serialize writer `source_grid` với weather; không tạo registrar khác.

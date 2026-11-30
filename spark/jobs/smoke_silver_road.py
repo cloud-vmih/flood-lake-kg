@@ -76,19 +76,50 @@ def run_fixture(spark, root, checkpoint):
         spatial(
             spark,
             [
-                ("obj", "way", "1", '{"highway":"primary"}', "LINESTRING (104.9 21,105.1 21)"),
+                (
+                    "obj",
+                    "way",
+                    "1",
+                    '{"highway":"primary"}',
+                    "LINESTRING (104.9 21,104.94 21,105.1 21)",
+                    [100, 101, 102],
+                ),
                 (
                     "obj",
                     "way",
                     "2",
-                    '{"highway":"secondary","oneway":"-1"}',
+                    '{"highway":"secondary","bridge":"yes","oneway":"-1"}',
                     "LINESTRING (104.94 21,104.96 21.04)",
+                    [101, 103],
                 ),
-                ("obj", "way", "3", '{"highway":"primary"}', "POINT (104.9 21)"),
-                ("obj", "way", "4", '{"highway":"primary"}', "LINESTRING (103 20,103.1 20)"),
-                ("obj", "way", "5", '{"highway":"footway"}', "LINESTRING (104.94 21,104.96 21)"),
+                ("obj", "way", "3", '{"highway":"primary"}', "POINT (104.9 21)", None),
+                (
+                    "obj",
+                    "way",
+                    "4",
+                    '{"highway":"primary"}',
+                    "LINESTRING (103 20,103.1 20)",
+                    [105, 106],
+                ),
+                (
+                    "obj",
+                    "way",
+                    "5",
+                    '{"highway":"footway"}',
+                    "LINESTRING (104.94 21,104.96 21)",
+                    [101, 107],
+                ),
+                (
+                    "obj",
+                    "way",
+                    "6",
+                    '{"highway":"residential"}',
+                    "LINESTRING (104.9 21,104.92 21)",
+                    None,
+                ),
             ],
-            "object_id STRING, osm_type STRING, osm_id STRING, tags_json STRING, wkt STRING",
+            "object_id STRING, osm_type STRING, osm_id STRING, tags_json STRING, "
+            "wkt STRING, osm_node_refs ARRAY<BIGINT>",
         )
         .withColumn("crs", F.lit("EPSG:4326"))
         .withColumn("quality_status", F.lit("passed"))
@@ -156,14 +187,19 @@ def run_fixture(spark, root, checkpoint):
     assert snapshot(OUTPUTS[0]) == node_snapshot
 
     edges = spark.table(f"{CATALOG}.{OUTPUTS[1]}")
-    assert edges.count() == 2
+    assert edges.count() == 3
     assert edges.filter("osm_way_id = 2 and oneway").count() == 1
-    assert spark.table(f"{CATALOG}.{OUTPUTS[0]}").count() == 4
-    assert spark.table(f"{CATALOG}.{OUTPUTS[2]}").count() == 3
-    rejects = spark.table(f"{CATALOG}.{QUARANTINE}").collect()
-    assert len(rejects) == 1
-    assert rejects[0].object_id is None and rejects[0].input_table == INPUTS[0]
+    nodes = spark.table(f"{CATALOG}.{OUTPUTS[0]}")
+    assert nodes.count() == 4
+    junction = nodes.filter("osm_node_id = 101 and node_type = 'junction'").first()
+    assert edges.filter("osm_way_id = 2").first().to_node_id == junction.road_node_id
+    assert spark.table(f"{CATALOG}.{OUTPUTS[2]}").count() == 4
+    rejects = spark.table(f"{CATALOG}.{QUARANTINE}").orderBy("source_record_key").collect()
+    assert len(rejects) == 2
+    assert all(row.object_id is None and row.input_table == INPUTS[0] for row in rejects)
     assert "obj|way|3" in rejects[0].source_record_key
+    assert "obj|way|6" in rejects[1].source_record_key
+    assert rejects[1].rule_ids == ["road_osm_node_refs_aligned"]
 
     print("Road stage, quarantine and partial publish retry smoke passed", flush=True)
 

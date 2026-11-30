@@ -3,7 +3,9 @@
 import json
 from pathlib import Path
 
+import osmium
 import pytest
+from shapely import from_wkb
 from shapely.geometry import Polygon, box
 
 from flashflood_data.pipelines.static_bronze.osm import (
@@ -17,6 +19,162 @@ from flashflood_data.pipelines.static_bronze.osm import (
 
 FIXTURE = Path(__file__).parents[3] / "fixtures" / "osm" / "sample.osm.pbf"
 ROOT = Path(__file__).parents[4]
+
+
+@pytest.fixture
+def roads_pbf(tmp_path: Path) -> Path:
+    path = tmp_path / "roads.osm.pbf"
+    with osmium.SimpleWriter(path) as writer:
+        for node_id, coordinates in (
+            (9000000001, (103.1234567, 21.9876543)),
+            (9000000002, (103.2, 21.9876543)),
+            (9000000003, (103.2, 21.9876543)),
+            (9000000004, (103.3, 22.1)),
+            (9000000005, (104.1, 22.1)),
+            (9000000006, (104.2, 22.2)),
+        ):
+            writer.add_node(osmium.osm.mutable.Node(id=node_id, location=coordinates))
+        inside = [9000000001, 9000000004]
+        outside = [9000000005, 9000000006]
+        area = [9000000001, 9000000002, 9000000004, 9000000001]
+        for way_id, tags, nodes in (
+            (
+                101,
+                {"highway": "residential", "name": "Hẻm A"},
+                [9000000004, 9000000003, 9000000002, 9000000001],
+            ),
+            (102, {"highway": "residential"}, [9000000004, 9999999999, 9000000001]),
+            (103, {"highway": "residential"}, [9000000004, 9000000004, 9000000001]),
+            (104, {"waterway": "stream"}, inside),
+            (
+                105,
+                {"highway": "residential", "area": "yes", "waterway": "stream"},
+                area,
+            ),
+            (106, {"highway": "residential", "area": "yes"}, area),
+            (107, {"waterway": "stream"}, outside),
+            (108, {"highway": "footway", "railway": "rail"}, outside),
+            (109, {"highway": "track", "bridge": "yes"}, outside),
+            (110, {"highway": "track", "ford": "yes"}, outside),
+            (111, {"highway": "track", "tunnel": "culvert"}, outside),
+            (112, {"highway": "track", "tunnel": "yes", "railway": "rail"}, outside),
+            (113, {"highway": "footway", "bridge": "yes"}, inside),
+            (114, {"highway": "footway", "bridge": "yes"}, outside),
+            (115, {"highway": "tertiary"}, outside),
+            (116, {"highway": "track", "bridge": "no", "waterway": "stream"}, outside),
+            (3000000106, {"highway": "residential"}, outside),
+        ):
+            writer.add_way(osmium.osm.mutable.Way(id=way_id, tags=tags, nodes=nodes))
+    return path
+
+
+ROAD_TEST_SELECTION = OsmSelection(
+    version="test-v1",
+    groups={
+        "local_road": {"highway": ("residential",)},
+        "critical_transport": {
+            "highway": ("tertiary",),
+            "railway": ("rail",),
+            "bridge": ("*",),
+            "ford": ("*",),
+        },
+        "hydraulic_structure": {"tunnel": ("culvert",)},
+        "hydrology": {"waterway": ("stream",)},
+    },
+)
+
+
+def test_osm_parser_retains_ordered_refs_at_repeated_coordinates(roads_pbf: Path) -> None:
+    batches = list(
+        iter_osm_batches(
+            roads_pbf,
+            object_id="osm-object",
+            run_id="parse-1",
+            parser_version="v1",
+            selection=ROAD_TEST_SELECTION,
+            aoi=box(103, 21, 104, 23),
+            batch_size=4,
+        )
+    )
+    rows = {row["osm_id"]: row for batch in batches for row in batch}
+
+    assert [len(batch) for batch in batches] == [4, 2]
+    assert rows["101"]["osm_node_refs"] == [9000000004, 9000000003, 9000000002, 9000000001]
+    assert list(from_wkb(rows["101"]["geometry_wkb"]).coords) == [
+        (103.3, 22.1),
+        (103.2, 21.9876543),
+        (103.2, 21.9876543),
+        (103.1234567, 21.9876543),
+    ]
+    assert json.loads(rows["101"]["tags_json"])["name"] == "Hẻm A"
+    assert rows["103"]["osm_node_refs"] == [9000000004, 9000000004, 9000000001]
+
+
+def test_osm_parser_emits_null_refs_when_alignment_or_feature_type_fails(roads_pbf: Path) -> None:
+    batches = iter_osm_batches(
+        roads_pbf,
+        object_id="osm-object",
+        run_id="parse-1",
+        parser_version="v1",
+        selection=ROAD_TEST_SELECTION,
+        aoi=box(103, 21, 104, 23),
+    )
+    rows = {row["osm_id"]: row for batch in batches for row in batch}
+
+    assert from_wkb(rows["102"]["geometry_wkb"]).geom_type == "LineString"
+    assert rows["102"]["osm_node_refs"] is None
+    assert rows["104"]["osm_node_refs"] is None
+    assert from_wkb(rows["105"]["geometry_wkb"]).geom_type == "MultiPolygon"
+    assert rows["105"]["osm_node_refs"] is None
+    assert "106" not in rows
+    assert rows["113"]["osm_node_refs"] is None
+
+
+def test_osm_parser_extends_only_road_lines_to_the_road_aoi(roads_pbf: Path) -> None:
+    batches = iter_osm_batches(
+        roads_pbf,
+        object_id="osm-object",
+        run_id="parse-1",
+        parser_version="v1",
+        selection=ROAD_TEST_SELECTION,
+        aoi=box(103, 21, 104, 23),
+        road_aoi=box(104, 22, 105, 23),
+    )
+    rows = {row["osm_id"]: row for batch in batches for row in batch}
+
+    road_scope_only = {"109", "110", "111", "115", "3000000106"}
+    assert set(rows) == {"101", "102", "103", "104", "105", "113"} | road_scope_only
+    for way_id in road_scope_only:
+        assert rows[way_id]["osm_node_refs"] == [9000000005, 9000000006]
+
+
+def test_osm_parser_preserves_duplicate_ways_with_null_refs(tmp_path: Path) -> None:
+    path = tmp_path / "duplicates.osm.pbf"
+    with osmium.SimpleWriter(path) as writer:
+        for node_id, coordinates in (
+            (1, (103.1, 21.1)),
+            (2, (103.2, 21.1)),
+            (3, (103.2, 21.1)),
+        ):
+            writer.add_node(osmium.osm.mutable.Node(id=node_id, location=coordinates))
+        for version, nodes in ((1, [1, 2]), (2, [1, 3])):
+            writer.add_way(
+                osmium.osm.mutable.Way(
+                    id=42, version=version, tags={"highway": "residential"}, nodes=nodes
+                )
+            )
+
+    batches = iter_osm_batches(
+        path,
+        object_id="osm-object",
+        run_id="parse-1",
+        parser_version="v1",
+        selection=ROAD_TEST_SELECTION,
+        aoi=box(103, 21, 104, 22),
+    )
+    rows = [row for batch in batches for row in batch]
+
+    assert [(row["osm_id"], row["osm_node_refs"]) for row in rows] == [("42", None), ("42", None)]
 
 
 def test_osm_selection_matches_flood_and_critical_facility_tags(tmp_path: Path) -> None:
@@ -84,6 +242,7 @@ def test_osm_parser_reads_real_pbf_and_keeps_complete_tags() -> None:
     assert json.loads(rows[0]["tags_json"])["amenity"] == "post_box"
     assert rows[0]["geometry_wkb"]
     assert rows[0]["crs"] == "EPSG:4326"
+    assert rows[0]["osm_node_refs"] is None
     assert len(rows[0]["bbox_wgs84"]) == 4
     assert rows[0]["quality_status"] == "passed"
 

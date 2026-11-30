@@ -665,3 +665,52 @@ def test_quarantine_upsert_is_keyed_and_rejects_duplicate_payload_keys() -> None
     assert catalog.tables[identifier].rows == [row]
     with pytest.raises(ValueError, match="duplicate requested key"):
         store.upsert_quarantine_rows(identifier, ("rejection_id",), [row, row])
+
+
+def test_legacy_osm_table_accepts_way_node_refs_without_removing_other_objects(tmp_path):
+    from pyiceberg.catalog import load_catalog
+
+    from flashflood_data.pipelines.silver_road.runtime import _has_osm_node_refs
+    from flashflood_data.storage.iceberg_schemas import table_schema
+
+    catalog = load_catalog(
+        "osm_migration",
+        type="sql",
+        uri=f"sqlite:///{tmp_path / 'catalog.db'}",
+        warehouse=(tmp_path / "warehouse").as_uri(),
+    )
+    identifier = ("bronze", "osm_feature_raw")
+    catalog.create_namespace(identifier[0])
+    legacy_schema = pa.schema(
+        field for field in table_schema(identifier) if field.name != "osm_node_refs"
+    )
+    old = catalog.create_table(identifier, schema=legacy_schema)
+    legacy_row = {
+        "object_id": "legacy",
+        "osm_type": "way",
+        "osm_id": "42",
+        "tags_json": '{"highway":"secondary"}',
+        "ingest_run_id": "v1-run",
+        "parser_version": "v1",
+        "quality_status": "passed",
+    }
+    old.append(
+        pa.Table.from_pylist(
+            [legacy_row, {**legacy_row, "object_id": "reparsed"}],
+            schema=legacy_schema,
+        )
+    )
+    old_snapshot = old.current_snapshot().snapshot_id
+    v2 = {**legacy_row, "object_id": "reparsed", "osm_node_refs": [100, 200, 300]}
+    store = IcebergTableStore(catalog)
+    snapshot, _ = store.replace_object_batches(identifier, "reparsed", [[v2]])
+    table = store.ensure_table(identifier)
+    rows = {
+        row["object_id"]: row
+        for row in table.scan().to_arrow().to_pylist()
+    }
+    assert rows["legacy"]["osm_node_refs"] is None
+    assert rows["reparsed"]["osm_node_refs"] == [100, 200, 300]
+    assert not _has_osm_node_refs(table, old_snapshot, "reparsed")
+    assert not _has_osm_node_refs(table, snapshot, "legacy")
+    assert _has_osm_node_refs(table, snapshot, "reparsed")

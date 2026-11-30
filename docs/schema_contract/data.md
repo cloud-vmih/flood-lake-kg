@@ -417,9 +417,11 @@ Chỉ parse file dữ liệu vector chính của hai nguồn; metadata/license s
 
 **Vai trò:** Lưu node, way và relation OSM cùng tags gốc trước khi dựng road graph hoặc facility.
 
-Parser chỉ giữ các feature phục vụ bài toán lũ theo policy có phiên bản tại
-`config/pipelines/static_bronze_osm.yaml`: thủy văn, công trình thủy, giao thông quan trọng và facility
-thiết yếu. Facility gồm y tế, cứu hỏa/công an/cứu hộ, nơi trú ẩn, trường học, trung tâm
+Parser giữ các nhóm feature theo policy có phiên bản tại
+`config/pipelines/static_bronze_osm.yaml`. Các nhóm gồm thủy văn, công trình thủy,
+giao thông quan trọng, đường nối địa phương và facility thiết yếu. Đường có thể
+thuộc AOI exposure hoặc AOI thủy văn, còn các nhóm khác theo AOI exposure.
+Facility gồm y tế, cứu hỏa/công an/cứu hộ, nơi trú ẩn, trường học, trung tâm
 cộng đồng, chính quyền, điện, cấp/thoát nước và thông tin liên lạc. File PBF đầy đủ vẫn
 được giữ ở Raw; thay đổi policy cần chạy lại object để thay thế lát dữ liệu Bronze tương ứng.
 
@@ -435,6 +437,7 @@ bất kỳ bằng chứng nào sẽ được xử lý lại. Tham số `force_re
 | `osm_id` | string ! PK | OSM ID nguyên trạng, dùng string để tránh ép kiểu. |
 | `tags_json` | json ! | Toàn bộ tags gốc của feature được chọn, không thêm nhãn dẫn xuất. |
 | `geometry_wkb` | binary ? | Geometry tạo từ PBF; null nếu feature không có hình học hợp lệ. |
+| `osm_node_refs` | `list<long>` ? | Chuỗi node ID từ PBF theo đúng thứ tự các đỉnh LineString. Để trống cho dòng cũ, feature khác đường và way chưa đối chiếu được chuỗi node với geometry. |
 | `crs` | string ? | CRS của geometry đã parse. |
 | `bbox_wgs84` | list<double> ? | Extent nếu có geometry. |
 | `ingest_run_id` | string ! | Run parser. |
@@ -555,7 +558,7 @@ ghi thứ tự bàn giao và trạng thái hiện tại.
 | `silver_facilities` (kế hoạch) | `dim_facility`, `facility_basin` |
 | `silver_population` (kế hoạch) | `population_grid` |
 | `silver_road_network` | `dim_road_node`, `dim_road_edge`, `road_basin` |
-| `silver_river_crossings` (kế hoạch) | `river_crossing` |
+| `silver_river_crossings` | `river_crossing` |
 | `flood_event_mentions` (kế hoạch) | `source_document`, `flood_event_mention` |
 | `silver_flood_events` (kế hoạch) | `observed_flood_event`, `event_evidence`, `event_basin` |
 
@@ -897,10 +900,10 @@ hợp cell vào basin theo phương pháp có version. Nodata không tự đổi
 | --- | --- | --- |
 | `road_node_id` | string ! PK | ID nút road graph. |
 | `road_version` | string ! PK | Version road graph. |
-| `osm_node_id` | long ? | OSM node gốc khi nguồn có chuỗi node ID. Bản đầu để trống. |
+| `osm_node_id` | long ? | OSM node ID gốc đã xác minh cho graph theo node ID. Các bản graph v1 dựng từ geometry có thể để trống. |
 | `geometry_wkb` | binary ! | Điểm nút. |
 | `crs` | string ! | CRS geometry. |
-| `elevation_m` | double ? | Cao độ DEM tại nút. |
+| `elevation_m` | double ? | Cao độ bề mặt DEM tại nút. Pipeline Road bản đầu chưa lấy mẫu DEM nên mọi node để trống. |
 | `node_type` | string ! | Junction, endpoint, access point. |
 | `source_object_id` | string ! FK | Snapshot OSM gốc. |
 
@@ -952,24 +955,27 @@ ghi đủ snapshot của node, edge và quan hệ basin trong cùng run.
 
 **Vai trò:** Xác định vị trí đường cắt sông, phục vụ kiểm tra cầu/điểm vượt và rủi ro gián đoạn.
 
-Pipeline `silver_river_crossings` chỉ tạo quan hệ road–river có evidence. Geometry
-giao nhau chưa chứng minh có cầu hoặc bị ngập. Một cặp road–reach có thể có nhiều
-giao điểm; ID xác định từ cặp có version, method và vị trí canonical, không từ thứ
-tự iterator. Khả năng đi qua và gián đoạn theo scenario thuộc Gold.
+Pipeline `silver_river_crossings` tìm điểm giao của cạnh đường với HydroRIVERS
+hoặc OSM waterway. Giao điểm chỉ có hình học nhận `unknown`. Nhánh OSM chỉ bổ
+sung giao điểm có tag `bridge` hoặc `ford` từ cạnh đường. Một cạnh có thể giao
+nhiều điểm. ID dùng khóa nguồn, phiên bản xử lý và vị trí đã chuẩn hóa. Khả năng
+đi qua và gián đoạn theo scenario thuộc Gold.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
 | `crossing_id` | string ! PK | ID ổn định của giao cắt. |
 | `road_edge_id` | string ! FK | Cạnh đường. |
 | `road_version` | string ! FK | Version cạnh đường. |
-| `river_reach_id` | string ! FK | Reach sông. |
-| `river_version` | string ! FK | Version reach. |
+| `river_reach_id` | string ? FK | Reach HydroRIVERS khi có. Dòng chỉ có geometry OSM waterway để trống. |
+| `river_version` | string ! | Phiên bản HydroRIVERS pin cho cả lần chạy. Kết hợp với `river_reach_id` để join khi có reach. |
 | `crossing_type` | string ! | Cầu, ford, điểm giao chưa rõ. |
 | `geometry_wkb` | binary ! | Điểm giao. |
 | `crs` | string ! | CRS geometry. |
 | `deck_height_m` | double ? | Cao độ mặt cầu, chỉ khi có nguồn. |
 | `geometry_processing_version` | string ! | Cách phát hiện giao cắt. |
-| `quality_status` | string ! | QA false intersection. |
+| `quality_status` | string ! | Kết quả QA của giao điểm và bằng chứng. |
+| `waterway_osm_id` | string ? FK | ID way `waterway=river\|stream` của giao điểm chỉ có trong OSM. |
+| `waterway_object_id` | string ? FK | Object Geofabrik chứa way. Join với `bronze.osm_feature_raw` qua `(object_id, osm_type='way', osm_id)`. |
 
 ### `silver.source_document` — `(document_id, document_version)`
 

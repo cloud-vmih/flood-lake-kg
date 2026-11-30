@@ -198,13 +198,16 @@ def test_river_discover_publish_audit_replay_and_skip(
             from flashflood_data.pipelines.silver_river.spark_job import (
                 manifest_payload,
                 parse_job_arguments,
+                river_data_version,
             )
             from flashflood_data.shared.spark.manifest import manifest_key
 
             submissions.append(request)
             args = parse_job_arguments(request)
             assert "source_object_id=repair" in request.arguments
-            version = "river-" + request.build_signature[:16]
+            version = river_data_version(
+                args.source_object_id, config, basin_version=args.basin_version
+            )
             rows = {
                 RIVER_OUTPUTS[0]: _row(
                     RIVER_OUTPUTS[0],
@@ -344,6 +347,13 @@ def test_river_discover_publish_audit_replay_and_skip(
     tables = IcebergTableStore(catalog)
     run = tables.get_meta_row(("meta", "pipeline_runs"), {"pipeline_run_id": plan.pipeline_run_id})
     assert run["status"] == "succeeded"
+    published_reach = (
+        catalog.load_table(("silver", "dim_river_reach"))
+        .scan(selected_fields=("river_version",))
+        .to_arrow()
+        .to_pylist()[0]
+    )
+    assert json.loads(run["metrics_json"])["build_metadata"] == published_reach
     refs = tables.get_keyed_rows(
         ("meta", "table_snapshot_ref"), {"pipeline_run_id": plan.pipeline_run_id}
     )
@@ -377,12 +387,20 @@ def test_river_discover_publish_audit_replay_and_skip(
         new_core = RiverBuildPlan.from_document(staged["core"])
         assert new_core.stage == "core"
         assert runtime.execute(new_core, orchestrator_run_id="staged")["status"] == "succeeded"
+        core_audit = tables.get_meta_row(
+            ("meta", "pipeline_runs"), {"pipeline_run_id": new_core.pipeline_run_id}
+        )
+        assert json.loads(core_audit["metrics_json"])["build_metadata"] == published_reach
         for stage, output in (("osm", RIVER_OUTPUTS[0]), ("hydraulics", RIVER_OUTPUTS[1])):
             assert (
                 runtime.execute_enrichment(staged, stage, orchestrator_run_id="staged")["status"]
                 == "succeeded"
             )
             req = submissions[-1]
+            enrichment_audit = tables.get_meta_row(
+                ("meta", "pipeline_runs"), {"pipeline_run_id": req.pipeline_run_id}
+            )
+            assert "build_metadata" not in json.loads(enrichment_audit["metrics_json"])
             assert f"stage={stage}" in req.arguments
             assert f"outputs={output}" in req.arguments
             assert "bronze.river_reach_raw" not in {pin.table for pin in req.snapshots}

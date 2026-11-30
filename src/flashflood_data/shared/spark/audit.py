@@ -146,6 +146,7 @@ class SparkAudit:
         *,
         auxiliary_outputs: Sequence[PublishedSnapshot] = (),
         quality_rows: Sequence[Mapping[str, Any]] = (),
+        no_output: bool = False,
     ) -> None:
         published = tuple(outputs)
         auxiliary = tuple(auxiliary_outputs)
@@ -158,7 +159,9 @@ class SparkAudit:
         unexpected = tuple(
             table for table in by_table if table not in request.required_outputs
         )
-        if missing:
+        if no_output and (published or auxiliary or not request.build_metadata.get("outcome")):
+            raise ValueError("an empty Spark result requires an explicit outcome and no snapshots")
+        if missing and not no_output:
             raise ValueError(f"missing required outputs: {missing}")
         if unexpected or len(by_table) != len(published):
             raise ValueError("published output tables must be unique and declared")
@@ -229,7 +232,8 @@ class SparkAudit:
             for object_id in request.input_object_ids
             for output in (*published, *auxiliary)
         )
-        self.meta.record_lineages(snapshot_lineages + object_lineages)
+        if snapshot_lineages or object_lineages:
+            self.meta.record_lineages(snapshot_lineages + object_lineages)
         self.meta.record_run(
             self._run_row(
                 request,

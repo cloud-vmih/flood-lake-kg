@@ -122,3 +122,25 @@ def test_audit_records_quarantine_snapshot_as_auxiliary_lineage() -> None:
     }
     final_run = [row for kind, row in meta.events if kind == "run"][-1]
     assert final_run["output_row_count"] == 4
+
+
+def test_audit_records_explicit_zero_output_without_fabricating_a_snapshot() -> None:
+    import json
+    from dataclasses import replace
+
+    from flashflood_data.shared.spark.audit import SparkAudit
+
+    meta = _Meta()
+    audit = SparkAudit(meta)
+    with pytest.raises(ValueError, match="explicit outcome"):
+        audit.finalize_success(_request(), (), no_output=True)
+    assert not meta.events
+    request = replace(_request(), build_metadata={"outcome": "no_crossings"})
+    audit.finalize_success(
+        request, (), quality_rows=({"rule_id": "empty", "status": "passed"},), no_output=True
+    )
+    assert [name for name, _ in meta.events] == ["snapshots", "quality", "run"]
+    assert meta.events[0][1][0]["role"] == "input"
+    run = meta.events[-1][1]
+    assert run["status"] == "succeeded" and run["output_row_count"] == 0
+    assert json.loads(run["metrics_json"])["output_snapshots"] == {}

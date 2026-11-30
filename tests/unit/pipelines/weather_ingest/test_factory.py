@@ -372,7 +372,10 @@ def test_reuse_requires_actual_cells_for_legacy_and_exact_digest_for_new_request
     )
 
 
-def test_normal_backfill_reuses_verified_legacy_full_coverage(monkeypatch):
+@pytest.mark.parametrize("has_manifest_cells", [False, True])
+def test_normal_backfill_reads_evidence_only_for_matching_legacy_objects(
+    monkeypatch, has_manifest_cells
+):
     from flashflood_data.pipelines.weather_ingest.grids import GridDefinition, GridRegistration
 
     root = Path(__file__).resolve().parents[4]
@@ -413,13 +416,19 @@ def test_normal_backfill_reuses_verified_legacy_full_coverage(monkeypatch):
     safe = {"gauge_standard": "2020-01-01T01:00:00Z"}
     initial = runtime.plan_document({}, safe, **kwargs)
     planned = PlannedWeatherObject.model_validate(initial["missing"][0])
-    old = _stored(
-        planned, object_id="legacy", selection={"source_grid_version": grid.source_grid_version}
+    selection = {"source_grid_version": grid.source_grid_version}
+    if has_manifest_cells:
+        selection["cell_indices"] = [0, 1]
+    old = _stored(planned, object_id="legacy", selection=selection)
+    outside = _stored(
+        planned, object_id="outside", selection={"window_start": "2019-01-01T00:00:00Z"}
     )
-    old.asset_id = "legacy-asset-without-selection-digest"
-    runtime.inventory = SimpleNamespace(available_objects=lambda _: [old])
-    runtime.table_store = SimpleNamespace(
-        coverage_slice_evidence=lambda _: (
+    runtime.inventory = SimpleNamespace(available_objects=lambda _: [old, outside])
+    calls = []
+
+    def evidence(object_ids):
+        calls.append(object_ids)
+        return (
             [
                 {
                     "object_id": "legacy",
@@ -431,9 +440,11 @@ def test_normal_backfill_reuses_verified_legacy_full_coverage(monkeypatch):
             ],
             {},
         )
-    )
+
+    runtime.table_store = SimpleNamespace(coverage_slice_evidence=evidence)
     resumed = runtime.plan_document({}, safe, **kwargs)
     assert resumed["missing"] == []
+    assert calls == ([] if has_manifest_cells else [("legacy",)])
 
 
 def test_production_grid_registration_rejects_uncommitted_aoi_bundle(tmp_path):

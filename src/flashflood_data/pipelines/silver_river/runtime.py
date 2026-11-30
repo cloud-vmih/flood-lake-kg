@@ -24,6 +24,7 @@ from flashflood_data.pipelines.silver_river.pipeline import (
     SUCCESS,
     RiverBuildPlan,
     plan_river_build,
+    river_data_version,
     river_stage_job_name,
     select_current_basin_version,
     select_current_source_object,
@@ -549,6 +550,11 @@ class RiverSilverRuntime:
         request = river_application_request(plan, orchestrator_run_id=orchestrator_run_id)
         meta = MetaRecorder(self.tables)
         audit = SparkAudit(meta, now=self.now)
+        build_metadata = {}
+        if plan.stage in {"full", "core"}:
+            build_metadata["river_version"] = river_data_version(
+                plan.source_object_id, self.config, basin_version=plan.basin_version
+            )
         audit_request = SparkAuditRequest(
             pipeline_run_id=plan.pipeline_run_id,
             orchestrator_run_id=orchestrator_run_id,
@@ -569,6 +575,7 @@ class RiverSilverRuntime:
             ),
             required_outputs=plan.missing_outputs,
             started_at=self.now(),
+            build_metadata=build_metadata,
         )
         audit.start(audit_request)
         failure_recorded = False

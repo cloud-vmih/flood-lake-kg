@@ -48,6 +48,20 @@ from flashflood_data.storage.object_store import PyArrowS3ObjectStore
 logger = logging.getLogger(__name__)
 
 
+def _has_osm_node_refs(table, snapshot_id, object_id):
+    pinned_schema = table.scan(snapshot_id=snapshot_id).projection()
+    if not any(field.name == "osm_node_refs" for field in pinned_schema.fields):
+        return False
+    # PyIceberg can project lists, but its Arrow filter cannot use NotNull on a list.
+    scan = table.scan(
+        snapshot_id=snapshot_id,
+        selected_fields=("osm_node_refs",),
+        row_filter=EqualTo("object_id", object_id),
+    )
+    with scan.to_arrow_batch_reader() as reader:
+        return any(batch.num_rows > batch.column(0).null_count for batch in reader)
+
+
 class RoadRuntime:
     def __init__(
         self, catalog, store, submitter, config, policy, config_hash, registry, checkpoint
@@ -157,6 +171,13 @@ class RoadRuntime:
         ).to_arrow_batch_reader():
             parsed.update(batch.column("object_id").unique().to_pylist())
         source_object = select_current_source_object(parsed, source_rows, self.config.source_id)
+        if self.config.require_osm_node_refs and not _has_osm_node_refs(
+            self._table(INPUTS[0]), pins[INPUTS[0]].snapshot_id, source_object
+        ):
+            raise ValueError(
+                f"Road OSM object {source_object} has no node refs at the pinned snapshot. "
+                "Reparse this Geofabrik object with the current Bronze OSM parser first."
+            )
         versions = (
             self._scan(
                 INPUTS[2],

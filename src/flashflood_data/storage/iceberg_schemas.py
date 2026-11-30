@@ -263,6 +263,7 @@ _DEFINITIONS = {
         ingest_run_id string !
         parser_version string !
         quality_status string !
+        osm_node_refs list_long ?
     """,
     ("bronze", "raster_coverage"): """
         object_id string !
@@ -436,6 +437,21 @@ _DEFINITIONS = {
         length_inside_m double !
         intersection_ratio double !
         quality_status string !
+    """,
+    ("silver", "river_crossing"): """
+        crossing_id string !
+        road_edge_id string !
+        road_version string !
+        river_reach_id string ?
+        river_version string !
+        crossing_type string !
+        geometry_wkb binary !
+        crs string !
+        deck_height_m double ?
+        geometry_processing_version string !
+        quality_status string !
+        waterway_osm_id string ?
+        waterway_object_id string ?
     """,
     ("silver", "source_grid"): """
         source_id string !

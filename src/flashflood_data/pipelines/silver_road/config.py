@@ -29,6 +29,7 @@ class RoadNetworkConfig(BaseModel):
     measurement_crs: Literal["EPSG:32648"] = "EPSG:32648"
     highway_classes: tuple[str, ...]
     local_evidence_classes: tuple[str, ...] = ()
+    require_osm_node_refs: bool = False
     # WGS84 decimal digits for representation noise only. No proximity snapping.
     coordinate_precision: int = Field(default=7, ge=6, le=9, strict=True)
     speed_kmh_by_class: dict[str, float] = Field(default_factory=dict)

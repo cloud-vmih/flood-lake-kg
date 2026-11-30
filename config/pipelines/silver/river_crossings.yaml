@@ -1,0 +1,14 @@
+pipeline_id: silver_river_crossings
+target_crs: EPSG:4326
+measurement_crs: EPSG:32648
+coordinate_precision: 7
+tolerance_m: 0.25
+include_osm_waterways: true
+osm_duplicate_tolerance_m: 15.0
+geometry_processing_version: crossing-v2
+contract_version: v2
+quality_policy_path: config/quality/silver_river_crossings.yaml
+legacy_river_versions:
+  # Approved against the local core snapshot; other catalogs can replace this list.
+  - pipeline_run_id: river-39db9e82aab20a1851730a79
+    river_version: river-908118d2908038a2

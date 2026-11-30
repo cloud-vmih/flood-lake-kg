@@ -31,6 +31,7 @@ _TUNNELS = frozenset(("building_passage", "culvert", "avalanche_protector", "pas
 _FORDS = frozenset(("stepping_stones",))
 _LAYER = re.compile(r"[+-]?[0-9]{1,3}")
 _DATASET = "silver.dim_road_edge"
+NODE_REFS_RULE = "road_osm_node_refs_aligned"
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,13 @@ def _canonical_coordinate(value: float, precision: int) -> float:
 
 
 def _normalize_geometry(
-    wkb: bytes | None, crs: str | None, reverse: bool, precision: int
+    wkb: bytes | None,
+    crs: str | None,
+    reverse: bool,
+    precision: int,
+    *,
+    require_osm_node_refs: bool = False,
+    osm_node_refs: list[int | None] | None = None,
 ) -> tuple[list[bytes], str | None]:
     if not wkb:
         return [], "road_osm_geometry_valid"
@@ -141,6 +148,11 @@ def _normalize_geometry(
             lines = list(geometry.geoms)
         else:
             return [], "road_osm_geometry_valid"
+        if require_osm_node_refs and (
+            geometry.geom_type != "LineString"
+            or not aligned_node_refs(osm_node_refs, len(lines[0].coords))
+        ):
+            return [], NODE_REFS_RULE
 
         if reverse:
             lines.reverse()
@@ -159,9 +171,9 @@ def _normalize_geometry(
                     _canonical_coordinate(lon, precision),
                     _canonical_coordinate(lat, precision),
                 )
-                if not coordinates or point != coordinates[-1]:
+                if require_osm_node_refs or not coordinates or point != coordinates[-1]:
                     coordinates.append(point)
-            if len(coordinates) < 2:
+            if not any(point != coordinates[0] for point in coordinates):
                 return [], "road_osm_geometry_valid"
             if reverse:
                 coordinates.reverse()
@@ -169,6 +181,34 @@ def _normalize_geometry(
         return result, None
     except (GEOSException, TypeError, ValueError):
         return [], "road_osm_geometry_valid"
+
+
+def aligned_node_refs(refs: list[int | None] | None, vertex_count: int) -> bool:
+    return (
+        isinstance(refs, list)
+        and len(refs) == vertex_count
+        and all(type(ref) is int and ref > 0 for ref in refs)
+    )
+
+
+def _normalize_referenced_geometry(
+    wkb: bytes | None,
+    crs: str | None,
+    reverse: bool,
+    precision: int,
+    osm_node_refs: list[int | None] | None,
+) -> tuple[list[bytes], list[int | None] | None, str | None]:
+    parts, error = _normalize_geometry(
+        wkb,
+        crs,
+        reverse,
+        precision,
+        require_osm_node_refs=True,
+        osm_node_refs=osm_node_refs,
+    )
+    if error or osm_node_refs is None:
+        return parts, None, error
+    return parts, osm_node_refs[::-1] if reverse else osm_node_refs, None
 
 
 def normalize_roads(osm: Any, basins: Any, config: RoadNetworkConfig) -> NormalizedRoads:
@@ -188,6 +228,27 @@ def normalize_roads(osm: Any, basins: Any, config: RoadNetworkConfig) -> Normali
     ways = osm.filter(
         (F.col("osm_type") == "way") & F.col("quality_status").isin("passed", "warning")
     ).filter(highway_class.isin(*config.highway_classes, *config.local_evidence_classes))
+    geometry_columns = [
+        F.col("geometry_wkb"),
+        F.col("crs"),
+        F.col("_tags.reverse"),
+        F.lit(config.coordinate_precision),
+    ]
+    raw_refs = []
+    normalized_refs = []
+    if config.require_osm_node_refs:
+        refs = (
+            F.col("osm_node_refs")
+            if "osm_node_refs" in osm.columns
+            else F.lit(None).cast("array<bigint>")
+        )
+        raw_refs = [refs.alias("osm_node_refs")]
+        normalized_refs = [F.col("_geometry.osm_node_refs").alias("osm_node_refs")]
+        normalize_geometry = F.udf(
+            _normalize_referenced_geometry,
+            "struct<parts:array<binary>,osm_node_refs:array<bigint>,error:string>",
+        )
+        geometry_columns.append(F.col("osm_node_refs"))
     ways = ways.select(
         F.col("object_id").alias("source_object_id"),
         F.col("osm_id").cast("string").alias("raw_osm_id"),
@@ -196,6 +257,7 @@ def normalize_roads(osm: Any, basins: Any, config: RoadNetworkConfig) -> Normali
         "geometry_wkb",
         "crs",
         "quality_status",
+        *raw_refs,
         parse_tags(tags, way_id).alias("_tags"),
     )
     has_crossing_evidence = (
@@ -211,12 +273,7 @@ def normalize_roads(osm: Any, basins: Any, config: RoadNetworkConfig) -> Normali
             "source_record_key",
             F.concat_ws("|", "source_object_id", F.lit("way"), "raw_osm_id"),
         )
-        .withColumn(
-            "_geometry",
-            normalize_geometry(
-                "geometry_wkb", "crs", F.col("_tags.reverse"), F.lit(config.coordinate_precision)
-            ),
-        )
+        .withColumn("_geometry", normalize_geometry(*geometry_columns))
     )
     missing_identity = (
         F.col("source_object_id").isNull()
@@ -258,6 +315,7 @@ def normalize_roads(osm: Any, basins: Any, config: RoadNetworkConfig) -> Normali
         "source_record_key",
         "osm_way_id",
         F.posexplode("_geometry.parts").alias("part_index", "geometry_wkb"),
+        *normalized_refs,
         "_tags.highway_class",
         "_tags.surface",
         "_tags.oneway",

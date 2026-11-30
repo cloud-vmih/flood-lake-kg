@@ -16,16 +16,17 @@ highway_classes:
   - secondary_link
   - tertiary
   - tertiary_link
-local_evidence_classes:
   - residential
   - unclassified
-  - service
-  - track
   - living_street
+  - service
+local_evidence_classes:
+  - track
+require_osm_node_refs: true
 coordinate_precision: 7
 speed_kmh_by_class: {}
-transform_version: road-tags-v1
-graph_version: road-shared-vertex-v1
+transform_version: road-tags-v2
+graph_version: road-osm-node-refs-v2
 geometry_processing_version: road-basin-overlay-v1
 contract_version: v1
 quality_policy_path: config/quality/silver_road_network.yaml

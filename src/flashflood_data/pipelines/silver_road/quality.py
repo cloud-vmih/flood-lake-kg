@@ -5,6 +5,7 @@ from typing import Any
 
 from flashflood_data.pipelines.silver_road.config import RoadNetworkConfig, RoadOutputTables
 from flashflood_data.pipelines.silver_road.models import BASIN_KEYS, EDGE_KEYS, NODE_KEYS
+from flashflood_data.pipelines.silver_road.normalize import NODE_REFS_RULE
 from flashflood_data.shared.quality.models import QualityFinding
 from flashflood_data.shared.quality.policy import QualityPolicy
 from flashflood_data.shared.spark.quality import (
@@ -81,13 +82,15 @@ class RoadQualityOutcome:
     blocked: bool
 
 
-def _validate_policy(policy: QualityPolicy) -> dict:
+def _validate_policy(policy: QualityPolicy, *, require_osm_node_refs: bool = False) -> dict:
     rules = {rule.rule_id: rule for rule in policy.rules if rule.enabled}
     required = {
         **{name: severity for name, (severity, _) in (_NODE | _EDGE | _BASIN).items()},
         **dict.fromkeys(_SOURCE_RULES, "reject"),
         "road_basin_nonempty": "fatal",
     }
+    if require_osm_node_refs or NODE_REFS_RULE in rules:
+        required[NODE_REFS_RULE] = "reject"
     if (
         policy.policy_name != "silver_road_network"
         or policy.layer != "silver"
@@ -126,7 +129,9 @@ def evaluate_road_bundle(
     from pyspark.sql import Window
     from pyspark.sql import functions as F
 
-    rules = _validate_policy(policy)
+    rules = _validate_policy(
+        policy, require_osm_node_refs=config is not None and config.require_osm_node_refs
+    )
     tables = config.output_tables if config is not None else RoadOutputTables()
     node_keys = nodes.select(*NODE_KEYS).distinct()
     prepared_edges = edges.join(

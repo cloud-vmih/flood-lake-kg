@@ -1,0 +1,20 @@
+policy_name: silver_river_crossings
+policy_version: v2
+layer: silver
+defaults:
+  published_quality_status: [passed, warning]
+rules:
+  - {rule_id: crossing_input_crs, rule_version: v1, severity: fatal}
+  - {rule_id: crossing_input_version, rule_version: v1, severity: fatal}
+  - {rule_id: crossing_aoi_unavailable, rule_version: v1, severity: fatal}
+  - {rule_id: crossing_fk, rule_version: v2, severity: fatal}
+  - {rule_id: crossing_key_conflict, rule_version: v2, severity: fatal}
+  - {rule_id: crossing_source_geometry, rule_version: v1, severity: reject}
+  - {rule_id: crossing_point_geometry, rule_version: v2, severity: reject}
+  - {rule_id: crossing_line_overlap, rule_version: v1, severity: reject}
+  - {rule_id: crossing_type_evidence, rule_version: v2, severity: reject}
+  - {rule_id: crossing_unknown_type, rule_version: v1, severity: warning}
+  - {rule_id: crossing_conflicting_road_tags, rule_version: v1, severity: warning}
+  - {rule_id: crossing_tunnel_road, rule_version: v1, severity: warning}
+  - {rule_id: crossing_reaches_share_location, rule_version: v1, severity: warning}
+  - {rule_id: crossing_no_accepted_rows, rule_version: v1, severity: fatal}

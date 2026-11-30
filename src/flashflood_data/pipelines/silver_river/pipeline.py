@@ -56,6 +56,24 @@ def river_stage_job_name(stage: str) -> str:
     return JOB_NAME if stage in {"full", "core"} else f"{JOB_NAME}_{stage}"
 
 
+def river_data_version(
+    source_object_id: str, config: Any, *, basin_version: str | None = None
+) -> str:
+    """Identify the normalized network and its scope independently of DEM and OSM."""
+    identity = {
+        "source_object_id": source_object_id,
+        "source_id": config.source_id,
+        "transform_version": config.transform_version,
+        "target_crs": config.target_crs,
+        "measurement_crs": config.measurement_crs,
+        "field_map": config.field_map,
+    }
+    if basin_version is not None:
+        identity["scope"] = {"mode": "basin_positive_overlap", "basin_version": basin_version}
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+    return "river-" + hashlib.sha256(encoded).hexdigest()[:16]
+
+
 def select_current_source_object(
     parsed_object_ids: Iterable[str],
     source_objects: Sequence[Mapping[str, object]],

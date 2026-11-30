@@ -29,4 +29,6 @@ def test_road_dag_parses_independent_stages():
         assert current.upstream_task_ids == dependencies
         if dependencies:
             assert current.pool == "silver_writer"
+    publisher = dag.get_task("publish_road_network")
+    assert publisher.determine_kwargs({"run_id": "manual__road_contract_test"}) == {}
     DagSerialization.to_dict(dag)

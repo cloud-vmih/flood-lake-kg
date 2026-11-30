@@ -8,6 +8,7 @@ import pyarrow as pa
 from pyiceberg.catalog import Catalog
 from pyiceberg.exceptions import CommitFailedException
 from pyiceberg.expressions import And, EqualTo, In, Or
+from pyiceberg.types import ListType, LongType, StringType
 
 from flashflood_data.core.disk_index import DiskUniqueIndex
 from flashflood_data.storage.iceberg_schemas import BRONZE_KEYS, table_schema
@@ -61,11 +62,73 @@ class IcebergTableStore:
     def ensure_table(self, identifier: tuple[str, str]) -> Any:
         schema = table_schema(identifier)
         self.catalog.create_namespace_if_not_exists((identifier[0],))
-        return self.catalog.create_table_if_not_exists(
+        table = self.catalog.create_table_if_not_exists(
             identifier,
             schema=schema,
             properties={"format-version": "2", "write.format.default": "parquet"},
         )
+        if identifier[1] == "osm_feature_raw":
+            self._ensure_osm_node_refs_column(table)
+        elif identifier[1] == "river_crossing":
+            self._ensure_crossing_waterway_columns(table)
+        return table
+
+    @staticmethod
+    def _ensure_osm_node_refs_column(table: Any) -> None:
+        """Add the nullable OSM field in place so legacy rows stay readable."""
+        for attempt in range(3):
+            field = next((f for f in table.schema().fields if f.name == "osm_node_refs"), None)
+            if field is not None:
+                kind = field.field_type
+                if (
+                    field.required
+                    or not isinstance(kind, ListType)
+                    or kind.element_type != LongType()
+                    or kind.element_required
+                ):
+                    raise ValueError("incompatible Bronze osm_node_refs column")
+                return
+            try:
+                with table.update_schema() as update:
+                    update.add_column(
+                        "osm_node_refs",
+                        ListType(element_id=1, element_type=LongType(), element_required=False),
+                    )
+                return
+            except CommitFailedException:
+                if attempt == 2:
+                    raise
+                table.refresh()
+
+    @staticmethod
+    def _ensure_crossing_waterway_columns(table: Any) -> None:
+        """Evolve the Crossing contract while preserving existing field IDs and rows."""
+        waterway_columns = ("waterway_osm_id", "waterway_object_id")
+        for attempt in range(3):
+            fields = {field.name: field for field in table.schema().fields}
+            reach = fields.get("river_reach_id")
+            if reach is None or reach.field_type != StringType():
+                raise ValueError("incompatible Crossing river_reach_id column")
+            missing = []
+            for name in waterway_columns:
+                field = fields.get(name)
+                if field is None:
+                    missing.append(name)
+                elif field.required or field.field_type != StringType():
+                    raise ValueError(f"incompatible Crossing {name} column")
+            if not reach.required and not missing:
+                return
+            try:
+                with table.update_schema() as update:
+                    if reach.required:
+                        update.make_column_optional("river_reach_id")
+                    for name in missing:
+                        update.add_column(name, StringType())
+                return
+            except CommitFailedException:
+                if attempt == 2:
+                    raise
+                table.refresh()
 
     def get_meta_row(
         self, identifier: tuple[str, str], key: Mapping[str, Any]

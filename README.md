@@ -4,7 +4,7 @@ Repository xây dựng Lakehouse địa không gian để tích hợp dữ liệ
 lưu vực nhỏ và chuẩn bị dữ liệu cho threat B0–B3, Knowledge Graph và routing lũ quét tại Sơn La.
 
 Luồng vận hành hiện tại dùng **HydroBASINS level 12 (L12)**, hai DAG static, bốn DAG
-weather động và các DAG Silver Basin, Weather, River Network:
+weather động và các DAG Silver Basin, Weather, River Network, Road Network và River Crossings:
 
 ```mermaid
 flowchart LR
@@ -24,6 +24,10 @@ flowchart LR
     G --> RD[silver_road_network qua Spark/Sedona]
     J --> RD
     RD --> RO[dim_road_node + dim_road_edge + road_basin]
+    O --> CX[silver_river_crossings qua Spark/Sedona]
+    RO --> CX
+    J --> CX
+    CX --> CXR[silver.river_crossing]
     B --> W[GSMaP NOW / Standard<br/>ERA5-Land / IFS ingest]
     W --> D
     W --> E
@@ -49,8 +53,9 @@ Cập nhật code ngày **15/11/2026** (số liệu Iceberg bên dưới là l�
 | DQ/quarantine | Contract/policy/quarantine đã tích hợp vào Landing, Bronze và Silver basin; fatal chặn build, row reject vào quarantine và warning vẫn được publish có trạng thái |
 | Silver L12 | `silver_basin_topology` đã ghi `dim_basin` và `basin_edge` cho 179 basin thuộc AOI thủy văn Sơn La; Bronze vẫn giữ subset Việt Nam rộng hơn. Pipeline chọn revision, lọc AOI, normalize, dựng topology, DQ, MERGE và audit/lineage. |
 | Silver Weather | Đã smoke tháng 01–02/2020: 1.817 trọng số grid–basin và 1.805.759 dòng basin weather sau policy ưu tiên GSMaP; giữ 1.618 dòng mưa ERA5 fallback. Spark chạy từng tháng, retry dùng manifest. Chưa xác nhận toàn bộ backfill. |
-| Silver River Network | Đã có code DAG `silver_river_network`, pin revision/snapshot, Spark/Sedona normalize → topology → basin overlay, kernel DEM endpoint cho drop/slope, DQ/quarantine và Meta audit. Đã kiểm thử fixture và preview chỉ đọc 43.512 reach/2.208 quan hệ trên 179 basin; chưa publish production. [Luồng đọc code và lệnh chạy](src/flashflood_data/pipelines/silver_river/README.md). |
-| Silver Road Network | Đã có DAG bốn task, từ OSM Bronze và basin Silver đến ba bảng mạng đường Sơn La. Đã test staging, DQ, quarantine và publish vào catalog tạm. [Luồng đọc code và lệnh chạy](src/flashflood_data/pipelines/silver_road/README.md). |
+| Silver River Network | Lakehouse local có River `river-908118d2908038a2` với 43.512 reach. DAG `silver_river_network` pin revision/snapshot, chuẩn hóa bằng Spark/Sedona, dựng topology, overlay basin, kiểm DQ/quarantine và ghi Meta. [Luồng đọc code và lệnh chạy](src/flashflood_data/pipelines/silver_river/README.md). |
+| Silver Road Network | Đã publish Road v2 nối theo node OSM, gồm 123.620 node và 130.996 cạnh trên 171/179 basin Sơn La. DAG có bốn task, staging và audit. [Luồng đọc code và lệnh chạy](src/flashflood_data/pipelines/silver_road/README.md). |
+| Silver River Crossings | Đã publish v2 với OSM waterway, có 8.410 dòng trên 161/179 basin, gồm 619 `bridge`, 5 `ford` và 7.786 `unknown`. V1 còn tra được theo phiên bản xử lý. [Luồng đọc code và lệnh chạy](src/flashflood_data/pipelines/silver_crossings/README.md). |
 | GSMaP, ERA5-Land và IFS | Bốn DAG scoped Raw → Meta → Bronze đã hoàn tất; GSMaP Standard và ERA5-Land đã tối ưu giới hạn backfill, resume theo object thiếu và bốn fetch task song song; các DAG tạo mới đều pause |
 | Threat B0–B3, KG, routing và dashboard | Chưa triển khai |
 
@@ -691,7 +696,8 @@ Kiến trúc và lộ trình chi tiết nằm tại
 │   ├── silver_basin_topology.py       # Bronze basin → Silver dimension + graph
 │   ├── silver_weather_aggregation.py  # Bronze weather → Silver basin values
 │   ├── silver_river_network.py        # HydroRIVERS → Silver river network
-│   └── silver_road_network.py         # OSM way → Silver road graph và overlay basin
+│   ├── silver_road_network.py         # OSM way → Silver road graph và overlay basin
+│   └── silver_river_crossings.py      # Silver road + river + basin → điểm giao trong AOI
 ├── config/
 │   ├── study_area.yaml                # L12, upstream hops, buffer và CRS
 │   ├── sources/*.yaml                 # Adapter, version và policy của nguồn
@@ -700,6 +706,7 @@ Kiến trúc và lộ trình chi tiết nằm tại
 │   ├── pipelines/static_bronze_osm.yaml # Allowlist OSM phục vụ lũ
 │   ├── pipelines/weather/*.yaml       # Product, schedule, biến, overlap và chunk
 │   ├── pipelines/silver/basin_topology.yaml # Source authority, mapping và version basin
+│   ├── pipelines/silver/river_crossings.yaml # CRS, precision, tolerance và River audit legacy
 │   ├── spark/local.yaml               # Resource/profile Spark Silver trên máy local
 │   ├── quality/*.yaml                 # Policy DQ có version cho Bronze/Silver/Gold
 │   └── shared/metadata.yaml           # Registry nguồn/dataset dùng chung
@@ -710,6 +717,7 @@ Kiến trúc và lộ trình chi tiết nằm tại
 │   ├── pipelines/weather_ingest/      # Planner, provider, Raw/Bronze và DAG factory
 │   ├── pipelines/silver_weather/       # Spark normalize/weights/aggregate, DQ, runtime và DAG
 │   ├── pipelines/silver_road/          # OSM normalize, graph, staging và publish
+│   ├── pipelines/silver_crossings/     # Chọn snapshot, spatial join, DQ và publish giao cắt
 │   ├── pipelines/quality_migration/    # Audit/apply DQ cho Bronze cũ, không fetch provider
 │   ├── pipelines/flood_events/        # Parser/event logic đã tách khỏi static; DAG chưa có
 │   ├── pipelines/silver_static_features/ # Kernel DEM/soil/landcover/population cho Silver
@@ -808,14 +816,13 @@ Thứ tự triển khai dự kiến:
 3. Weather Aggregation đã hoàn tất implementation theo xác nhận người dùng; đối chiếu
    backfill/DQ từng run trước khi dùng làm nguồn Gold, không giao lại implementation.
 4. Teammate đang xây Static Feature theo Spark planner/publisher + Python hydrology raster.
-5. Xây River Network và hai DAG Flood Events (mention → event/basin).
-6. Road Network đã có DAG và schema. Facilities, Population và River Crossings tiếp tục theo plan riêng. Crossings cần cả Road và River có bundle Meta hoàn tất.
+5. Xây hai DAG Flood Events (mention → event/basin). River Network và Road Network đã có bundle được audit ở lakehouse local.
+6. River Crossings v2 đã publish. Facilities và Population tiếp tục theo plan riêng.
 7. Gold, threat B0–B3, Knowledge Graph, routing, API và dashboard sau các input Silver cần thiết.
 
 Kế hoạch cập nhật **08/11/2026**, kèm plan riêng theo từng file cho bốn DAG mới:
 [Hoàn thiện Silver](docs/superpowers/plans/2026-11-08-silver-remaining-pipelines.vi.md).
-Ngoài Static đang làm còn sáu nhóm domain / bảy DAG Silver; pipeline Landing/Bronze
-event không nằm trong số này.
+Master plan ghi lại phân rã sáu nhóm domain / bảy DAG kể từ thời điểm lập kế hoạch.
 
 Runbook kiểm tra/reprocess nằm tại
 [`docs/runbooks/data_quality_and_quarantine.md`](docs/runbooks/data_quality_and_quarantine.md).

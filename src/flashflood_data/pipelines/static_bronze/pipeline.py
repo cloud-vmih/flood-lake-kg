@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime
+from functools import cached_property
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -11,7 +12,12 @@ from pyiceberg.expressions import EqualTo, In
 
 from flashflood_data.catalog import sha256_file
 from flashflood_data.core.disk_index import DiskUniqueIndex
-from flashflood_data.pipelines.static_bronze.osm import OsmAoi, OsmSelection, iter_osm_batches
+from flashflood_data.pipelines.static_bronze.osm import (
+    OsmAoi,
+    OsmSelection,
+    iter_osm_batches,
+    load_osm_aoi,
+)
 from flashflood_data.pipelines.static_bronze.parsers import (
     iter_vector_batches,
     parse_raster,
@@ -165,6 +171,7 @@ class BronzeService:
         vector_batch_size: int = 5_000,
         osm_selection: OsmSelection | None = None,
         osm_aoi: OsmAoi | None = None,
+        osm_road_aoi: OsmAoi | Path | None = None,
         quality_policy: QualityPolicy | None = None,
         quarantine: QuarantineRepository | None = None,
     ) -> None:
@@ -181,8 +188,15 @@ class BronzeService:
         self.vector_batch_size = vector_batch_size
         self.osm_selection = osm_selection
         self.osm_aoi = osm_aoi
+        self._osm_road_aoi = osm_road_aoi
         self.quality_policy = quality_policy or default_static_quality_policy()
         self.quarantine = quarantine or QuarantineRepository(writer)
+
+    @cached_property
+    def osm_road_aoi(self) -> OsmAoi | None:
+        if isinstance(self._osm_road_aoi, Path):
+            return load_osm_aoi(self._osm_road_aoi)
+        return self._osm_road_aoi
 
     def _record_evaluation_quarantine(
         self,
@@ -289,7 +303,10 @@ class BronzeService:
         if source_id == _OSM_SOURCE:
             if self.osm_selection is None or self.osm_aoi is None:
                 raise ValueError("OSM selection policy and exposure AOI are not configured")
-            return f"{parser_version}|osm:{self.osm_selection.version}|aoi:{self.osm_aoi.version}"
+            version = f"{parser_version}|osm:{self.osm_selection.version}|aoi:{self.osm_aoi.version}"
+            if self.osm_road_aoi is not None:
+                version += f"|road_aoi:{self.osm_road_aoi.version}"
+            return version
         return parser_version
 
     def _published_object_ids(
@@ -752,6 +769,11 @@ class BronzeService:
                                 selection=self.osm_selection,
                                 aoi=self.osm_aoi.geometry,
                                 batch_size=self.vector_batch_size,
+                                road_aoi=(
+                                    self.osm_road_aoi.geometry
+                                    if self.osm_road_aoi is not None
+                                    else None
+                                ),
                             )
                         else:
                             batches = iter_vector_batches(
@@ -1015,7 +1037,9 @@ class BronzeService:
                 "status": publish_status,
             }
         except DataQualityBlock:
-            if "table" in locals():
+            # A rejected OSM reparse of the same verified PBF must leave the
+            # previously published slice available. The replacement has rolled back.
+            if "table" in locals() and (source_id != _OSM_SOURCE or not checksum_valid):
                 self.writer.replace_object_partitions(
                     (self.bronze_namespace, table), {}, (object_id,)
                 )

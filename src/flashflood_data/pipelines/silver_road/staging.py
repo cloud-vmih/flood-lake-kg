@@ -2,70 +2,21 @@
 
 from __future__ import annotations
 
-import hashlib
-import re
 from dataclasses import asdict
-from pathlib import Path
-from uuid import uuid4
+from functools import partial
 
-from flashflood_data.pipelines.silver_road.pipeline import INPUTS, digest
+from flashflood_data.pipelines.silver_road.pipeline import INPUTS
+from flashflood_data.shared.spark import parquet_staging
 from flashflood_data.shared.spark.models import PinnedSnapshot, PublishedSnapshot
 
-CHECKPOINT_ROOT = Path("/opt/flashflood/spark-checkpoints")
+CHECKPOINT_ROOT = parquet_staging.CHECKPOINT_ROOT
 QUARANTINE = "quarantine.rejected_rows"
 DATASETS = {"normalize": ("accepted", "rejected"), "graph": ("nodes", "edges"), "publish": ()}
 
 
-def _directory(root, signature, stage, name, relative):
-    prefix = f"silver-road/{signature}/{stage}"
-    if not re.fullmatch(f"{prefix}/[0-9a-f]{{32}}/{name}", relative):
-        raise ValueError("Road staging receipt has an invalid path")
-    result = (root / relative).resolve()
-    if not result.is_relative_to(root.resolve()):
-        raise ValueError("Road staging receipt escapes the checkpoint root")
-    return result
-
-
-def _checksum(directory):
-    files = sorted(directory.glob("part-*.parquet"))
-    if not (directory / "_SUCCESS").is_file() or not files:
-        raise FileNotFoundError(f"Road stage output is incomplete: {directory}")
-    checksums = []
-    for file in files:
-        hasher = hashlib.sha256()
-        with file.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                hasher.update(chunk)
-        checksums.append((file.name, hasher.hexdigest()))
-    return digest(checksums)
-
-
-def write_dataset(frame, root, signature, stage, name):
-    relative = f"silver-road/{signature}/{stage}/{uuid4().hex}/{name}"
-    directory = _directory(root, signature, stage, name, relative)
-    frame.write.mode("errorifexists").parquet(directory.as_uri())
-    saved = frame.sparkSession.read.parquet(directory.as_uri())
-    return {
-        "path": relative,
-        "checksum": _checksum(directory),
-        "schema_hash": digest(saved.schema.simpleString()),
-        "row_count": saved.count(),
-    }
-
-
-def check_dataset(root, signature, stage, name, receipt):
-    directory = _directory(root, signature, stage, name, receipt["path"])
-    if _checksum(directory) != receipt["checksum"]:
-        raise ValueError("Road staging data checksum mismatch")
-    return directory
-
-
-def read_dataset(spark, root, signature, stage, name, receipt):
-    directory = check_dataset(root, signature, stage, name, receipt)
-    frame = spark.read.parquet(directory.as_uri())
-    if digest(frame.schema.simpleString()) != receipt["schema_hash"]:
-        raise ValueError("Road staging schema mismatch")
-    return frame
+write_dataset = partial(parquet_staging.write_dataset, namespace="silver-road")
+check_dataset = partial(parquet_staging.check_dataset, namespace="silver-road")
+read_dataset = partial(parquet_staging.read_dataset, namespace="silver-road")
 
 
 def validate_receipt(document, request, stage, outputs):

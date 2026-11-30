@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from airflow.sdk import dag, task
+from airflow.sdk import dag, get_current_context, task
 
 from flashflood_data.pipelines.silver_road.pipeline import RoadBuildPlan
 from flashflood_data.pipelines.silver_road.runtime import build_road_runtime
@@ -24,12 +24,12 @@ def build_road_graph(plan, normalized):
 
 
 @task(retries=1, retry_exponential_backoff=True, pool="silver_writer")
-def publish_road_network(plan, normalized, graph, run_id):
+def publish_road_network(plan, normalized, graph):
     return build_road_runtime().execute(
         RoadBuildPlan.from_document(plan),
         "publish",
         (normalized, graph),
-        orchestrator_run_id=run_id,
+        orchestrator_run_id=get_current_context()["run_id"],
     )
 
 
@@ -47,7 +47,7 @@ def road_network_dag():
     plan = plan_road_network()
     normalized = normalize_road_ways(plan)
     graph = build_road_graph(plan, normalized)
-    publish_road_network(plan, normalized, graph, "{{ run_id }}")
+    publish_road_network(plan, normalized, graph)
 
 
 silver_road_network = road_network_dag()
