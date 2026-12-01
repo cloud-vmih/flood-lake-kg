@@ -1,88 +1,90 @@
-# Silver static feature kernels
+# Basin static features
 
-Các hàm thuần để tổng hợp DEM, SoilGrids, WorldCover và WorldPop theo basin. Package này chưa có
-DAG; `pipeline.py`, `runtime.py` và `airflow.py` sẽ được bổ sung khi triển khai Bronze → Silver.
-Code ở đây chưa đọc các snapshot Bronze/Meta và chưa publish Iceberg. Kernel terrain cũ vẫn còn
-giữ một DEM metric trong `dataset/derived`; hành vi này phải được thay bằng publish MinIO/Meta khi
-triển khai DAG lakehouse.
+DAG manual: `silver_basin_static_features`, gồm `plan_static_build` →
+`execute_static_build`. Pipeline đọc snapshot Bronze và `silver.dim_basin`, tạo
+feature có version, lineage và object dẫn xuất. Không ghi hoặc sửa `dim_basin`.
 
-Luồng ETL, task graph, contract input/output và trạng thái từng file được mô tả tại
-[`docs/silver_basin_static_features_etl.md`](../../../../docs/silver_basin_static_features_etl.md).
+## Phạm vi hiện hành
 
-## Stream-gradient methods and `abs()` audit
+Cấu hình production bật `terrain`, `soil`, `landcover`, `atlas`:
 
-`derive_hydrology_features` keeps `gradient_method="legacy_endpoint_abs_v1"` as its default.
-This version samples the first/last vertex of each **basin-clipped source line** and divides
-`abs(start - end)` by clipped source-line length, then weights accepted values by that length.
-An uphill endpoint pair therefore contributes a positive gradient. The existing
-`stream_gradient_reversed_reach_count` flags these pairs; it does **not** exclude them.
-`stream_gradient_valid_reach_count` in this legacy method means numerically sampled, including
-reversed and flat pairs, rather than physically approved. The added
-`stream_gradient_abs_applied_reach_count` makes the number of sign corrections explicit.
-Legacy numeric columns are preserved; existing feature outputs are not recomputed.
+- Terrain: elevation min/mean/max, relief và slope từ DEM.
+- SoilGrids 0–30 cm: divisor riêng từng property, trọng số độ dày 5/10/15 cm,
+  field capacity, wilting point, AWC và uncertainty.
+- WorldCover: aggregate categorical raster trên native grid; class không nhận
+  diện và NoData làm giảm coverage, không tự gán thành class hợp lệ.
+- BasinATLAS: map allowlist; giữ riêng các field tham chiếu với đơn vị nguồn.
 
-The audit affects `stream_gradient_m_per_m`, its acceptance denominator and gradient QA counts
-for builds that supplied `dem_path`/`dem`. Drainage density, river length/count, basin area,
-BasinATLAS joins and terrain predictors do not use this `abs()` branch. The repository contains
-no static-feature publishing DAG or production build inventory, so previously persisted builds
-must be located and compared by their owning consumer before any rollout. This change does not
-establish that a previous build used physically approved slopes.
+Đã kiểm chứng phạm vi 179 basin với bốn nhóm trên; rerun sạch tái sử dụng toàn bộ
+publication. Hydrology/Tc/Kb chưa nghiệm thu và chưa bật production. Soil 30–100 cm
+chưa được hỗ trợ; không đổi nghĩa các cột 0–30 cm để chứa band khác.
+WorldPop thuộc pipeline exposure theo contract ETL, không ghép vào bảng static.
 
-The opt-in method `dem_d8_topology_snap_v1` consumes a shared checksummed routing manifest and
-matcher diagnostics computed in the caller's own context, without reading River Network output:
+## Luồng xử lý
 
-```python
-features = derive_hydrology_features(
-    rivers, basins,
-    gradient_method="dem_d8_topology_snap_v1",
-    routing_artifact=manifest["manifest_uri"],
-    expected_routing_signature=requested_signature,
-    expected_matching_signature=requested_matching_signature,
-    reach_diagnostics=diagnostics,
-)
-```
+1. Pin snapshot, chọn revision nguồn và kiểm metadata/object checksum.
+2. Python xác minh cache và audit; Spark join với snapshot basin đã pin để chọn
+   dirty/reused. Spark gateway phải hoạt động ngay cả với rerun sạch.
+3. Python/Rasterio tính raster theo batch và ghi Parquet staging, không commit Silver.
+4. Spark kiểm staging/checksum, chạy DQ/quarantine và publish feature/lineage.
+5. Đăng ký derived object, lưu audit/output snapshot refs rồi cleanup sau thành công.
 
-`requested_signature` must identify the DEM/domain/grid/config selected by the consumer.
-The shared loader revalidates the ready manifest, signature, all raster checksums and grids.
-`rivers` and `diagnostics` require unique, nonnull `river_reach_id`; diagnostics are a pandas
-DataFrame from the approved matcher, with `matching_signature`, `source_geometry_sha256`,
-`source_geometry_crs`, `hydraulic_method`, `hydraulic_quality_status`,
-`hydrology_artifact_id`, `elevation_drop_m`, `dem_path_length_m` and `path_coordinates` (metric
-coordinates in the artifact CRS). Only `passed` records with the exact method and artifact ID,
-finite nonnegative physical drop, positive path length, and matching coordinate-path length
-contribute. Missing, ambiguous/warning, unproven, negative and malformed records are excluded.
-`expected_matching_signature` is required and must be independently selected by the caller from
-the current river revision and matching policy, not copied blindly from an arbitrary old bundle.
-It identifies a producer bundle hash of artifact ID, policy, sorted source reach IDs/revisions,
-node IDs and source WKB hashes. Each row must match it. Each source geometry SHA256 must also
-match the current **original, unclipped, unprojected geometry WKB**, with equivalent source CRS.
-Re-encoding WKB or changing the source CRS requires regenerating diagnostics; mismatch fails
-closed. This prevents stale same-ID geometry or matching-policy results from being reused.
-The consumer does not infer topology or repair matcher results. Supply an empty DataFrame to
-represent no matches.
+Cache theo basin/source group chỉ được reuse khi dependency, checksum, registry
+và audit hợp lệ. Basin sạch giữ producing version cũ; chỉ basin dirty được publish.
+Retry có thể khôi phục batch staging đã hoàn tất. Failure manifest giữ bằng chứng
+snapshot đã commit để sửa tiếp khi feature thành công nhưng lineage/audit chưa xong.
 
-Physical flat zeros with `hydraulic_quality_status="warning"` and the exact reason
-`flat_or_waterbody` are excluded by default. A consumer may set `allow_flat_gradients=True` to
-include those zeros, after all the same identity, path, numeric and basin checks. Their full
-accepted path lengths then enter the denominator, while all other warning reasons stay excluded.
-The output `stream_gradient_flat_policy` records this choice explicitly; retain it with the
-feature/build version.
+## Cấu hình và đơn vị
 
-Both the entire source reach and its entire traced path must be covered by the basin. A reach
-crossing the basin boundary is excluded from gradient aggregation even though its clipped length
-still contributes to drainage density. There is no reuse of full-reach slope or path length for
-a clipped subsection and no assumption that a clipping endpoint is a globally snapped node.
-Supporting partial paths later requires clipped physical profiles and endpoint provenance.
+Cấu hình tại `config/pipelines/silver/basin_static_features.yaml`; policy tại
+`config/quality/silver_static_features.yaml`. `pipeline_config.py` là config
+production, khác với `config.py` của kernel legacy.
 
-The routed mean is `sum(physical_drop_m) / sum(accepted_dem_path_length_m)`; rejected lengths
-never enter its denominator. No accepted reach yields a null/NaN gradient. Existing output
-columns remain, with `stream_gradient_method`, `stream_gradient_matching_signature`,
-`stream_gradient_flat_policy`, `stream_gradient_hydrology_artifact_id`,
-`stream_gradient_abs_applied_reach_count`, `stream_gradient_rejected_reach_count` and
-`stream_gradient_boundary_rejected_reach_count` added for audit. Boundary exclusions are warning
-counts; they do not remove river length from the drainage-density calculation. In routed mode,
-`reversed` counts finite negative physical drops, `flat` counts finite zero physical drops,
-and `nodata` counts missing or malformed numeric/path diagnostics; these QA counts overlap the
-rejected set and do not replace the authoritative valid/rejected totals. `abs_applied` is zero.
-Publish the pilot with a separate feature/build version and compare these counters before
-promoting it; retaining the default does not approve legacy physics.
+Terrain mặc định EPSG:32648 ở 30 m. CRS phải dùng mét, resolution phải dương;
+ngưỡng coverage mặc định 0.99 được đưa vào build identity.
+
+Soil raw → Silver: clay/sand/silt/cfvo/soc chia 10; bdod chia 100;
+wv0033/wv1500 chia 1000. Uncertainty là `(Q95-Q05)/Q50` của clay sau aggregate độ
+sâu, không được diễn giải thành phân phối joint đã kiểm định.
+Xem [SoilGrids units](https://docs.isric.org/globaldata/soilgrids/SoilGrids_faqs_01.html).
+
+## Giới hạn hydrology
+
+`flow.py` dùng priority-flood/D8 trên DEM có context, đo contribution riêng basin.
+Điểm nhận nước được đối soát với river reference. `sinks.py` giữ các sink nội bộ
+đã xác định, không ép lưu vực kín thoát qua đường phân thủy.
+
+HydroSHEDS DIR có source đăng ký và checksum/version; dùng native-grid reference
+độc lập, không nội suy mã D8 hoặc coi coverage native là coverage 30 m.
+Các thử nghiệm conditioning/breaching là diagnostic, không tự bật method production.
+Tc/Kb giữ null khi routing/outlet không đạt hoặc mô hình cho basin kín chưa xác thực.
+Không hạ gate 99% để chấp nhận kết quả thử.
+
+## Vận hành và nghiệm thu
+
+Cần các bảng input có snapshot và dữ liệu nguồn available, bucket `derived`,
+Spark master/worker/gateway và cấu hình writer pool của Airflow. DAG không có
+schedule và có `max_active_runs=1`. `dag_run.conf.basin_ids` cho phép chọn tập con.
+
+Kiểm tra đầu ra bằng Trino trên `silver.basin_static_feature` và
+`silver.basin_feature_lineage`. Chọn đúng `basin_version` và producing build từ
+plan (`reused_publications` cho basin sạch, build mới cho basin dirty); không dùng
+`MAX(feature_build_version)` vì version là hash và bảng lưu lịch sử.
+
+Các công cụ `tools/smoke/static_*_review.py` phục vụ kiểm thử tích hợp, rerun,
+recovery và diagnostic. Đọc docstring trước khi chạy: một số công cụ có thể ghi
+feature, audit hoặc quarantine; các review chẩn đoán chỉ ghi staging được nêu rõ.
+Không cần các ghi chú nghiệm thu nội bộ để chạy pipeline hoặc unit/contract test.
+
+## Điểm vào code
+
+- `airflow.py`, `runtime.py`: orchestration, nguồn/staging, submit và audit.
+- `spark_planner.py`: read-only dirty-basin selection và manifest validation.
+- `execution_plan.py`, `models.py`, `planner.py`: identity và batch ổn định.
+- `raster_inputs.py`, `terrain.py`, `source_features.py`: raster/feature transforms.
+- `group_cache.py`, `publication.py`, `revisions.py`: reuse và source selection.
+- `flow.py`, `sinks.py`, `native_reference.py`: hydrology và đối soát.
+- `quality.py`, `spark_job.py`: DQ, quarantine và Spark publication.
+
+Contract và schema đích: `docs/silver_basin_static_features_etl.md`,
+`docs/schema_contract/data.md`.

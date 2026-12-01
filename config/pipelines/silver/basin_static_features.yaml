@@ -1,0 +1,29 @@
+pipeline_id: silver_basin_static_features
+contract_version: "1"
+transform_version: static-features-v4
+revision_policy_version: static-inputs-v1
+# Enabled production implementation. Other groups remain explicitly incomplete.
+feature_groups: [terrain, soil, landcover, atlas]
+
+input_tables:
+  basin: silver.dim_basin
+  raster: bronze.raster_coverage
+  atlas: bronze.basin_polygon_raw
+  river: bronze.river_reach_raw
+  source_objects: meta.source_objects
+
+output_tables:
+  feature: silver.basin_static_feature
+  lineage: silver.basin_feature_lineage
+  derived_objects: meta.derived_objects
+
+batch_size: 2
+
+processing_crs: EPSG:32648
+terrain_resolution_m: 30
+min_valid_coverage_fraction: 0.99
+
+
+# Only 0–30 cm currently exists in Bronze. 30–100 cm remains a handover gap.
+soil_depth_bands_cm:
+  - [0, 30]

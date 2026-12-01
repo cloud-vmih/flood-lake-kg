@@ -44,3 +44,29 @@ def test_gateway_logs_failed_python_driver_stdout(monkeypatch, capsys) -> None:
     module._bounded_run(("spark-submit",), text=True, capture_output=True, check=False, timeout=5)
 
     assert "Py4JJavaError: real driver failure" in capsys.readouterr().err
+
+
+def test_gateway_preserves_early_facilities_timing_and_final_result_in_long_output(monkeypatch):
+    path = Path(__file__).resolve().parents[4] / "spark/jobs/submit_gateway.py"
+    spec = importlib.util.spec_from_file_location("diagnostic_submit_gateway_timings", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    timing = b"facilities_phase_finished phase=normalize elapsed_seconds=1.250\n"
+    marker = b'FLASHFLOOD_SPARK_RESULT={"status":"succeeded"}\n'
+
+    def fake_run(command, *, stdout, stderr, check, timeout):
+        stdout.write(timing)
+        stdout.write(b"INFO Spark progress\n" * 250000)
+        stdout.write(marker)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    result = module._bounded_run(
+        ("spark-submit",), text=True, capture_output=True, check=False, timeout=5
+    )
+
+    assert result.stdout.startswith(timing.decode())
+    assert result.stdout.endswith(marker.decode())
+    assert len(result.stdout) < 2 * module._MAX_PROCESS_TAIL_BYTES + 100

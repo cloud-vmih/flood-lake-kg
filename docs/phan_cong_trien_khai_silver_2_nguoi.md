@@ -150,6 +150,14 @@ Phạm vi thực hiện:
 11. Recompute chỉ basin/source group bị dirty khi một revision thay đổi.
 12. Tạo DAG submit/monitor và truy vấn nghiệm thu bằng Trino.
 
+**Đối chiếu contract ETL hiện hành:** mục 8 ở trên giữ nguyên cách ghi của phân
+công gốc. Theo [ETL static features, mục 1](silver_basin_static_features_etl.md#1-mục-tiêu-và-ranh-giới),
+WorldPop không được ghép vào `silver.basin_static_feature`: population có reference
+year và thuộc pipeline exposure riêng. Vì vậy không thêm population vào static
+table để đánh dấu hoàn thành mục 8. Khi nghiệm thu static, đánh giá WorldCover và
+BasinATLAS; yêu cầu population được theo dõi ở exposure. Đây là ghi chú đối chiếu
+hai tài liệu, không phải bằng chứng pipeline exposure đã hoàn thành.
+
 Gate bàn giao:
 
 - fixture hai basin cho kết quả công thức, unit và coverage đúng;

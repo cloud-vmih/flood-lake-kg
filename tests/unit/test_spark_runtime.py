@@ -74,10 +74,16 @@ def test_spark_master_and_worker_are_optional_private_and_bounded() -> None:
     assert worker["ports"] == ["127.0.0.1:8082:8081"]
     assert master["mem_limit"] == "768m"
     assert worker["mem_limit"] == "2560m"
+    assert "./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z" in worker["volumes"]
+    assert (
+        "${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,z"
+        in worker["volumes"]
+    )
+    assert worker["environment"]["SPARK_WORKER_DIR"] == "/tmp/spark-worker-work"
     assert worker["depends_on"]["spark-master"]["condition"] == "service_healthy"
     assert master["healthcheck"]
     assert worker["healthcheck"]
-    assert worker["environment"]["PYTHONPATH"] == "/opt/flashflood/src"
+    assert worker["environment"]["PYTHONPATH"] == "/opt/flashflood/src:/opt/spark/jobs"
     assert "./src:/opt/flashflood/src:ro,z" in worker["volumes"]
     assert "spark-master" in master["healthcheck"]["test"][-1]
 
@@ -97,8 +103,14 @@ def test_spark_submit_is_one_shot_and_receives_runtime_secrets() -> None:
         "AWS_SECRET_ACCESS_KEY"
     ]
     assert submit["environment"]["PYTHONPATH"] == "/opt/flashflood/src:/opt/spark/jobs"
-    assert "./config:/opt/flashflood/config:ro,Z" in submit["volumes"]
+    assert "./config:/opt/flashflood/config:ro,z" in submit["volumes"]
     assert "./src:/opt/flashflood/src:ro,z" in submit["volumes"]
+    assert "./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z" in submit["volumes"]
+
+
+def test_spark_gateway_driver_can_read_the_exposure_aoi() -> None:
+    gateway = spark_services()["spark-submit-gateway"]
+    assert "./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z" in gateway["volumes"]
 
 
 def test_base_lakehouse_up_does_not_start_spark() -> None:

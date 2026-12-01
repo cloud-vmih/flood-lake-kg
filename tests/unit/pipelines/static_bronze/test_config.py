@@ -14,7 +14,7 @@ def test_static_bronze_policy_pins_parser_versions_and_enables_osm() -> None:
     assert config.parser_version("basinatlas_v10") == "v2-vietnam-l12-h1"
     assert config.parser_version("hydrorivers_v10") == "v2-vietnam-l12-h1"
     assert config.target_table("hydrobasins_v1c") == "basin_polygon_raw"
-    assert config.parser_version("soilgrids_2_0") == "v1"
+    assert config.parser_version("soilgrids_2_0") == "v2-selection-labels"
     assert config.target_table("soilgrids_2_0") == "raster_coverage"
     assert config.batch_size("soilgrids_2_0") == 16
     assert config.batch_size("sonla_admin_2025") == 25
@@ -24,7 +24,9 @@ def test_static_bronze_policy_pins_parser_versions_and_enables_osm() -> None:
     assert "geofabrik_vietnam_snapshot" in config.ready_source_ids()
     assert "hydrobasins_v1c" in config.ready_source_ids()
     assert "historical_flood_evidence_2020_2026" not in config.ready_source_ids()
-    assert len(config.sources) == 10
+    assert config.parser_version("hydrosheds_dir_15s_v11_as") == "hydrosheds-native-dir-v1"
+    assert config.target_table("hydrosheds_dir_15s_v11_as") == "raster_coverage"
+    assert len(config.sources) == 11
     assert config.rules is not None
     assert "business_key_unique" in config.rules
     assert config.rules["business_key_unique"]["severity"] == "fatal"

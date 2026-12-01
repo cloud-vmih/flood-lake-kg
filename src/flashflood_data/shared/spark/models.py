@@ -154,16 +154,25 @@ class SparkApplicationRequest:
 @dataclass(frozen=True)
 class SparkApplicationResult:
     application_id: str
-    status: Literal["succeeded", "failed", "timed_out"]
+    status: Literal["succeeded", "no_data", "failed", "timed_out"]
     output_manifest_uri: str | None
     published_snapshots: tuple[PublishedSnapshot, ...] = ()
     error_code: str | None = None
+    detail: str | None = None
+    quality_rows: tuple[dict[str, object], ...] = ()
 
     def __post_init__(self) -> None:
         if _APPLICATION_ID.fullmatch(self.application_id) is None:
             raise ValueError("result application_id contains unsafe characters")
         if self.status == "succeeded" and self.output_manifest_uri is None:
             raise ValueError("successful Spark result requires an output manifest")
+        if self.status == "no_data":
+            if self.output_manifest_uri is not None:
+                raise ValueError("no-data Spark result cannot have a publish manifest")
+            if not self.detail:
+                raise ValueError("no-data Spark result requires an explicit detail")
+            if self.error_code is not None:
+                raise ValueError("no-data Spark result cannot contain an error code")
         if (
             self.status not in {"failed", "timed_out"}
             and self.error_code is not None
@@ -181,6 +190,7 @@ class SparkApplicationResult:
         raw["published_snapshots"] = tuple(
             PublishedSnapshot(**row) for row in raw.get("published_snapshots", ())
         )
+        raw["quality_rows"] = tuple(raw.get("quality_rows", ()))
         return cls(**raw)
 
 

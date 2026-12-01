@@ -158,6 +158,9 @@ def _raster_row(path: Path) -> SourceObjectRow:
         retrieved_at=now,
         first_seen_at=now,
         ingest_run_id="landing-1",
+        selection_json=(
+            '{"property":"sand","depth":"0-5cm","statistic":"Q0.50"}'
+        ),
     )
 
 

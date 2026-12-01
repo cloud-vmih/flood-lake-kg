@@ -4,8 +4,10 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import numpy as np
+import pytest
 import xarray as xr
 
 from flashflood_data.pipelines.weather_ingest.grids import GridDefinition, GridRegistration
@@ -100,7 +102,8 @@ def test_gsmap_subset_contains_only_scope_cells_and_original_checksum(
     assert source.exists()
 
 
-def test_era_subset_masks_cells_outside_polygon(tmp_path: Path) -> None:
+@pytest.mark.parametrize("archived", [False, True], ids=["netcdf", "zip"])
+def test_era_subset_masks_cells_outside_polygon(tmp_path: Path, archived: bool) -> None:
     definition = GridDefinition.create(
         source_id="era5_land",
         resolution_x=1.0,
@@ -131,7 +134,21 @@ def test_era_subset_masks_cells_outside_polygon(tmp_path: Path) -> None:
         },
         attrs={"provider": "Copernicus"},
     )
-    dataset.to_netcdf(source)
+    if archived:
+        with ZipFile(source, "w") as archive:
+            for index, (variable, alias) in enumerate(
+                (("total_precipitation", "tp"), ("surface_runoff", "sro"))
+            ):
+                member = tmp_path / f"data_{index}.nc"
+                group = dataset[[variable]].rename({variable: alias})
+                group.assign_coords(expver=("time", ["0005" if index == 0 else "0001"])).to_netcdf(
+                    member
+                )
+                archive.write(member, member.name)
+                member.unlink()
+    else:
+        dataset.to_netcdf(source)
+    checksum = sha256(source.read_bytes()).hexdigest()
     grid = _registration(definition, ((0, 0), (1, 1)))
 
     scoped = scope_fetched_object(
@@ -143,14 +160,57 @@ def test_era_subset_masks_cells_outside_polygon(tmp_path: Path) -> None:
     with xr.open_dataset(scoped.path) as subset:
         assert subset.cell_index.values.tolist() == [0, 3]
         assert set(subset.data_vars) == {"total_precipitation", "surface_runoff"}
+        assert subset["total_precipitation"].values.tolist() == [[0.0, 3.0]]
+        assert subset["surface_runoff"].values.tolist() == [[4.0, 7.0]]
         assert subset["total_precipitation"].attrs["units"] == "m"
         assert subset.attrs["provider"] == "Copernicus"
-    assert source.exists()
+        if archived:
+            assert subset.expver_0.values.tolist() == ["0005"]
+            assert subset.expver_0.attrs["source_variables"] == "tp"
+            assert subset.expver_1.values.tolist() == ["0001"]
+            assert subset.expver_1.attrs["source_variables"] == "sro"
+    assert scoped.provider_payload_checksum == checksum
+    assert sha256(source.read_bytes()).hexdigest() == checksum
+    assert set(tmp_path.iterdir()) == {source, scoped.path}
+
+
+def test_era_subset_rejects_zip_members_with_different_times(tmp_path: Path) -> None:
+    definition = GridDefinition.create(
+        source_id="era5_land",
+        resolution_x=1.0,
+        resolution_y=1.0,
+        north=1.5,
+        west=-0.5,
+        width=1,
+        height=1,
+    )
+    grid = _registration(definition, ((0, 0),))
+    source = tmp_path / "era.nc"
+    with ZipFile(source, "w") as archive:
+        for hour, variable in enumerate(("tp", "sro")):
+            member = tmp_path / f"data_{hour}.nc"
+            xr.Dataset(
+                {variable: (("valid_time", "latitude", "longitude"), [[[1.0]]])},
+                coords={
+                    "valid_time": [np.datetime64(f"2026-09-27T0{hour}:00:00")],
+                    "latitude": [1.0],
+                    "longitude": [0.0],
+                },
+            ).to_netcdf(member)
+            archive.write(member, member.name)
+            member.unlink()
+
+    with pytest.raises(ValueError, match="cannot align"):
+        scope_fetched_object(
+            _fetched(source, "era5_land", ("total_precipitation", "surface_runoff")),
+            SimpleNamespace(provider="era5_land"),
+            grid,
+        )
+
+    assert set(tmp_path.iterdir()) == {source}
 
 
 def test_ifs_subset_rejects_response_outside_requested_scope(tmp_path: Path) -> None:
-    import pytest
-
     definition = GridDefinition.create(
         source_id="ifs_openmeteo",
         resolution_x=1.0,
@@ -185,8 +245,6 @@ def test_ifs_subset_rejects_response_outside_requested_scope(tmp_path: Path) -> 
 
 
 def test_raw_payload_validation_checks_actual_indices_not_metadata(tmp_path):
-    import pytest
-
     from flashflood_data.pipelines.weather_ingest.subset import validate_scoped_payload
 
     path = tmp_path / "wrong.npz"
@@ -199,8 +257,6 @@ def test_raw_payload_validation_checks_actual_indices_not_metadata(tmp_path):
 
 
 def test_raw_payload_validation_rejects_missing_netcdf_variable(tmp_path):
-    import pytest
-
     from flashflood_data.pipelines.weather_ingest.subset import validate_scoped_payload
 
     path = tmp_path / "missing.nc"

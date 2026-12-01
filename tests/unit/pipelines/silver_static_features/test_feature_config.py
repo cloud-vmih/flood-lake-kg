@@ -56,3 +56,13 @@ def test_feature_config_rejects_mutated_basinatlas_field_set(tmp_path: Path) -> 
 
     with pytest.raises(ValueError, match="exact BasinATLAS"):
         load_feature_config(target)
+
+
+def test_installed_kernel_uses_configured_project_root(tmp_path, monkeypatch) -> None:
+    project = tmp_path / "project"
+    (project / "config").mkdir(parents=True)
+    source = Path(__file__).parents[4] / "config" / "features.yaml"
+    (project / "config/features.yaml").write_bytes(source.read_bytes())
+    monkeypatch.setenv("FLASHFLOOD_PROJECT_ROOT", str(project))
+    monkeypatch.chdir(tmp_path)
+    assert load_feature_config().terrain_resolution_m == 30

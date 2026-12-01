@@ -1,0 +1,175 @@
+# Review notes are bound to workbook bytes. They do not approve admin polygons.
+mode: source_review_only
+checked_on: "2026-11-14"
+reviewer: assistant_source_review
+workbook_sha256: 7e0201b01842897a082a3467fba890199b0b58d6797686e023e06845b8aa31ff
+sources:
+  s01:
+    url: https://www.vietnamplus.vn/mua-da-dong-loc-va-lu-quet-gay-nhieu-thiet-hai-tai-tinh-son-la-post626487.vnp
+    status: primary_checked
+  s02:
+    url: https://www.vietnamplus.vn/mua-lu-lon-tai-tinh-son-la-mot-nguoi-bi-nuoc-cuon-troi-post656175.vnp
+    status: primary_checked
+  s03:
+    url: https://baochinhphu.vn/son-la-cap-dien-tro-lai-cho-gan-2800-khach-hang-bi-anh-huong-mua-lu-102277729.htm
+    status: primary_checked
+  s04:
+    url: https://baochinhphu.vn/mua-lu-gay-nhieu-thiet-hai-tai-cac-dia-phuong-102277730.htm
+    status: primary_checked
+  s05:
+    url: https://baotintuc.vn/xa-hoi/son-la-khan-truong-khac-phuc-thiet-hai-do-mua-lu-tai-muong-la-20210825164518141.htm
+    status: primary_checked
+  s06:
+    url: https://baosonla.vn/vi/bai-viet/trong-4-ngay-mua-lu-lam-1-nguoi-chet-gay-thiet-hai-hon-11-ty-dong-50409
+    status: unavailable_via_web_reader
+  s07:
+    url: https://baosonla.vn/ban-can-biet/mua-lu-gay-thiet-hai-hon-3-5-ty-dong-50633.html
+    status: unavailable_via_web_reader
+  s08:
+    url: https://baosonla.vn/vi/bai-viet/chu-dong-phong-chong-mua-lu-giam-nhe-thien-tai-50654
+    status: alternate_primary_checked
+  s09:
+    url: https://baosonla.vn/ban-can-biet/thuan-chau-mua-lu-gay-thiet-hai-nhieu-tai-san-53367.html
+    status: primary_checked
+  s10:
+    url: https://baosonla.vn/moi-truong/ngay-128-mua-lu-tiep-tuc-gay-thiet-hai-cho-huyen-muong-la-hi28Iwe4g.html
+    status: primary_checked
+  s11:
+    url: https://baomoi.com/mua-lon-cuc-bo-gay-thiet-hai-ve-nguoi-va-tai-san-c49333091.epi
+    status: mirror_checked_primary_unavailable
+  s12:
+    url: https://vnexpress.net/5-nguoi-chet-4-nguoi-mat-tich-do-sat-lo-4773634.html
+    status: primary_checked
+  s13:
+    url: https://baosonla.vn/moi-truong/mua-lu-gay-anh-huong-den-cac-dia-phuong-trong-tinh-son-la-ShO5qauIR.html
+    status: primary_checked
+  s14:
+    url: https://baosonla.vn/muong-la/mua-bao-gay-thiet-hai-ve-nguoi-va-tai-san-tren-dia-ban-huyen-muong-la-HDxFz2eIg.html
+    status: primary_checked
+  s15:
+    url: https://baosonla.vn/xa-hoi/khan-truong-khac-phuc-thiet-hai-do-mua-lu-UEVkPNQHR.html
+    status: primary_checked
+  s16:
+    url: https://baosonla.vn/moi-truong/mua-lon-gay-thiet-hai-tai-nhieu-dia-phuong-sTCBOlLvR.html
+    status: primary_checked
+records:
+  - source_record_id: "1"
+    source_refs: [s01]
+    status: place_confirmed_boundary_pending
+    notes: Nguồn xác nhận lũ quét tại Song Pe, Bắc Yên trong đêm 2 và sáng 3/3/2020. Khớp tên không xác nhận polygon GADM có hiệu lực ở thời điểm đó.
+  - source_record_id: "2"
+    source_refs: [s02]
+    status: district_only
+    notes: Thiệt hại ruộng và ao cá chỉ được gắn với huyện Bắc Yên. Không dùng xã đo mưa hoặc địa điểm sạt lở đường khác trong bài để suy ra xã bị ngập.
+  - source_record_id: "3"
+    source_refs: [s02]
+    status: district_only
+    notes: Nguồn nêu nhà sập ở huyện Sông Mã nhưng không chỉ rõ xã cho thiệt hại này.
+  - source_record_id: "4"
+    source_refs: [s03]
+    status: impact_scope_refinement_possible
+    notes: Nguồn liệt kê tám xã bị sự cố điện ở Mường La. Có thể bổ sung phạm vi ảnh hưởng điện; không xem tất cả polygon xã là vùng đã ngập.
+  - source_record_id: "5"
+    source_refs: [s03]
+    status: district_only
+    notes: Có huyện Thuận Châu trong phạm vi sự cố lưới điện ngày 15/8; bài không liệt kê xã thuộc huyện này.
+  - source_record_id: "6"
+    source_refs: [s03]
+    status: district_only
+    notes: Có huyện Sông Mã trong phạm vi sự cố lưới điện; không có xã cụ thể cho dòng này.
+  - source_record_id: "7"
+    source_refs: [s04]
+    status: district_only
+    notes: Nguồn xác nhận Mai Sơn và Thuận Châu trong đợt 15–16/8/2020; chưa có xã thuộc Mai Sơn.
+  - source_record_id: "8"
+    source_refs: [s05]
+    status: place_confirmed_boundary_pending
+    notes: Bài xác nhận Nặm Păm thuộc Mường La chịu lũ đêm 24 đến rạng sáng 25/8/2021. Khớp tên Nậm Păm trong GADM; chưa xác minh hình học lịch sử.
+  - source_record_id: "9"
+    source_refs: [s06]
+    status: primary_source_unavailable
+    notes: Chưa đọc được bài gốc qua web reader; giữ Púng Bánh là ứng viên từ workbook, chưa duyệt nội dung/ngày/địa danh theo nguồn.
+  - source_record_id: "10"
+    source_refs: [s06]
+    status: primary_source_unavailable
+    notes: Chưa đọc được bài gốc; chưa thể bổ sung xã cho dòng huyện Sông Mã.
+  - source_record_id: "11"
+    source_refs: [s06]
+    status: primary_source_unavailable
+    notes: Chưa đọc được bài gốc; Chiềng Bôm chỉ là ứng viên từ workbook, chưa xác nhận theo nguồn.
+  - source_record_id: "12"
+    source_refs: [s07, s08]
+    status: place_corroborated_dates_pending
+    notes: Bài khác của cùng báo xác nhận thiệt hại tại Chiềng Hắc, Mộc Châu. Chưa xác nhận trọn khoảng 28/5–4/6 từ đường dẫn gốc bị lỗi.
+  - source_record_id: "13"
+    source_refs: [s09]
+    status: multiple_places_confirmed_boundary_pending
+    notes: Nguồn nêu Nậm Lầu, Bản Lầm, Phổng Lái và ảnh ngập tại Mường É trong đợt 12–17/9/2022. Giữ nhiều địa danh, không chọn một xã duy nhất; các thiệt hại có loại khác nhau.
+  - source_record_id: "14"
+    source_refs: [s10]
+    status: multiple_places_confirmed_boundary_pending
+    notes: Nguồn xác nhận đợt 11–12/8/2023 và nhiều xã. Tách bằng chứng nhà bị sạt lở, ruộng bị cuốn và đường hỏng; không áp cùng một fact cho mọi xã.
+  - source_record_id: "15"
+    source_refs: [s11]
+    status: mirror_place_confirmed
+    notes: Bản đăng lại dẫn Báo Sơn La xác nhận lũ ống tại bản Huổi Sàng, xã Chiềng Nơi, trong đợt 6–9/6/2024. Cần lưu được bài gốc trước khi dùng làm bằng chứng Bronze.
+  - source_record_id: "16"
+    source_refs: [s11]
+    status: mirror_multiple_places_confirmed
+    notes: Bản đăng lại nêu nhà hư hỏng tại Mường É và É Tòng. Chưa đủ để gán cùng tác động lũ ống của Chiềng Nơi cho hai xã này.
+  - source_record_id: "17"
+    source_refs: [s11]
+    status: mirror_district_only
+    notes: Có huyện Phù Yên trong phạm vi mưa gây thiệt hại, chưa chỉ ra xã hay xác nhận lũ ở từng xã.
+  - source_record_id: "18"
+    source_refs: [s12]
+    status: some_places_unsupported
+    notes: Bài xác nhận Chiềng Nơi và Phiêng Pằn, nhưng phần đọc được không xác nhận Hát Lót. Không duyệt nguyên danh sách Excel; phân biệt sạt lở với ngập/lũ.
+  - source_record_id: "19"
+    source_refs: [s12]
+    status: named_places_unsupported
+    notes: Bài xác nhận huyện Thuận Châu và ảnh ngập ở Tông Cọ; không xác nhận Chiềng Ngàm, Bản Lầm như workbook. Cần nguồn bổ sung cho hai tên đó.
+  - source_record_id: "20"
+    source_refs: [s13]
+    status: named_places_unsupported
+    notes: Bài đọc được chỉ nêu Bắc Yên trong phạm vi ảnh hưởng, chưa xác nhận Hua Nhàn và Mường Khoa cho đợt này.
+  - source_record_id: "21"
+    source_refs: [s13]
+    status: named_places_unsupported
+    notes: Nguồn có huyện Mường La, chưa xác nhận danh sách Chiềng Hoa, Nậm Giôn, Mường Bú trong workbook.
+  - source_record_id: "22"
+    source_refs: [s13]
+    status: named_places_unsupported
+    notes: Nguồn có huyện Vân Hồ nhưng phần đọc được không liệt kê tám xã trong workbook. Cần báo cáo chi tiết hoặc nguồn bổ sung.
+  - source_record_id: "23"
+    source_refs: [s13]
+    status: district_and_place_unsupported
+    notes: Phần bài đọc được chưa xác nhận Quỳnh Nhai hoặc Nặm Ét cho dòng này. Giữ chưa duyệt, không suy từ các huyện lân cận.
+  - source_record_id: "24"
+    source_refs: [s14]
+    status: place_confirmed_boundary_pending
+    notes: Nguồn xác nhận xã Ngọc Chiến, bản Pú Dảnh và đợt 8–9/9/2024. Polygon lịch sử vẫn chưa được xác minh thời gian hiệu lực.
+  - source_record_id: "25"
+    source_refs: [s15]
+    status: multiple_current_places_confirmed
+    notes: Nguồn xác nhận Chiềng Sơ, bản Công và Sông Mã, bản Mé Bon trong đợt 26–27/7/2025. Đã áp historical-25-named-places-v1 bằng rules-v6 ngày 15/11/2026 thành hai admin reference; không phân bổ tổng thiệt hại hoặc suy diện tích ngập.
+  - source_record_id: "26"
+    source_refs: [s15]
+    status: current_place_confirmed_extent_partial
+    notes: Nguồn có xã Sốp Cộp trong phạm vi đợt mưa lũ. Chỉ xác nhận tên xã được nêu; phần vùng biên giới lân cận chưa có ranh giới sự kiện cụ thể.
+  - source_record_id: "27"
+    source_refs: [s16]
+    status: mixed_impact_evidence
+    notes: Nậm Păm cũ và Ngọc Chiến xuất hiện trong số liệu mưa; Mường Chiên có hộ bị ảnh hưởng. Không coi mọi địa điểm đo mưa là địa điểm lũ đã xác nhận.
+  - source_record_id: "28"
+    source_refs: [s16]
+    status: old_district_area_only
+    notes: Lũ trên suối ở khu vực Thuận Châu đã được nêu, nhưng không đủ căn cứ gán vào xã Thuận Châu hiện tại cùng tên.
+  - source_record_id: "29"
+    source_refs: [s16]
+    status: old_district_area_only
+    notes: Nguồn chỉ rõ khu vực Phù Yên; không đồng nhất vùng huyện cũ với xã Phù Yên hiện tại.
+  - source_record_id: "30"
+    source_refs: [s16]
+    status: old_district_area_only
+    notes: Nguồn chỉ rõ khu vực Mai Sơn; chưa có xã cụ thể hay vùng ngập đã xác minh để gán polygon.

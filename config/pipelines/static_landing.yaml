@@ -1,5 +1,8 @@
 basin_level: 12
 sources:
+  - source_id: hydrosheds_dir_15s_v11_as
+    mode: individual
+    selection: {region: asia, product: flow_direction, resolution_arc_seconds: 15, native_grid: true}
   - source_id: sonla_admin_2025
     mode: individual
     selection: {scope: son_la_current_administration}

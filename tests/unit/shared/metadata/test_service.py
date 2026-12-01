@@ -121,6 +121,34 @@ def test_registry_seed_conflict_fails_closed() -> None:
         recorder.register_source({**source, "provider": "someone else"})
 
 
+def test_dataset_policy_path_relocation_preserves_immutable_row_but_other_changes_fail():
+    store = _Store()
+    recorder = MetaRecorder(store)
+    original = {
+        "dataset_id": "catalog.bronze.historical_event_raw",
+        "contract_version": "v1",
+        "description": "Original structured historical flood evidence",
+        "access_policy_ref": "config/meta/static.yaml#policies.access.bootstrap-root-only",
+        "retention_policy_ref": "config/meta/static.yaml#policies.retention.manual-review",
+    }
+    recorder.register_dataset(original)
+    relocated = {
+        **original,
+        **{
+            name: original[name].replace("config/meta/static.yaml", "config/shared/metadata.yaml")
+            for name in ("access_policy_ref", "retention_policy_ref")
+        },
+    }
+    assert recorder.register_dataset(relocated) is None
+    assert store.rows[("dataset_registry", (original["dataset_id"], "v1"))] == original
+    for changed in (
+        {"description": "different contract"},
+        {"access_policy_ref": "config/shared/metadata.yaml#policies.access.public"},
+    ):
+        with pytest.raises(ValueError, match="conflicting"):
+            recorder.register_dataset({**relocated, **changed})
+
+
 def test_attempts_keep_failed_fetch_and_retry_number() -> None:
     store = _Store()
     recorder = MetaRecorder(store)

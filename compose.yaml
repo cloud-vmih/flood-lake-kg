@@ -27,6 +27,7 @@ x-airflow-common: &airflow-common
     POLARIS_CLIENT_ID: ${POLARIS_CLIENT_ID:?run make lakehouse-init}
     POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET:?run make lakehouse-init}
     FLASHFLOOD_PROJECT_ROOT: /opt/flashflood
+    PYTHONPATH: /opt/flashflood/src
     FLASHFLOOD_STAGING_ROOT: /opt/airflow/staging
     MINIO_ENDPOINT: http://minio:9000
     MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run make lakehouse-init}
@@ -47,9 +48,11 @@ x-airflow-common: &airflow-common
   volumes:
     - ./airflow/dags:/opt/airflow/dags:ro,Z
     - ./airflow/plugins:/opt/airflow/plugins:ro,Z
-    - ./dataset:/opt/flashflood/dataset:Z
-    - ./config:/opt/flashflood/config:ro,Z
-    - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:Z
+    - ./src:/opt/flashflood/src:ro,z
+    - ./tools:/opt/flashflood/tools:ro,Z
+    - ./dataset:/opt/flashflood/dataset:z
+    - ./config:/opt/flashflood/config:ro,z
+    - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:z
     - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/airflow/logs:/opt/airflow/logs:Z
   networks: [lakehouse]
 
@@ -130,6 +133,7 @@ services:
         mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"
         mc mb --ignore-existing local/raw
         mc mb --ignore-existing local/staging
+        mc mb --ignore-existing local/derived
         mc mb --ignore-existing local/warehouse
     restart: "no"
     networks: [lakehouse]
@@ -389,12 +393,16 @@ services:
       - "8081"
       - spark://spark-master:7077
     environment:
-      PYTHONPATH: /opt/flashflood/src
+      PYTHONPATH: /opt/flashflood/src:/opt/spark/jobs
+      SPARK_WORKER_DIR: /tmp/spark-worker-work
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?run make lakehouse-init}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
       AWS_REGION: us-east-1
     volumes:
       - ./src:/opt/flashflood/src:ro,z
+      - ./spark/jobs:/opt/spark/jobs:ro,z
+      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,z
       - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/spark-checkpoints:/opt/flashflood/spark-checkpoints:z
     ports:
       - "127.0.0.1:8082:8081"
@@ -427,8 +435,9 @@ services:
       AWS_REGION: us-east-1
       PYTHONPATH: /opt/flashflood/src:/opt/spark/jobs
     volumes:
-      - ./config:/opt/flashflood/config:ro,Z
-      - ./spark/jobs:/opt/spark/jobs:ro,Z
+      - ./config:/opt/flashflood/config:ro,z
+      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z
+      - ./spark/jobs:/opt/spark/jobs:ro,z
       - ./src:/opt/flashflood/src:ro,z
     restart: "no"
     networks: [lakehouse]
@@ -453,8 +462,10 @@ services:
       SPARK_MASTER_URL: spark://spark-master:7077
       SPARK_APPLICATION_TIMEOUT_SECONDS: "3600"
     volumes:
-      - ./config:/opt/flashflood/config:ro,Z
-      - ./spark/jobs:/opt/spark/jobs:ro,Z
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,z
+      - ./config:/opt/flashflood/config:ro,z
+      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z
+      - ./spark/jobs:/opt/spark/jobs:ro,z
       - ./src:/opt/flashflood/src:ro,z
       - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/spark-checkpoints:/opt/flashflood/spark-checkpoints:z
     depends_on:

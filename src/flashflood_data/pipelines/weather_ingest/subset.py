@@ -3,9 +3,13 @@
 import gzip
 import io
 import json
+import shutil
 import zipfile
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import xarray as xr
@@ -95,11 +99,66 @@ def _coordinate_name(dataset: xr.Dataset, choices: tuple[str, ...]) -> str:
     raise ValueError(f"weather dataset lacks coordinate: {choices}")
 
 
+@contextmanager
+def _open_era5_dataset(path: Path) -> Iterator[xr.Dataset]:
+    # CDS may return an archive even when unarchived NetCDF was requested.
+    if not zipfile.is_zipfile(path):
+        with xr.open_dataset(path) as source:
+            yield source
+        return
+
+    try:
+        with (
+            zipfile.ZipFile(path) as archive,
+            TemporaryDirectory(prefix="era5-netcdf-", dir=path.parent) as directory,
+            ExitStack() as stack,
+        ):
+            members = [
+                member
+                for member in archive.infolist()
+                if not member.is_dir() and Path(member.filename).suffix.lower() == ".nc"
+            ]
+            if not members:
+                raise ValueError("ERA5 ZIP payload contains no NetCDF files")
+
+            datasets = []
+            coordinate_names = None
+            for index, member in enumerate(members):
+                target = Path(directory) / f"{index}.nc"
+                with archive.open(member) as source, target.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+                dataset = stack.enter_context(xr.open_dataset(target))
+                names = (
+                    _coordinate_name(dataset, ("valid_time", "time")),
+                    _coordinate_name(dataset, ("latitude", "lat")),
+                    _coordinate_name(dataset, ("longitude", "lon")),
+                )
+                if coordinate_names is not None and names != coordinate_names:
+                    raise ValueError("ERA5 ZIP members use different coordinate names")
+                coordinate_names = names
+                if not all(name in dataset.indexes for name in names):
+                    raise ValueError("ERA5 ZIP member lacks indexed time or grid coordinates")
+
+                # ERA5 and ERA5-Land-T versions can differ at the same hour by variable group.
+                if len(members) > 1 and "expver" in dataset.coords:
+                    version_name = f"expver_{index}"
+                    dataset = dataset.rename({"expver": version_name})
+                    dataset[version_name].attrs["source_variables"] = " ".join(
+                        sorted(dataset.data_vars)
+                    )
+                datasets.append(dataset)
+
+            # Reject mismatched indexes instead of padding missing times or grid cells.
+            yield xr.merge(datasets, join="exact", compat="equals")
+    except zipfile.BadZipFile as error:
+        raise ValueError("ERA5 ZIP payload is corrupt") from error
+
+
 def _scope_era5(fetched: FetchedWeatherObject, grid: GridRegistration, output: Path) -> None:
     cells = _ordered_cells(grid)
     centers = [grid_cell_center(grid.definition, grid_id) for grid_id, _ in cells]
     indices = np.asarray([index for _, index in cells], dtype="int64")
-    with xr.open_dataset(fetched.path) as source:
+    with _open_era5_dataset(fetched.path) as source:
         lat_name = _coordinate_name(source, ("latitude", "lat"))
         lon_name = _coordinate_name(source, ("longitude", "lon"))
         latitude = xr.DataArray([item[0] for item in centers], dims="cell_index")

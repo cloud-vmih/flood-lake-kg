@@ -1,0 +1,7 @@
+source_id: historical_flood_evidence_2020_2026
+source_version: "2026-08-14"
+asset_id: son-la-flood-evidence-2020-2026
+license_id: project-evidence-compilation
+workbook: dataset/Lu_Son_La_2020_2026.xlsx
+parser_version: historical-v2
+quality_policy_path: config/quality/bronze_historical_events.yaml

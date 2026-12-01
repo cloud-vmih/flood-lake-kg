@@ -83,24 +83,20 @@ class SparkAudit:
     def _metrics(
         request: SparkAuditRequest,
         outputs: Sequence[PublishedSnapshot] = (),
+        *,
+        outcome_detail: str | None = None,
     ) -> str:
-        return json.dumps(
-            {
-                "algorithm_version": request.algorithm_version,
-                "build_signature": request.build_signature,
-                "output_snapshots": {
-                    output.table: output.snapshot_id for output in outputs
-                },
-                "policy_id": request.policy_id,
-                **(
-                    {"build_metadata": dict(request.build_metadata)}
-                    if request.build_metadata
-                    else {}
-                ),
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        metrics: dict[str, object] = {
+            "algorithm_version": request.algorithm_version,
+            "build_signature": request.build_signature,
+            "output_snapshots": {output.table: output.snapshot_id for output in outputs},
+            "policy_id": request.policy_id,
+        }
+        if request.build_metadata:
+            metrics["build_metadata"] = dict(request.build_metadata)
+        if outcome_detail is not None:
+            metrics["outcome_detail"] = outcome_detail
+        return json.dumps(metrics, sort_keys=True, separators=(",", ":"))
 
     def _run_row(
         self,
@@ -110,6 +106,7 @@ class SparkAudit:
         finished_at: datetime | None,
         outputs: Sequence[PublishedSnapshot] = (),
         error_code: str | None = None,
+        outcome_detail: str | None = None,
     ) -> dict[str, object]:
         succeeded = status in {"succeeded", "succeeded_with_warning"}
         return {
@@ -126,11 +123,17 @@ class SparkAudit:
             "status": status,
             "retry_count": request.retry_count,
             "input_row_count": None,
-            "output_row_count": sum(output.row_count for output in outputs) if succeeded else None,
+            "output_row_count": (
+                sum(output.row_count for output in outputs)
+                if succeeded
+                else 0 if status == "no_data" else None
+            ),
             "quality_result_json": json.dumps(
                 {"policy_id": request.policy_id}, separators=(",", ":")
             ),
-            "metrics_json": self._metrics(request, outputs),
+            "metrics_json": self._metrics(
+                request, outputs, outcome_detail=outcome_detail
+            ),
             "error_code": error_code,
         }
 
@@ -252,5 +255,96 @@ class SparkAudit:
                 status="failed",
                 finished_at=self.now(),
                 error_code=error_code,
+            )
+        )
+
+    def finalize_no_data(
+        self,
+        request: SparkAuditRequest,
+        *,
+        detail: str,
+        quality_rows: Sequence[Mapping[str, Any]],
+        auxiliary_outputs: Sequence[PublishedSnapshot] = (),
+    ) -> None:
+        """Record an evaluated build with no business rows and no published bundle."""
+        if not detail.strip():
+            raise ValueError("no-data audit requires an explicit detail")
+        quality = tuple(quality_rows)
+        if not quality:
+            raise ValueError("no-data audit requires durable quality results")
+        auxiliary = tuple(auxiliary_outputs)
+        if len({output.table for output in auxiliary}) != len(auxiliary):
+            raise ValueError("no-data auxiliary output tables must be unique")
+
+        finished_at = self.now()
+        quality_status = (
+            "warning"
+            if any(
+                row.get("severity") == "warning" and row.get("status") == "failed"
+                for row in quality
+            )
+            else "passed"
+        )
+        refs = tuple(
+            {
+                "pipeline_run_id": request.pipeline_run_id,
+                "table_name": snapshot.table,
+                "iceberg_snapshot_id": snapshot.snapshot_id,
+                "role": "input",
+                "quality_status": quality_status,
+                "created_at": finished_at,
+            }
+            for snapshot in request.input_snapshots
+        ) + tuple(
+            {
+                "pipeline_run_id": request.pipeline_run_id,
+                "table_name": output.table,
+                "iceberg_snapshot_id": output.snapshot_id,
+                "role": "output",
+                "quality_status": quality_status,
+                "created_at": finished_at,
+            }
+            for output in auxiliary
+        )
+        self.meta.record_snapshot_refs(refs)
+        self.meta.record_qualities(quality)
+        lineages = tuple(
+            {
+                "pipeline_run_id": request.pipeline_run_id,
+                "input_object_id": None,
+                "input_table": snapshot.table,
+                "input_snapshot_id": snapshot.snapshot_id,
+                "output_table": output.table,
+                "output_snapshot_id": output.snapshot_id,
+                "transform_role": request.job_name,
+                "mapping_version": request.algorithm_version,
+                "created_at": finished_at,
+            }
+            for snapshot in request.input_snapshots
+            for output in auxiliary
+        ) + tuple(
+            {
+                "pipeline_run_id": request.pipeline_run_id,
+                "input_object_id": object_id,
+                "input_table": None,
+                "input_snapshot_id": None,
+                "output_table": output.table,
+                "output_snapshot_id": output.snapshot_id,
+                "transform_role": request.job_name,
+                "mapping_version": request.algorithm_version,
+                "created_at": finished_at,
+            }
+            for object_id in request.input_object_ids
+            for output in auxiliary
+        )
+        if lineages:
+            self.meta.record_lineages(lineages)
+        self.meta.record_run(
+            self._run_row(
+                request,
+                status="no_data",
+                finished_at=finished_at,
+                outputs=(),
+                outcome_detail=detail,
             )
         )

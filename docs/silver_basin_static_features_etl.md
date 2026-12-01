@@ -2,6 +2,18 @@
 
 Tài liệu này mô tả cách DAG `silver_basin_static_features` sẽ tạo một bộ đặc trưng tĩnh cho mỗi lưu vực HydroBASINS level 12. Đây là **contract triển khai** của pipeline Bronze → Silver. Spark/Sedona là engine lập kế hoạch, spatial/tabular transform, DQ và Iceberg publish; Python/Rasterio xử lý hydrology raster qua Parquet staging. Tại thời điểm 2026-10-10, repository mới có các kernel tính toán trong `src/flashflood_data/pipelines/silver_static_features/`; DAG, service, Spark job, bảng Iceberg vật lý và cơ chế publish vẫn chưa được triển khai.
 
+
+> Cập nhật 06/11/2026: phần mô tả “chưa triển khai” bên trên là mốc lịch sử.
+> DAG production và luồng stage/Spark publish/audit đã có; smoke hai basin đã thành
+> công với terrain, soil 0–30 cm, WorldCover và Atlas. Xem trạng thái thực tế và các
+> phần còn thiếu trong `src/flashflood_data/pipelines/silver_static_features/README.md`.
+> Phần còn lại của tài liệu giữ vai trò contract đích, không phải checklist đã hoàn tất.
+
+> Cập nhật 07/11/2026: bốn nhóm hiện có đã publish/reuse đủ 179 basin, rerun skip
+> và recovery sau publish đã kiểm chứng. Hydrology/Tc/Kb vẫn chưa nghiệm thu;
+> soil 30–100 cm hoãn bổ sung nguồn theo yêu cầu. Trạng thái vận hành, phạm vi
+> hỗ trợ và hướng dẫn chọn producing version được ghi trong README của package.
+
 Quyết định runtime chung nằm tại [`spark_bronze_to_silver_architecture.md`](spark_bronze_to_silver_architecture.md).
 
 Schema đích đầy đủ nằm trong [`docs/schema_contract/data.md`](schema_contract/data.md), mục `silver.basin_static_feature` và `silver.basin_feature_lineage`.

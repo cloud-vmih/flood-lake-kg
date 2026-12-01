@@ -1,0 +1,70 @@
+pipeline_id: silver_facilities
+contract_version: "1"
+
+input_tables:
+  osm: bronze.osm_feature_raw
+  source_objects: meta.source_objects
+  basin: silver.dim_basin
+
+# Explicit provider identity keeps revision selection scoped to the approved OSM source.
+osm_source_id: geofabrik_vietnam_snapshot
+
+output_tables:
+  facility: silver.dim_facility
+  relation: silver.facility_basin
+
+# Canonical categories are deliberately limited to essential services and
+# infrastructure. A tag not listed here is not promoted to a facility.
+allowed_facility_types:
+  - healthcare
+  - emergency_response
+  - shelter
+  - education
+  - civic_support
+  - power_infrastructure
+  - water_infrastructure
+  - communications_infrastructure
+
+tag_mapping:
+  amenity:
+    hospital: healthcare
+    clinic: healthcare
+    doctors: healthcare
+    fire_station: emergency_response
+    police: emergency_response
+    rescue_station: emergency_response
+    shelter: shelter
+    school: education
+    community_centre: civic_support
+    townhall: civic_support
+  healthcare:
+    hospital: healthcare
+    clinic: healthcare
+    doctor: healthcare
+    centre: healthcare
+  emergency:
+    ambulance_station: emergency_response
+    disaster_response: emergency_response
+    assembly_point: shelter
+    landing_site: emergency_response
+  social_facility:
+    shelter: shelter
+  power:
+    plant: power_infrastructure
+    substation: power_infrastructure
+  man_made:
+    water_works: water_infrastructure
+    wastewater_plant: water_infrastructure
+    pumping_station: water_infrastructure
+    water_tower: water_infrastructure
+    communications_tower: communications_infrastructure
+
+metric_crs: EPSG:32648
+aoi_path: dataset/harmonized/aoi/exposure_aoi.geoparquet
+# The concrete SHA-256 is computed from the pinned AOI file at planning time.
+aoi_hash: runtime_sha256
+mapping_version: osm-facility-tags-v1
+geometry_processing_version: facilities-spatial-v1
+algorithm_version: facilities-normalization-v2
+revision_policy_version: osm-current-revision-v1
+quality_policy_path: config/quality/silver_facilities.yaml

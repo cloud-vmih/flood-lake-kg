@@ -9,6 +9,7 @@ from flashflood_data.shared.spark.models import (
     BuildSignature,
     PinnedSnapshot,
     SparkApplicationRequest,
+    SparkApplicationResult,
     load_spark_runtime_config,
 )
 
@@ -71,4 +72,26 @@ def test_application_request_serialization_contains_references_but_no_credential
     assert json.loads(payload)["snapshots"][0]["snapshot_id"] == 17
     assert "secret" not in payload.lower()
     assert "credential" not in payload.lower()
+
+
+def test_no_data_result_is_explicit_and_round_trips_without_a_publish_manifest() -> None:
+    result = SparkApplicationResult(
+        application_id="silver-facilities-no-data",
+        status="no_data",
+        output_manifest_uri=None,
+        detail="no_facilities_after_aoi_and_quality",
+        quality_rows=({"rule_id": "facility_geometry_valid", "checked_at": "2026-11-30T00:00:00+00:00"},),
+    )
+
+    restored = SparkApplicationResult.from_json(result.to_json())
+
+    assert restored == result
+    assert restored.status == "no_data"
+    assert restored.output_manifest_uri is None
+    with pytest.raises(ValueError, match="explicit detail"):
+        SparkApplicationResult(
+            application_id="silver-facilities-no-data",
+            status="no_data",
+            output_manifest_uri=None,
+        )
 

@@ -1,6 +1,7 @@
 """Consumers must never use a partially published AOI bundle."""
 
 import json
+from stat import S_IROTH
 
 import geopandas as gpd
 import pytest
@@ -13,6 +14,12 @@ def _areas():
     local = box(103, 20, 103.1, 20.1)
     national = box(103, 20, 104, 21)
     return StudyAreas(local, local, national, local, national, national)
+
+
+def test_generated_aoi_is_readable_by_a_spark_worker_with_a_different_uid(tmp_path):
+    paths = write_study_areas(_areas(), tmp_path)
+
+    assert all(path.stat().st_mode & S_IROTH for path in paths)
 
 
 def test_bundle_rerun_has_same_identity_and_detects_modified_member(tmp_path):

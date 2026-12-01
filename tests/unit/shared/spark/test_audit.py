@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -144,3 +145,25 @@ def test_audit_records_explicit_zero_output_without_fabricating_a_snapshot() -> 
     run = meta.events[-1][1]
     assert run["status"] == "succeeded" and run["output_row_count"] == 0
     assert json.loads(run["metrics_json"])["output_snapshots"] == {}
+def test_audit_records_no_data_without_marking_or_referencing_old_outputs() -> None:
+    from flashflood_data.shared.spark.audit import SparkAudit
+
+    meta = _Meta()
+    audit = SparkAudit(meta, now=lambda: datetime(2026, 1, 2, tzinfo=UTC))
+    audit.start(_request())
+    audit.finalize_no_data(
+        _request(),
+        detail="no_facilities_after_aoi_and_quality",
+        quality_rows=({"rule_id": "facility_mapping_allowed", "status": "passed"},),
+    )
+
+    final_run = [row for kind, row in meta.events if kind == "run"][-1]
+    input_refs = next(rows for kind, rows in meta.events if kind == "snapshots")
+    assert final_run["status"] == "no_data"
+    assert final_run["published_at"] is None
+    assert final_run["output_row_count"] == 0
+    assert json.loads(final_run["metrics_json"])["outcome_detail"] == (
+        "no_facilities_after_aoi_and_quality"
+    )
+    assert {row["role"] for row in input_refs} == {"input"}
+    assert not any(kind == "lineage" for kind, _ in meta.events)

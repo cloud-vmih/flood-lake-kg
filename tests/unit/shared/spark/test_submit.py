@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 
 from flashflood_data.shared.spark.models import (
@@ -56,6 +57,63 @@ def test_submitter_parses_structured_result_and_builds_stable_command() -> None:
     assert calls[0][1]["timeout"] == 60
 
 
+def test_submitter_logs_facilities_phase_timings_on_success(caplog) -> None:
+    from flashflood_data.shared.spark.submit import RESULT_PREFIX, SparkSubmitter
+
+    request = _request()
+    payload = {
+        "application_id": request.application_id,
+        "status": "succeeded",
+        "output_manifest_uri": request.output_manifest_uri,
+        "published_snapshots": [],
+        "error_code": None,
+    }
+
+    def run(command, **kwargs):
+        del kwargs
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=(
+                "facilities_phase_finished phase=normalize elapsed_seconds=1.250\n"
+                + RESULT_PREFIX
+                + json.dumps(payload)
+            ),
+        )
+
+    with caplog.at_level(logging.INFO, logger="flashflood_data.shared.spark.submit"):
+        result = SparkSubmitter(runner=run).submit(request)
+
+    assert result.status == "succeeded"
+    assert "facilities_phase_finished phase=normalize elapsed_seconds=1.250" in caplog.text
+
+
+def test_submitter_treats_no_data_as_a_domain_outcome_not_a_failure(caplog) -> None:
+    from flashflood_data.shared.spark.submit import RESULT_PREFIX, SparkSubmitter
+
+    request = _request()
+    payload = {
+        "application_id": request.application_id,
+        "status": "no_data",
+        "output_manifest_uri": None,
+        "published_snapshots": [],
+        "error_code": None,
+        "detail": "no_facilities_after_aoi_and_quality",
+        "quality_rows": [{"rule_id": "facility_mapping_allowed", "status": "passed"}],
+    }
+
+    def run(command, **kwargs):
+        del kwargs
+        return subprocess.CompletedProcess(command, 0, stdout=RESULT_PREFIX + json.dumps(payload))
+
+    with caplog.at_level(logging.ERROR, logger="flashflood_data.shared.spark.submit"):
+        result = SparkSubmitter(runner=run).submit(request)
+
+    assert result.status == "no_data"
+    assert result.detail == "no_facilities_after_aoi_and_quality"
+    assert "Spark application failed" not in caplog.text
+
+
 def test_submitter_returns_timeout_without_changing_application_identity() -> None:
     from flashflood_data.shared.spark.submit import SparkSubmitter
 
@@ -71,7 +129,7 @@ def test_submitter_returns_timeout_without_changing_application_identity() -> No
     assert result.error_code == "spark_submit_timeout"
 
 
-def test_submitter_preserves_structured_domain_failure_on_nonzero_exit() -> None:
+def test_submitter_preserves_structured_domain_failure_on_nonzero_exit(caplog) -> None:
     from flashflood_data.shared.spark.submit import RESULT_PREFIX, SparkSubmitter
 
     request = _request()
@@ -92,9 +150,11 @@ def test_submitter_preserves_structured_domain_failure_on_nonzero_exit() -> None
             stderr="domain failed",
         )
 
-    result = SparkSubmitter(runner=failed).submit(request)
+    with caplog.at_level(logging.ERROR, logger="flashflood_data.shared.spark.submit"):
+        result = SparkSubmitter(runner=failed).submit(request)
     assert result.status == "failed"
     assert result.error_code == "basin_quality_blocked"
+    assert "domain failed" in caplog.text
 
 
 def test_gateway_submitter_posts_request_and_validates_application_identity() -> None:

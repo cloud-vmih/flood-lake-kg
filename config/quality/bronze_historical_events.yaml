@@ -1,0 +1,9 @@
+policy_name: bronze_historical_events
+policy_version: v1
+layer: bronze
+defaults:
+  preserve_non_event_source_rows: true
+rules:
+  - {rule_id: historical_raw_integrity, rule_version: v1, severity: fatal}
+  - {rule_id: historical_source_schema, rule_version: v1, severity: fatal}
+  - {rule_id: historical_non_event_rows_preserved, rule_version: v1, severity: warning}

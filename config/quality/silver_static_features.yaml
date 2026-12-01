@@ -1,0 +1,33 @@
+policy_name: silver_static_features
+policy_version: v1
+layer: silver
+defaults:
+  published_quality_status: [passed, warning]
+rules:
+  - rule_id: static_basin_exists
+    rule_version: v1
+    severity: fatal
+  - rule_id: terrain_values_valid
+    rule_version: v2
+    severity: reject
+  - rule_id: terrain_coverage_valid
+    rule_version: v1
+    severity: reject
+  - rule_id: static_all_groups_complete
+    rule_version: v1
+    severity: warning
+  - rule_id: soil_coverage_valid
+    rule_version: v1
+    severity: reject
+  - rule_id: soil_values_valid
+    rule_version: v1
+    severity: reject
+  - rule_id: landcover_coverage_valid
+    rule_version: v1
+    severity: reject
+  - rule_id: hydrology_values_valid
+    rule_version: v1
+    severity: reject
+  - rule_id: static_group_cache_usage
+    rule_version: v1
+    severity: info

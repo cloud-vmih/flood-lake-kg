@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,7 +44,9 @@ class FeatureConfig:
 
 
 def _feature_path() -> Path:
-    return Path(__file__).resolve().parents[4] / "config" / "features.yaml"
+    configured_root = os.environ.get("FLASHFLOOD_PROJECT_ROOT")
+    root = Path(configured_root) if configured_root else Path(__file__).resolve().parents[4]
+    return root / "config" / "features.yaml"
 
 
 def load_feature_config(path: Path | None = None) -> FeatureConfig:

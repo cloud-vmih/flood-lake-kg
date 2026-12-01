@@ -1,0 +1,9 @@
+policy_name: bronze_flood_news
+policy_version: v1
+layer: bronze
+defaults:
+  published_quality_status: [passed, warning]
+rules:
+  - {rule_id: news_raw_integrity, rule_version: v1, severity: fatal}
+  - {rule_id: news_text_integrity, rule_version: v1, severity: fatal}
+  - {rule_id: news_independent_review_pending, rule_version: v1, severity: warning}

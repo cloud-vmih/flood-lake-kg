@@ -55,6 +55,7 @@ _VECTOR_SOURCES = frozenset(
 )
 _RASTER_SOURCES = frozenset(
     {
+        "hydrosheds_dir_15s_v11_as",
         "cop_dem_glo30_2024_1",
         "soilgrids_2_0",
         "esa_worldcover_2021_v200",
@@ -64,6 +65,7 @@ _RASTER_SOURCES = frozenset(
 _OSM_SOURCE = "geofabrik_vietnam_snapshot"
 _BATCHED_SOURCES = frozenset({"sonla_admin_2025", "soilgrids_2_0"})
 _SOURCE_TO_TABLE = {
+    "hydrosheds_dir_15s_v11_as": "raster_coverage",
     "hydrobasins_v1c": "basin_polygon_raw",
     "basinatlas_v10": "basin_polygon_raw",
     "hydrorivers_v10": "river_reach_raw",
@@ -95,7 +97,8 @@ def _table_for(
         return parse_vector(
             row.source_id, path, object_id=row.object_id, run_id=run_id, parser_version=version
         )
-    if row.source_id in _RASTER_SOURCES and suffix in {".tif", ".tiff", ".dem"}:
+    if row.source_id in _RASTER_SOURCES and (suffix in {".tif", ".tiff", ".dem"}
+            or row.source_id == "hydrosheds_dir_15s_v11_as" and suffix == ".zip"):
         return "raster_coverage", parse_raster(
             path,
             object_id=row.object_id,
@@ -104,6 +107,7 @@ def _table_for(
             run_id=run_id,
             parser_version=version,
             source_id=row.source_id,
+            selection_json=row.selection_json,
         )
     raise ValueError(f"no Bronze parser for {row.source_id} and {suffix}")
 
@@ -115,7 +119,8 @@ def eligible_raw_object(row: SourceObjectRow) -> bool:
         row.source_id in _VECTOR_SOURCES
         and suffix in {".zip", ".gpkg", ".geojson", ".shp"}
         or row.source_id in _RASTER_SOURCES
-        and suffix in {".tif", ".tiff", ".dem"}
+        and (suffix in {".tif", ".tiff", ".dem"}
+             or row.source_id == "hydrosheds_dir_15s_v11_as" and suffix == ".zip")
         or row.source_id == _OSM_SOURCE
         and suffix == ".pbf"
     )

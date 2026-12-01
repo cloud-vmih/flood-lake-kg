@@ -1,0 +1,8 @@
+sources:
+  - source_id: hydrosheds_dir_15s_v11_as
+    adapter: hydrosheds_direction
+    version: "1.1"
+    license_id: HydroSHEDS-license-v1.1
+    settings:
+      expected_checksum: b130225e2dbf470656448d76522d955e9f78d18accb032670c84abb059087892
+      expected_size: 45692402

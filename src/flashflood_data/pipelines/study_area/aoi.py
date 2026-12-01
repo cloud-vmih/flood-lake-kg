@@ -134,6 +134,8 @@ def write_study_areas(
             geometry = canonical_polygon(layers[name])
             layer = gpd.GeoDataFrame({"aoi": [name]}, geometry=[geometry], crs=storage_crs)
             write_geoparquet(layer, path, storage_crs)
+            # Spark reads these bind-mounted AOIs under a different UID.
+            path.chmod(0o644)
         staged = {name: gpd.read_parquet(staging / f"{name}.geoparquet") for name in AOI_NAMES}
         report = inspect_aoi_coverage(
             staged["hydrological_aoi"],

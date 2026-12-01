@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from flashflood_data.shared.spark.submit import RESULT_PREFIX, SparkSubmitter
 _MAX_REQUEST_BYTES = 1024 * 1024
 _MAX_PROCESS_TAIL_BYTES = 2 * 1024 * 1024
 _SUBMIT_LOCK = threading.Lock()
+_LOGGER = logging.getLogger(__name__)
 
 
 def _tail(stream, limit: int = _MAX_PROCESS_TAIL_BYTES) -> str:
@@ -41,8 +43,18 @@ def _traceback_diagnostic(stream) -> str | None:
     return None
 
 
+def _with_log_head(stream, tail: str, label: str) -> str:
+    stream.seek(0, os.SEEK_END)
+    bytes_before_tail = stream.tell() - _MAX_PROCESS_TAIL_BYTES
+    if bytes_before_tail <= 0:
+        return tail
+    stream.seek(0)
+    head = stream.read(min(bytes_before_tail, _MAX_PROCESS_TAIL_BYTES))
+    return f"{head.decode('utf-8', errors='replace')}\n--- captured {label} tail ---\n{tail}"
+
+
 def _bounded_run(command, *, text, capture_output, check, timeout):
-    """Keep long Spark logs on disk and return only a bounded diagnostic tail."""
+    """Keep long Spark logs on disk and return bounded head and tail diagnostics."""
     if not text or not capture_output:
         raise ValueError("Spark gateway runner requires captured text output")
     with TemporaryFile() as stdout, TemporaryFile() as stderr:
@@ -71,11 +83,18 @@ def _bounded_run(command, *, text, capture_output, check, timeout):
                 file=sys.stderr,
                 flush=True,
             )
+        if completed.returncode != 0:
+            _LOGGER.error(
+                "spark_submit_process_failed returncode=%s stdout_tail=\n%s stderr_tail=\n%s",
+                completed.returncode,
+                stdout_tail[-12000:],
+                stderr_tail[-12000:],
+            )
         return subprocess.CompletedProcess(
             command,
             completed.returncode,
-            stdout=stdout_tail,
-            stderr=stderr_tail,
+            stdout=_with_log_head(stdout, stdout_tail, "stdout"),
+            stderr=_with_log_head(stderr, stderr_tail, "stderr"),
         )
 
 
@@ -136,6 +155,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO)
     server = ThreadingHTTPServer(("0.0.0.0", 8090), Handler)
     server.serve_forever()
 

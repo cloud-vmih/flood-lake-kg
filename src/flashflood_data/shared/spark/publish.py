@@ -251,6 +251,7 @@ class SparkTablePublisher:
         overwrite_filter: str | None = None,
         merge_scope: TimestampMergeScope | None = None,
         mutable_fields: Sequence[str] | None = None,
+        check_for_changes: bool = True,
     ) -> PublishedSnapshot:
         if self._committed:
             raise RuntimeError(f"publisher already committed table: {self.table}")
@@ -288,7 +289,10 @@ class SparkTablePublisher:
                     conflicts = self._conflict_count(view, fixed_columns, keys)
                     if conflicts:
                         raise ValueError("immutable columns conflict with existing target row")
-                if self._change_count(view, columns, keys, merge_scope):
+                if (
+                    (mode == "merge" and not check_for_changes)
+                    or self._change_count(view, columns, keys, merge_scope)
+                ):
                     self.spark.sql(
                         merge_sql(
                             self.table,

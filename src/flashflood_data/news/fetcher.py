@@ -1,14 +1,14 @@
 """Tai trang bao: gzip/charset, retry/backoff, lich su theo domain."""
+
 from __future__ import annotations
 
 import gzip
 import time
 import urllib.request
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
-DEFAULT_USER_AGENT = (
-    "SonLaFloodResearchBot/0.1 (nhom nghien cuu; chi doc, tuan thu robots)"
-)
+DEFAULT_USER_AGENT = "SonLaFloodResearchBot/0.1 (nhom nghien cuu; chi doc, tuan thu robots)"
 DEFAULT_TIMEOUT = 30
 DEFAULT_RETRIES = 3
 
@@ -20,11 +20,20 @@ class FetchResult:
     html: str = ""
     elapsed_s: float = 0.0
     error: str = ""
+    body: bytes = b""
+    final_url: str = ""
+    content_type: str = ""
+    content_encoding: str = ""
+    charset: str = "utf-8"
 
 
-def fetch(url: str, *, timeout: int = DEFAULT_TIMEOUT,
-          retries: int = DEFAULT_RETRIES,
-          user_agent: str = DEFAULT_USER_AGENT) -> FetchResult:
+def fetch(
+    url: str,
+    *,
+    timeout: int = DEFAULT_TIMEOUT,
+    retries: int = DEFAULT_RETRIES,
+    user_agent: str = DEFAULT_USER_AGENT,
+) -> FetchResult:
     """GET 1 URL, tu giai nen gzip, doan charset. Loi mang thi thu lai."""
     last = ""
     for attempt in range(retries):
@@ -34,39 +43,51 @@ def fetch(url: str, *, timeout: int = DEFAULT_TIMEOUT,
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read()
                 code = resp.status
-                if "gzip" in resp.headers.get("Content-Encoding", ""):
-                    raw = gzip.decompress(raw)
+                body = raw
+                final_url = resp.geturl()
+                content_type = resp.headers.get("Content-Type", "")
+                content_encoding = resp.headers.get("Content-Encoding", "")
+                if "gzip" in content_encoding:
+                    raw = gzip.decompress(body)
                 charset = resp.headers.get_content_charset() or "utf-8"
             try:
                 html = raw.decode(charset)
             except (UnicodeDecodeError, LookupError):
-                html = raw.decode(charset, "ignore")
-            return FetchResult(ok=True, http=code, html=html,
-                               elapsed_s=round(time.time() - started, 1))
+                html = raw.decode("utf-8", "replace")
+            return FetchResult(
+                ok=True,
+                http=code,
+                html=html,
+                elapsed_s=round(time.time() - started, 1),
+                body=body,
+                final_url=final_url,
+                content_type=content_type,
+                content_encoding=content_encoding,
+                charset=charset,
+            )
         except Exception as exc:  # noqa: BLE001 - ghi nhan de retry
             last = f"{type(exc).__name__}: {exc}"
-            time.sleep(2 * (attempt + 1))
+            if attempt + 1 < retries:
+                time.sleep(2 * (attempt + 1))
     return FetchResult(ok=False, error=last[:300])
 
 
 @dataclass
 class PoliteFetcher:
     """Gian request theo domain de khong doi bom server bao."""
+
     min_interval_s: float = 2.0
     timeout: int = DEFAULT_TIMEOUT
     retries: int = DEFAULT_RETRIES
     user_agent: str = DEFAULT_USER_AGENT
-    _last_host: str = field(default="", init=False, repr=False)
-    _last_time: float = field(default=0.0, init=False, repr=False)
+    _last_times: dict[str, float] = field(default_factory=dict, init=False, repr=False)
 
     def get(self, url: str) -> FetchResult:
-        host = urllib.request.urlparse(url).netloc
-        if host == self._last_host:
-            wait = self.min_interval_s - (time.time() - self._last_time)
+        host = urlsplit(url).netloc.lower()
+        if host in self._last_times:
+            wait = self.min_interval_s - (time.monotonic() - self._last_times[host])
             if wait > 0:
                 time.sleep(wait)
-        result = fetch(url, timeout=self.timeout, retries=self.retries,
-                       user_agent=self.user_agent)
-        self._last_host = host
-        self._last_time = time.time()
+        result = fetch(url, timeout=self.timeout, retries=self.retries, user_agent=self.user_agent)
+        self._last_times[host] = time.monotonic()
         return result
