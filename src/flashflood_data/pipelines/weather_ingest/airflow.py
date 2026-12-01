@@ -47,7 +47,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
     def register_dynamic_registry() -> dict[str, int]:
         return build_weather_runtime(config_path).register_meta()
 
-    @task(retries=2)
+    @task(retries=2, pool="silver_writer")
     def ensure_source_grid() -> dict[str, object]:
         return build_weather_runtime(config_path).ensure_source_grid().to_document()
 

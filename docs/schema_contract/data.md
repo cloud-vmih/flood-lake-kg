@@ -689,9 +689,9 @@ SoilGrids 0–30 cm cần tổng hợp có trọng số theo bề dày các kho�
 
 ### `silver.source_grid` — `(source_id, source_grid_version, source_grid_id)`; **đã có contract vật lý**
 
-**Vai trò:** Định nghĩa identity, hình học và membership AOI của ô lưới thời tiết. Pipeline đăng
-ký phần lưới giao `vietnam_hydrological_aoi`; khi scope Sơn La mở rộng, ô cũ giữ nguyên
-`source_grid_id` và `cell_index` để raster slice cũ vẫn đọc được.
+**Vai trò:** Định nghĩa identity, hình học và membership AOI cho các lưới nguồn dùng chung,
+bao gồm weather và WorldPop. Mỗi product có `source_id` và `source_grid_version` riêng;
+cell ID/index giữ theo alignment toàn cục, còn `scope_ids` chỉ thêm membership AOI.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
@@ -844,7 +844,7 @@ valid time/window và revision; pipeline tương lai kiểm tra uniqueness của
 | `distance_to_outlet_m` | double ? | Khoảng cách tới outlet. |
 | `quality_status` | string ! | QA gán basin. |
 
-### `silver.population_grid` — `(source_id, source_grid_version, source_grid_id, reference_year)`
+### `silver.population_grid` — `(source_id, source_grid_version, source_grid_id, population_version)`
 
 **Vai trò:** Lưu ước tính dân số theo ô lưới và năm tham chiếu để tính exposure.
 
@@ -853,13 +853,36 @@ valid time/window và revision; pipeline tương lai kiểm tra uniqueness của
 | `source_id` | string ! PK/FK | Sản phẩm dân số, ví dụ WorldPop. |
 | `source_grid_version` | string ! PK/FK | Grid của sản phẩm. |
 | `source_grid_id` | string ! PK/FK | Ô dân số. |
-| `reference_year` | int ! PK | Năm dân số. |
+| `population_version` | string ! PK | Revision payload và policy dân số; tách biệt với version hình học của grid. |
+| `reference_year` | int ! | Năm tham chiếu lấy từ product WorldPop đã cấu hình. |
 | `population_count` | double ? | Tổng người ước tính. |
 | `population_density` | double ? | Mật độ theo unit sản phẩm. |
 | `children_population` | double ? | Chỉ từ nguồn tuổi riêng, không suy từ tổng. |
 | `elderly_population` | double ? | Chỉ từ nguồn tuổi riêng. |
-| `available_at` | timestamp ! | Mốc công bố của sản phẩm. |
+| `population_unit` | string ! | Đơn vị chuẩn hóa; count dùng `persons`. |
+| `available_at` | timestamp ! | Mốc công bố/ingest có thẩm quyền lấy từ Meta. |
 | `source_object_id` | string ! FK | Raster/object nguồn. |
+| `source_checksum` | string ! | Checksum payload raster dùng cho revision dân số. |
+| `quality_status` | string ! | Trạng thái DQ; nodata được giữ null. |
+
+### `silver.population_by_admin` và `silver.population_by_basin`
+
+Hai bảng lưu dân số WorldPop đã tổng hợp trong exposure AOI. Mỗi dòng lưu một vùng
+trong một `build_signature`, cùng với `source_id`, `source_grid_version`,
+`population_version` và `reference_year`.
+
+| Bảng | Định danh vùng |
+| --- | --- |
+| `silver.population_by_admin` | `boundary_set`, `boundary_version`, `admin_level`, `admin_id`. Có thêm `admin_name` và `parent_admin_id` để hiển thị và điều hướng. |
+| `silver.population_by_basin` | `basin_id`, `basin_version` của lưu vực L12. |
+
+`sonla_2025` có cấp xã và tỉnh. `gadm_4_1` có cấp xã, huyện và tỉnh theo ranh giới
+lịch sử. Pipeline cộng dân số theo tỷ lệ diện tích pixel giao với vùng trong AOI,
+sau đó làm tròn một lần và lưu `population_count` dưới dạng `BIGINT`.
+Giá trị vẫn null nếu vùng không có pixel dân số hợp lệ.
+`region_area_m2` là diện tích toàn vùng, `grid_covered_area_m2` là diện tích có ô
+lưới đã qua kiểm tra, và `valid_population_area_m2` chỉ tính phần có giá trị dân số.
+`coverage_fraction` là diện tích có giá trị dân số chia cho diện tích toàn vùng.
 
 ### `silver.dim_road_node` — `(road_node_id, road_version)`
 

@@ -1,0 +1,28 @@
+pipeline_id: silver_population
+contract_version: v2
+source_id: worldpop_vnm_2025
+reference_year: 2025
+input_tables:
+  raster_coverage: bronze.raster_coverage
+  source_objects: meta.source_objects
+  basins: silver.dim_basin
+output_tables:
+  population: silver.population_grid
+  grid: silver.source_grid
+  admin: silver.population_by_admin
+  basin: silver.population_by_basin
+parent_grid:
+  # WorldPop Vietnam crop aligns to the provider's 3 arc-second global pixel grid.
+  transform: [0.00083333333, 0.0, -180.0, 0.0, -0.00083333333, 90.0]
+  width: 432000
+  height: 216000
+  crs: EPSG:4326
+aoi_path: dataset/harmonized/aoi/exposure_aoi.geoparquet
+metric_crs: EPSG:32648
+population_semantics: count_per_cell
+population_unit: persons
+nodata_policy: preserve_null
+block_size: 512
+algorithm_version: worldpop-cell-v1
+revision_policy_version: worldpop-authoritative-v1
+quality_policy_path: config/quality/silver_population.yaml

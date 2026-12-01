@@ -54,6 +54,18 @@ datasets:
   silver.facility_basin:
     description: "Spatial relations between versioned facilities and basin versions"
     quality_policy_id: silver_facilities-v1
+  silver.source_grid:
+    description: "Stable provider grid cells shared by weather and population products"
+    quality_policy_id: silver_source_grid-v1
+  silver.population_grid:
+    description: "WorldPop population values registered against stable source grid cells"
+    quality_policy_id: silver_population-v1
+  silver.population_by_admin:
+    description: "WorldPop population estimates and coverage by versioned Sơn La administrative area"
+    quality_policy_id: silver_population-v1
+  silver.population_by_basin:
+    description: "WorldPop population estimates and coverage by versioned L12 basin"
+    quality_policy_id: silver_population-v1
   silver.basin_feature_lineage:
     description: "Raw/derived object contributions to each basin static build"
     quality_policy_id: silver_static_features-v1

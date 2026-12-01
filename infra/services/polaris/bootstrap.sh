@@ -39,6 +39,7 @@ if ! printf '%s' "$catalogs" | jq -e --arg name "$CATALOG_NAME" \
       "endpoint": "http://minio:9000",
       "endpointInternal": "http://minio:9000",
       "pathStyleAccess": true,
+      "stsUnavailable": true,
       "region": "us-east-1"
     }
   }
