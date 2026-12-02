@@ -76,6 +76,7 @@ def load_polaris_catalog(settings: LakehouseSettings) -> Catalog:
             f"{settings.polaris_client_secret.get_secret_value()}"
         ),
         scope="PRINCIPAL_ROLE:ALL",
+        **{"header.X-Iceberg-Access-Delegation": ""},
     )
 
 

@@ -1,6 +1,5 @@
 """Stable global grid definitions and Iceberg registration for weather providers."""
 
-import json
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -10,7 +9,6 @@ from typing import Protocol
 
 import geopandas as gpd
 import shapely
-from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
 SELECTION_VERSION = "cell-selection-v1"
@@ -30,47 +28,14 @@ def cell_selection_digest(grid_version: str, indices: Iterable[int]) -> str:
     )
     return sha256(canonical.encode()).hexdigest()
 
+from flashflood_data.shared.spatial_grid import (
+    GridDefinition,
+    build_grid_rows,
+    grid_cell_center,
+)
 
-@dataclass(frozen=True)
-class GridDefinition:
-    """Globally anchored regular grid whose identity is independent of an AOI."""
-
-    source_id: str
-    source_grid_version: str
-    resolution_x: float
-    resolution_y: float
-    north: float
-    west: float
-    width: int
-    height: int
-    crs: str
-
-    @classmethod
-    def create(
-        cls,
-        *,
-        source_id: str,
-        resolution_x: float,
-        resolution_y: float,
-        north: float,
-        west: float,
-        width: int,
-        height: int,
-        crs: str = "EPSG:4326",
-    ) -> "GridDefinition":
-        values = {
-            "source_id": source_id,
-            "resolution_x": resolution_x,
-            "resolution_y": resolution_y,
-            "north": north,
-            "west": west,
-            "width": width,
-            "height": height,
-            "crs": crs,
-        }
-        canonical = json.dumps(values, sort_keys=True, separators=(",", ":"))
-        version = f"regular-grid-{sha256(canonical.encode()).hexdigest()[:16]}"
-        return cls(source_grid_version=version, **values)
+__all__ = ["GridDefinition", "GridRegistration", "WeatherGridRegistry",
+           "build_grid_rows", "grid_cell_center", "grid_definition_for_provider"]
 
 
 @dataclass(frozen=True)

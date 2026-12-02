@@ -20,6 +20,19 @@ _TYPES = {
     "list_string": pa.list_(pa.string()),
 }
 
+_POPULATION_ROLLUP_FIELDS = """
+    build_signature string !
+    source_id string !
+    source_grid_version string !
+    population_version string !
+    reference_year int !
+    population_count long ?
+    region_area_m2 double !
+    grid_covered_area_m2 double !
+    valid_population_area_m2 double !
+    coverage_fraction double !
+"""
+
 BRONZE_KEYS: dict[str, tuple[str, ...]] = {
     "basin_polygon_raw": ("source_feature_id",),
     "river_reach_raw": ("source_feature_id",),
@@ -685,6 +698,34 @@ _DEFINITIONS = {
         contribution string ?
         qa_status string !
     """,
+    ("silver", "population_grid"): """
+        source_id string !
+        source_grid_version string !
+        source_grid_id string !
+        population_version string !
+        reference_year int !
+        population_count double ?
+        population_density double ?
+        children_population double ?
+        elderly_population double ?
+        population_unit string !
+        available_at timestamp !
+        source_object_id string !
+        source_checksum string !
+        quality_status string !
+    """,
+    ("silver", "population_by_admin"): """
+        boundary_set string !
+        boundary_version string !
+        admin_level string !
+        admin_id string !
+        admin_name string !
+        parent_admin_id string ?
+    """ + _POPULATION_ROLLUP_FIELDS.lstrip("\n"),
+    ("silver", "population_by_basin"): """
+        basin_id string !
+        basin_version string !
+    """ + _POPULATION_ROLLUP_FIELDS.lstrip("\n"),
     ("silver", "source_grid"): """
         source_id string !
         source_grid_version string !

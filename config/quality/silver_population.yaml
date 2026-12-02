@@ -1,0 +1,24 @@
+policy_name: silver_population
+policy_version: v1
+layer: silver
+defaults:
+  published_quality_status: [passed, warning]
+rules:
+  - rule_id: population_identity_complete
+    rule_version: v1
+    severity: fatal
+  - rule_id: population_grid_alignment_valid
+    rule_version: v1
+    severity: fatal
+  - rule_id: population_value_finite_nonnegative
+    rule_version: v1
+    severity: reject
+  - rule_id: population_source_grid_exists
+    rule_version: v1
+    severity: fatal
+  - rule_id: population_nodata_preserved
+    rule_version: v1
+    severity: warning
+  - rule_id: population_cells_available
+    rule_version: v1
+    severity: warning

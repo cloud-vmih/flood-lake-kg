@@ -20,7 +20,7 @@ def catalog_options(environ: Mapping[str, str]) -> dict[str, str]:
     values = {key: environ[key] for key in REQUIRED_ENV}
     catalog = values["POLARIS_CATALOG"]
     prefix = f"spark.sql.catalog.{catalog}"
-    return {
+    options = {
         "spark.sql.extensions": (
             "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions,"
             "org.apache.sedona.sql.SedonaSqlExtensions"
@@ -40,11 +40,26 @@ def catalog_options(environ: Mapping[str, str]) -> dict[str, str]:
         ),
         f"{prefix}.scope": "PRINCIPAL_ROLE:ALL",
         f"{prefix}.io-impl": "org.apache.iceberg.aws.s3.S3FileIO",
+        f"{prefix}.header.X-Iceberg-Access-Delegation": "",
         f"{prefix}.s3.endpoint": values["MINIO_ENDPOINT"],
         f"{prefix}.s3.path-style-access": "true",
         f"{prefix}.s3.region": "us-east-1",
         "spark.redaction.regex": "(?i)secret|password|token|access[.]?key|credential",
+        "spark.hadoop.fs.s3a.endpoint": values["MINIO_ENDPOINT"],
+        "spark.hadoop.fs.s3a.path.style.access": "true",
+        "spark.hadoop.fs.s3a.connection.ssl.enabled": str(
+            values["MINIO_ENDPOINT"].lower().startswith("https://")
+        ).lower(),
     }
+    access_key = environ.get("AWS_ACCESS_KEY_ID") or environ.get("MINIO_ROOT_USER")
+    secret_key = environ.get("AWS_SECRET_ACCESS_KEY") or environ.get("MINIO_ROOT_PASSWORD")
+    if access_key and secret_key:
+        options["spark.hadoop.fs.s3a.access.key"] = access_key
+        options["spark.hadoop.fs.s3a.secret.key"] = secret_key
+        options["spark.hadoop.fs.s3a.aws.credentials.provider"] = (
+            "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"
+        )
+    return options
 
 
 def session_options(
