@@ -1,6 +1,8 @@
 """Production dependency composition and restart-safe weather planning."""
 
 import json
+import logging
+import os
 import re
 import shutil
 import tempfile
@@ -16,6 +18,11 @@ from urllib.parse import urlsplit
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.weather_ingest.bronze import WeatherBronzeService
+from flashflood_data.pipelines.weather_ingest.changes import (
+    SLICE_EVIDENCE_FIELDS,
+    WeatherChangeStore,
+    make_bronze_changes,
+)
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
 from flashflood_data.pipelines.weather_ingest.coverage_repair import (
     complete_slice_evidence,
@@ -35,6 +42,13 @@ from flashflood_data.pipelines.weather_ingest.grids import (
 )
 from flashflood_data.pipelines.weather_ingest.landing import WeatherLandingService
 from flashflood_data.pipelines.weather_ingest.lifecycle import ObjectLifecycleStore
+from flashflood_data.pipelines.weather_ingest.live import (
+    IFS_LIVE_STREAM,
+    NOW_LIVE_CURSOR,
+    advance_now_cursor,
+    live_ifs_stream,
+    plan_live_weather,
+)
 from flashflood_data.pipelines.weather_ingest.models import (
     FetchAttemptRecord,
     FetchedWeatherObject,
@@ -240,6 +254,8 @@ class WeatherRuntime:
         return self.settings.staging_root / "weather" / "runs" / pipeline_token / run_token
 
     def stream(self, stream_id: str):
+        if stream_id == IFS_LIVE_STREAM and self.config.provider == "ifs_openmeteo":
+            return live_ifs_stream(self.config.streams[0])
         try:
             return next(stream for stream in self.config.streams if stream.stream_id == stream_id)
         except StopIteration as error:
@@ -992,6 +1008,100 @@ class WeatherRuntime:
             for stream in self.config.streams
         }
 
+    def list_live_now(self):
+        return self.provider("gauge_now").list_now_windows()
+
+    def plan_live_document(
+        self, grid: GridRegistration, *, now: datetime, limit: int | None, now_observation=None,
+    ):
+        def inventory(valid_times):
+            return self.inventory.available_objects(
+                self.config.source_id,
+                valid_times=[value.strftime("%Y-%m-%dT%H:%M:%SZ") for value in valid_times],
+            )
+
+        resources = {}
+        if self.config.provider == "gsmap":
+            provider = self.provider("gauge_now")
+            if now_observation:
+                from flashflood_data.pipelines.weather_ingest.gsmap_live import GsmapNowAsset
+                from flashflood_data.pipelines.weather_ingest.models import WeatherWindow
+
+                now = _datetime(now_observation["observed_at"])
+                listing = tuple(
+                    GsmapNowAsset(
+                        WeatherWindow.model_validate(asset["window"]),
+                        str(asset["filename"]), str(asset["url"]), asset["revision"],
+                    )
+                    for asset in now_observation["assets"]
+                )
+            else:
+                listing = provider.list_now_windows()
+            state = self.watermarks.load(
+                self.config.source_id, self.config.streams[0].product,
+                NOW_LIVE_CURSOR, grid.scope_id,
+            )
+            live_state = json.loads(state.detail_json) if state else {}
+            archive_scan_end = live_state.get("archive_scan_end")
+            resources.update(
+                available=listing,
+                now_cursor=None if state is None else state.cursor_time,
+                archive_scan_end=_datetime(archive_scan_end) if archive_scan_end else None,
+                archive_exists=provider.archive_available_for_recovery,
+                validated_revisions=live_state.get("validated_revisions"),
+            )
+        elif self.config.provider == "ifs_openmeteo":
+            provider = self.provider(IFS_LIVE_STREAM, grid)
+
+            def cycle_lookup(known):
+                return provider.discover_cycle(
+                    now, known_cycle=known, metadata_url=os.getenv("IFS_METADATA_URL")
+                    or "https://api.open-meteo.com/data/ecmwf_ifs/static/meta.json",
+                )
+
+            resources["cycle_lookup"] = cycle_lookup
+        return plan_live_weather(
+            self.config, grid, now=now, limit=limit, inventory=inventory,
+            bounds=_aoi_bounds(self.root, self.config.aoi_path), **resources,
+        )
+
+    def publish_bronze_change(self, result: dict[str, object]) -> list[str]:
+        """Recover the exact accepted slice keys from the committed Bronze snapshot."""
+        from pyiceberg.expressions import In
+
+        if not result.get("object_ids") or not result.get("snapshot_id"):
+            return []
+        table = self.table_store.catalog.load_table(("bronze", "weather_raster_slice"))
+        snapshot_id = int(result["snapshot_id"])
+        require_snapshot(table, snapshot_id, "bronze.weather_raster_slice")
+        snapshot = table.snapshot_by_id(snapshot_id)
+        object_ids = tuple(map(str, result["object_ids"]))
+        rows = table.scan(
+            snapshot_id=snapshot_id, row_filter=In("object_id", object_ids),
+            selected_fields=SLICE_EVIDENCE_FIELDS,
+        ).to_arrow().to_pylist()
+        observations = {}
+        for item in self.inventory.available_objects(self.config.source_id, object_ids=object_ids):
+            seen = json.loads(item.provider_metadata_json or "{}").get("provider_first_seen_at")
+            if seen:
+                observations[item.object_id] = _datetime(seen)
+        for row in rows:
+            row["available_at"] = observations.get(row["object_id"], row["available_at"])
+        committed_at = datetime.fromtimestamp(snapshot.timestamp_ms / 1000, tz=UTC)
+        changes = make_bronze_changes(result, rows, committed_at)
+        store = WeatherChangeStore(self.object_store)
+        pending = []
+        for change in changes:
+            published = store.publish(change)
+            if published is not None:
+                pending.append(published)
+                logging.getLogger(__name__).info(
+                    "weather_bronze_change change_id=%s first_seen_at=%s bronze_committed_at=%s "
+                    "window_count=%s",
+                    published, change.first_seen_at, change.bronze_committed_at, len(change.groups),
+                )
+        return pending
+
     def plan_document(
         self,
         cursors: dict[str, object],
@@ -1399,6 +1509,38 @@ class WeatherRuntime:
         *,
         run_id: str,
     ) -> dict[str, object]:
+        if plan["mode"] == "live":
+            progress = plan.get("now_progress")
+            if progress is not None:
+                objects_by_asset = {
+                    row["asset_id"]: row["object_id"] for row in outcomes if row.get("object_id")
+                }
+                progress = {
+                    **progress, "objects_by_end": {
+                        **progress["objects_by_end"],
+                        **{
+                            _datetime(item["window"]["end"]).isoformat():
+                            objects_by_asset[item["asset_id"]]
+                            for item in plan["missing"] if item["asset_id"] in objects_by_asset
+                        },
+                    },
+                    "spatial_scope_id": plan["spatial_scope_id"],
+                    "weather_run_id": run_id,
+                    "checked_revisions": {
+                        _datetime(item["window"]["end"]).isoformat():
+                        item["options"]["provider_listing_revision"]
+                        for item in plan["missing"]
+                        if item["asset_id"] in objects_by_asset
+                        and item["options"].get("provider_listing_revision")
+                    },
+                }
+            return {
+                "mode": "live", "watermarks_updated": 0, "now_progress": progress,
+                "live_object_ids": list(dict.fromkeys((
+                    *plan["existing_object_ids"],
+                    *(str(outcome["object_id"]) for outcome in outcomes if outcome.get("object_id")),
+                ))),
+            }
         if plan["mode"] in {"backfill", "coverage_repair"}:
             return {
                 "mode": plan["mode"],
@@ -1452,6 +1594,38 @@ class WeatherRuntime:
             updates += 1
             cursors[str(document["stream_id"])] = cursor.isoformat()
         return {"mode": "catchup", "watermarks_updated": updates, "cursors": cursors}
+
+    def confirm_live_now(self, progress, *, run_id: str) -> dict[str, object]:
+        candidate_ids = tuple(dict.fromkeys(progress["objects_by_end"].values()))
+        published = self.bronze_service().published_object_ids(
+            candidate_ids, self.config.parser_version,
+        )
+        cursor = advance_now_cursor(progress, published)
+        safe_end = _datetime(progress["expected_end"])
+        status = "ready" if cursor >= safe_end else "gap"
+        validated_revisions = {
+            **progress["validated_revisions"],
+            **{
+                end: revision for end, revision in progress["checked_revisions"].items()
+                if progress["objects_by_end"].get(end) in published
+            },
+        }
+        self.watermarks.save(IngestWatermark(
+            source_id=self.config.source_id,
+            product=self.config.streams[0].product,
+            stream_id=NOW_LIVE_CURSOR,
+            spatial_scope_id=str(progress["spatial_scope_id"]),
+            cursor_time=cursor,
+            last_safe_end=safe_end,
+            last_run_id=run_id,
+            status=status,
+            updated_at=datetime.now(UTC),
+            detail_json=json.dumps({
+                "archive_scan_end": progress.get("archive_scan_end"),
+                "validated_revisions": validated_revisions,
+            }),
+        ))
+        return {"status": status, "cursor": cursor.isoformat(), "expected_end": safe_end.isoformat()}
 
     def bronze_service(self) -> WeatherBronzeService:
         quality_policy = load_quality_policy(

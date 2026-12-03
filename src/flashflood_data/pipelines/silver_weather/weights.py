@@ -17,6 +17,8 @@ def build_grid_basin_weights(
     grid_rows: Any,
     basin_rows: Any,
     config: WeatherAggregationConfig,
+    *,
+    offline_crs: bool = False,
 ) -> Any:
     """Return a lazy Spark frame of positive-area cell/basin intersections.
 
@@ -26,7 +28,14 @@ def build_grid_basin_weights(
     """
     grid_view = f"weather_grid_{uuid4().hex}"
     basin_view = f"weather_basin_{uuid4().hex}"
-    crs = _literal(config.equal_area_crs)
+    # EPSG:6933 (WGS 84 / NSIDC EASE-Grid 2.0 Global) uses ellipsoidal
+    # Lambert cylindrical equal area, standard parallel 30°, zero origin.
+    # Sedona 1.9 resolves the numeric authority over HTTP on first use.
+    # The same parameters can be evaluated offline for the live ingest path.
+    crs = _literal(
+        "+proj=cea +lat_ts=30 +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs"
+        if offline_crs and config.equal_area_crs == "EPSG:6933" else config.equal_area_crs
+    )
     version = _literal(config.geometry_processing_version)
     views: list[str] = []
     try:

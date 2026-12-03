@@ -1,5 +1,6 @@
 """Stable global grid definitions and Iceberg registration for weather providers."""
 
+import json
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -10,6 +11,21 @@ from typing import Protocol
 import geopandas as gpd
 import shapely
 from shapely.geometry.base import BaseGeometry
+
+from flashflood_data.shared.spatial_grid import (
+    GridDefinition,
+    build_grid_rows,
+    grid_cell_center,
+)
+
+__all__ = [
+    "GridDefinition",
+    "GridRegistration",
+    "WeatherGridRegistry",
+    "build_grid_rows",
+    "grid_cell_center",
+    "grid_definition_for_provider",
+]
 
 SELECTION_VERSION = "cell-selection-v1"
 
@@ -27,16 +43,6 @@ def cell_selection_digest(grid_version: str, indices: Iterable[int]) -> str:
         separators=(",", ":"),
     )
     return sha256(canonical.encode()).hexdigest()
-
-from flashflood_data.shared.spatial_grid import (
-    GridDefinition,
-    build_grid_rows,
-    grid_cell_center,
-)
-
-__all__ = ["GridDefinition", "GridRegistration", "WeatherGridRegistry",
-           "build_grid_rows", "grid_cell_center", "grid_definition_for_provider"]
-
 
 @dataclass(frozen=True)
 class GridRegistration:
@@ -148,76 +154,6 @@ def grid_definition_for_provider(provider: str, resolution: float) -> GridDefini
             height=1800,
         )
     raise ValueError(f"unsupported weather grid provider: {provider}")
-
-
-def _candidate_range(low: float, high: float, origin: float, step: float, count: int) -> range:
-    start = max(0, math.floor((low - origin) / step))
-    stop = min(count - 1, math.floor((high - origin) / step))
-    return range(start, stop + 1)
-
-
-def build_grid_rows(
-    definition: GridDefinition,
-    geometry: BaseGeometry,
-    scope_id: str,
-) -> list[dict[str, object]]:
-    """Build intersecting cells while retaining their global row/column index."""
-    if geometry.is_empty or not geometry.is_valid:
-        raise ValueError("weather grid scope geometry must be valid and nonempty")
-    west, south, east, north = geometry.bounds
-    columns = _candidate_range(
-        west, east, definition.west, definition.resolution_x, definition.width
-    )
-    first_row = max(0, math.floor((definition.north - north) / definition.resolution_y))
-    last_row = min(
-        definition.height - 1,
-        math.floor((definition.north - south) / definition.resolution_y),
-    )
-    rows: list[dict[str, object]] = []
-    for row_index in range(first_row, last_row + 1):
-        top = definition.north - row_index * definition.resolution_y
-        bottom = top - definition.resolution_y
-        for column_index in columns:
-            left = definition.west + column_index * definition.resolution_x
-            right = left + definition.resolution_x
-            cell = box(left, bottom, right, top)
-            if not cell.intersects(geometry):
-                continue
-            cell_index = row_index * definition.width + column_index
-            rows.append(
-                {
-                    "source_id": definition.source_id,
-                    "source_grid_version": definition.source_grid_version,
-                    "source_grid_id": f"row={row_index},col={column_index}",
-                    "cell_index": cell_index,
-                    "row_index": row_index,
-                    "column_index": column_index,
-                    "geometry_wkb": shapely.to_wkb(cell, byte_order=1, output_dimension=2),
-                    "bbox_wgs84": [left, bottom, right, top],
-                    "centroid_lon": round((left + right) / 2, 10),
-                    "centroid_lat": round((bottom + top) / 2, 10),
-                    "resolution_x": definition.resolution_x,
-                    "resolution_y": definition.resolution_y,
-                    "crs": definition.crs,
-                    "scope_ids": [scope_id],
-                }
-            )
-    return sorted(rows, key=lambda item: int(item["cell_index"]))
-
-
-def grid_cell_center(definition: GridDefinition, source_grid_id: str) -> tuple[float, float]:
-    """Return `(latitude, longitude)` for a stable row/column cell ID."""
-    try:
-        row_text, column_text = source_grid_id.split(",")
-        row = int(row_text.removeprefix("row="))
-        column = int(column_text.removeprefix("col="))
-    except (ValueError, AttributeError) as error:
-        raise ValueError(f"invalid source grid ID: {source_grid_id}") from error
-    if not 0 <= row < definition.height or not 0 <= column < definition.width:
-        raise ValueError(f"source grid ID is outside its definition: {source_grid_id}")
-    longitude = definition.west + (column + 0.5) * definition.resolution_x
-    latitude = definition.north - (row + 0.5) * definition.resolution_y
-    return round(latitude, 10), round(longitude, 10)
 
 
 def _scope_id(name: str, geometry: BaseGeometry) -> str:

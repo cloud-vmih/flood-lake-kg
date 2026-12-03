@@ -1,0 +1,6 @@
+contract_version: v1
+algorithm_version: native-overlay-tr55-v3
+hsg_version: "1"
+worldcover_version: "2021-v200"
+# Below the pilot threshold, publish composition and a warning with null CN.
+minimum_coverage: 0.95

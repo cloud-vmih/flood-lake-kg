@@ -445,6 +445,24 @@ tại thời điểm probe, nên kết quả cho thấy số tháng đọc giả
 - **Cách sửa:** Chọn window theo limit của catchup trước khi đối chiếu. Dùng cell metadata có sẵn trong manifest Raw. Chỉ đọc bằng chứng Bronze theo từng object legacy đúng window và scope nếu manifest thiếu `cell_indices`. Vẫn giữ điều kiện đủ cell, biến và thời gian cho object legacy.
 - **Kết quả đo:** Probe chỉ đọc trên lakehouse thật mất 6,6 giây, peak RSS 242,7 MiB. Manifest đủ bằng chứng cho window tháng 06/2025 nên planner không đọc cell arrays Bronze. Probe chọn 11 file tháng kể từ 07/2025 và 12 file ngày kể từ 01/10/2026.
 
+## `silver_weather_incremental` — cập nhật 02/12/2026
+
+- Run Silver theo tháng duyệt lại lịch sử khi snapshot Bronze đổi. Luồng mới
+  nhận manifest từ Bronze và chọn đúng cửa sổ, cycle và revision cần xử lý.
+  DAG `silver_weather_backfill` nhả pool ghi giữa các task tháng.
+- Log `weather_silver_incremental_timing` ghi mốc thấy nguồn, Bronze commit,
+  lập plan, Spark bắt đầu, Silver commit và audit hoàn tất. Result manifest
+  giữ thời gian scan Bronze, xác minh trọng số, chọn revision, chuẩn hóa,
+  aggregate, DQ, chọn nguồn mưa và MERGE.
+- Fixture cô lập trên Spark 4.1.3, Iceberg 1.11 và Sedona 1.9.1 đã kiểm tạo
+  trọng số offline, dùng lại trọng số, chọn đúng cửa sổ, giữ các dòng ngoài
+  phạm vi và giữ nguyên snapshot Silver khi replay. Airflow 3.3.1 serialize
+  được các DAG và cả hai cấu hình lịch legacy/live.
+- Phép thử IFS đọc được metadata và dữ liệu mưa của một cycle tại một điểm
+  Sơn La. Phép thử listing GSMaP NOW bị FTP từ chối kết nối. Chưa có chuỗi
+  24 cửa sổ thực tế để tính p50/p95, nên mục tiêu p95 10 phút vẫn là mốc
+  nghiệm thu khi chạy pilot.
+
 ## Mẫu bổ sung cho DAG tiếp theo
 
 Sao chép mục này khi có tối ưu mới; ghi rõ baseline và thay đổi nào thực sự được đo.

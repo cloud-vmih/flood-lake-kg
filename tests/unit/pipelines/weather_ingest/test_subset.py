@@ -244,6 +244,39 @@ def test_ifs_subset_rejects_response_outside_requested_scope(tmp_path: Path) -> 
     assert source.exists()
 
 
+@pytest.mark.parametrize("version", [1, 2])
+def test_ifs_subset_accepts_shifted_model_points_for_requested_cells(tmp_path: Path, version):
+    definition = GridDefinition.create(
+        source_id="ifs_openmeteo", resolution_x=1, resolution_y=1,
+        north=1, west=0, width=2, height=2,
+    )
+    grid = _registration(definition, ((0, 0), (0, 1)))
+    responses = [
+        {
+            "latitude": 0.6, "longitude": 0.6 + idx,
+            "hourly": {"time": ["2026-09-27T00:00"], "precipitation": [float(idx + 1)]},
+            "hourly_units": {"precipitation": "mm"},
+            **({"location_id": idx} if idx else {}),
+        }
+        for idx in range(2)
+    ]
+    if version == 2:
+        for idx, response in enumerate(responses):
+            response.update(cell_index=idx, requested_latitude=0.5, requested_longitude=0.5+idx)
+    source = tmp_path / "ifs.json"
+    source.write_text(json.dumps({"schema_version": version, "responses": responses}))
+
+    scoped = scope_fetched_object(
+        _fetched(source, "ifs_openmeteo", ("precipitation",)),
+        SimpleNamespace(provider="ifs_openmeteo"),
+        grid,
+    )
+    rows = json.loads(scoped.path.read_text())["responses"]
+    assert [(r["cell_index"], r["requested_longitude"], r["longitude"]) for r in rows] == [
+        (0, 0.5, 0.6), (1, 1.5, 1.6),
+    ]
+
+
 def test_raw_payload_validation_checks_actual_indices_not_metadata(tmp_path):
     from flashflood_data.pipelines.weather_ingest.subset import validate_scoped_payload
 

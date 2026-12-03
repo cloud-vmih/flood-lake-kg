@@ -9,6 +9,17 @@ chỉ hoàn tất khi DAG publish đủ các tháng và ghi Meta audit thành c�
 
 ## Luồng dữ liệu
 
+### Cập nhật theo cửa sổ
+
+[`silver_weather_incremental`](../../../../airflow/dags/silver_weather_incremental.py)
+nhận manifest có snapshot Bronze và logical slice key. Lượt NOW/IFS chỉ
+đọc cửa sổ thay đổi và các phụ thuộc tính lượng theo giờ. Sau khi ghi Iceberg
+và audit, DAG xác nhận manifest và phát snapshot Silver cho bên đọc.
+
+[`silver_weather_backfill`](../../../../airflow/dags/silver_weather_backfill.py)
+chạy lịch sử theo các task tháng riêng để nhường lượt ghi cho cập nhật live.
+Hai DAG mới mặc định pause khi tạo. Xem [cách chạy live](../../../../docs/raw_to_bronze_workflow.md#weather-live).
+
 ```text
 bronze.weather_raster_slice + silver.source_grid + silver.dim_basin
   → pin ba Iceberg snapshot → build signature → build/repair/skip

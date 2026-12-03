@@ -15,6 +15,7 @@ from flashflood_data.pipelines.static_landing.models import (
     LandingManifest,
     SourceObjectRow,
 )
+from flashflood_data.pipelines.weather_ingest.live import TRANSPORT_OPTIONS
 from flashflood_data.pipelines.weather_ingest.models import (
     PublishedWeatherObject,
     RetentionClass,
@@ -168,7 +169,9 @@ class WeatherLandingService:
                 if planned.source_revision > 0
                 else int(checksum[:8], 16) & 0x7FFFFFFF
             ),
-            "options": dict(planned.options),
+            "options": {
+                key: value for key, value in planned.options.items() if key not in TRANSPORT_OPTIONS
+            },
         }
         if scoped.cell_selection_digest is not None:
             selection.update(
@@ -207,6 +210,11 @@ class WeatherLandingService:
             source_archive_size_bytes=scoped.provider_payload_size_bytes,
             provider_metadata={
                 **dict(scoped.provider_metadata),
+                **{
+                    key: planned.options[key]
+                    for key in ("provider_first_seen_at", "provider_listing_revision")
+                    if key in planned.options
+                },
                 **(
                     {
                         "supersedes_object_id": planned.repair_object_id,

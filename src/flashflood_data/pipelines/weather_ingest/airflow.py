@@ -1,16 +1,19 @@
 """Airflow TaskFlow factory shared by the dynamic weather DAGs."""
 
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from airflow.exceptions import AirflowFailException, AirflowSkipException
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
-from airflow.sdk import Asset, dag, get_current_context, task, task_group
+from airflow.sdk import Asset, PokeReturnValue, dag, get_current_context, task, task_group
 
 from flashflood_data.core.paths import ProjectPaths
+from flashflood_data.pipelines.weather_ingest.changes import BRONZE_ASSET_URI
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
 from flashflood_data.pipelines.weather_ingest.fetch_audit import finalize_fetch_attempt_batch
 from flashflood_data.pipelines.weather_ingest.grids import GridRegistration
+from flashflood_data.pipelines.weather_ingest.live import half_hour_floor, log_archive_deferred
 from flashflood_data.pipelines.weather_ingest.models import (
     FetchAttemptRecord,
     FetchedWeatherObject,
@@ -21,12 +24,13 @@ from flashflood_data.pipelines.weather_ingest.planner import (
     batch_documents,
     verify_weather_outcomes,
 )
+from flashflood_data.pipelines.weather_ingest.providers.gsmap import ARCHIVE_TRANSPORT_ERRORS
 from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaignActive
 from flashflood_data.pipelines.weather_ingest.runtime import build_weather_runtime
 from flashflood_data.shared.batching import batch_object_refs
 from flashflood_data.shared.quality import DataQualityBlock
 
-WEATHER_BRONZE_ASSET = Asset("iceberg://flood_lakehouse/bronze/weather_bronze_updated")
+WEATHER_BRONZE_ASSET = Asset(name="weather_bronze_updated", uri=BRONZE_ASSET_URI)
 
 
 class RepairCampaignTriggerOperator(TriggerDagRunOperator):
@@ -70,6 +74,10 @@ def build_weather_dag(dag_id: str, config_path: Path):
     """Build one source DAG while keeping all provider logic outside the DAG file."""
     config_path = Path(config_path)
     config = load_weather_config(config_path)
+    live_scheduled = bool(
+        config.live_enabled_env and _boolean(os.getenv(config.live_enabled_env))
+    )
+    live_priority = 100 if config.live_schedule else 10
 
     @task(retries=2)
     def register_dynamic_registry() -> dict[str, int]:
@@ -88,7 +96,29 @@ def build_weather_dag(dag_id: str, config_path: Path):
     def determine_available_end() -> dict[str, str]:
         return build_weather_runtime(config_path).safe_end_document(datetime.now(UTC))
 
-    @task(retries=0)
+    @task.sensor(mode="reschedule", poke_interval=180, timeout=1200)
+    def wait_for_now_slot(mode: str) -> PokeReturnValue:
+        if mode != "live":
+            return PokeReturnValue(is_done=True, xcom_value={})
+        now = datetime.now(UTC)
+        end = half_hour_floor(now)
+        listing = build_weather_runtime(config_path).list_live_now()
+        observed_at = datetime.now(UTC)
+        ready = any(item.window.end == end for item in listing)
+        if not ready and observed_at < end + timedelta(minutes=15):
+            return PokeReturnValue(is_done=False)
+        return PokeReturnValue(is_done=True, xcom_value={
+            "observed_at": observed_at.isoformat(),
+            "assets": [
+                {
+                    "window": item.window.model_dump(mode="json"), "filename": item.filename,
+                    "url": item.url, "revision": item.revision,
+                }
+                for item in listing
+            ],
+        })
+
+    @task(retries=2, retry_exponential_backoff=True)
     def plan_expected_windows(
         cursors: dict[str, object],
         safe_ends: dict[str, str],
@@ -102,6 +132,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
         campaign_id: str,
         batch_sequence: str,
         weather_run_id: str,
+        now_observation: dict[str, object] | None = None,
     ) -> dict[str, object]:
         grid = GridRegistration.from_document(grid_document)
         runtime = build_weather_runtime(config_path)
@@ -118,6 +149,14 @@ def build_weather_dag(dag_id: str, config_path: Path):
             runtime.assert_no_active_repair_campaign()
         except RepairCampaignActive as error:
             raise AirflowSkipException(str(error)) from error
+        if mode == "live":
+            if not config.live_schedule:
+                raise AirflowFailException("Live mode is available for GSMaP NOW and IFS")
+            return runtime.plan_live_document(
+                grid, now=datetime.now(UTC),
+                limit=int(requested_limit) if requested_limit else None,
+                now_observation=now_observation,
+            )
         return runtime.plan_document(
             cursors,
             safe_ends,
@@ -133,6 +172,14 @@ def build_weather_dag(dag_id: str, config_path: Path):
     @task(retries=0)
     def extract_missing_batches(plan: dict[str, object]) -> list[list[dict[str, object]]]:
         """Bound mapped task count while retaining every planned provider object."""
+        if plan["mode"] == "live":
+            latest, other = [], []
+            for item in plan["missing"]:
+                (latest if item["options"].get("provider_asset_url") else other).append(item)
+            return [
+                *batch_documents(latest, config.task_batch_size),
+                *batch_documents(other, config.task_batch_size),
+            ]
         return batch_documents(plan["missing"], config.task_batch_size)
 
     @task(
@@ -140,6 +187,8 @@ def build_weather_dag(dag_id: str, config_path: Path):
         retry_exponential_backoff=True,
         max_retry_delay=timedelta(minutes=30),
         pool="weather_fetch",
+        priority_weight=live_priority,
+        max_active_tis_per_dag=1 if config.provider == "ifs_openmeteo" else None,
     )
     def fetch_missing_or_revised(
         planned_documents: list[dict[str, object]],
@@ -195,6 +244,15 @@ def build_weather_dag(dag_id: str, config_path: Path):
                         error_code=type(error).__name__,
                     )
                 )
+                if planned.options.get("historical_gap_recovery") and isinstance(
+                    error, ARCHIVE_TRANSPORT_ERRORS
+                ):
+                    log_archive_deferred(error)
+                    fetched_documents.append({
+                        "status": "no_data", "asset_id": planned.asset_id,
+                        "attempt_no": attempt_no,
+                    })
+                    continue
                 failure = error
                 break
         ended_at = datetime.now(UTC)
@@ -259,7 +317,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
             )
         return results
 
-    @task(retries=3, pool="weather_raw_writer")
+    @task(retries=3, pool="weather_raw_writer", priority_weight=live_priority)
     def register_raw_and_meta(
         scoped_documents: list[dict[str, object]], weather_run_id: str
     ) -> list[dict[str, object]]:
@@ -313,6 +371,11 @@ def build_weather_dag(dag_id: str, config_path: Path):
         runtime = build_weather_runtime(config_path)
         if _landing_result.get("mode") == "coverage_repair":
             object_ids = tuple(map(str, _landing_result.get("repair_object_ids", ())))
+        elif _landing_result.get("mode") == "live":
+            candidates = tuple(map(str, _landing_result["live_object_ids"]))
+            object_ids = runtime.bronze_service().unparsed_objects(
+                candidates, config.parser_version, force_reprocess=_boolean(force_reprocess),
+            )
         else:
             object_ids = runtime.bronze_service().discover(
                 config.source_id,
@@ -325,7 +388,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
             batch_size=config.bronze_task_batch_size,
         )
 
-    @task(retries=2, pool="weather_bronze_writer")
+    @task(retries=2, pool="weather_bronze_writer", priority_weight=live_priority)
     def parse_bronze(batch_ref: dict[str, object], weather_run_id: str) -> dict[str, object]:
         try:
             return (
@@ -341,14 +404,38 @@ def build_weather_dag(dag_id: str, config_path: Path):
         except DataQualityBlock as error:
             raise AirflowFailException(str(error)) from error
 
-    @task(retries=0, outlets=[WEATHER_BRONZE_ASSET], trigger_rule="none_failed_min_one_success")
+    @task(retries=2, outlets=[WEATHER_BRONZE_ASSET], priority_weight=live_priority)
+    def emit_bronze_change(result: dict[str, object], landing_result: dict[str, object]):
+        if landing_result.get("mode") != "live" and not _boolean(
+            os.getenv("WEATHER_INCREMENTAL_ENABLED")
+        ):
+            raise AirflowSkipException("Incremental weather publication is disabled")
+        change_ids = build_weather_runtime(config_path).publish_bronze_change(result)
+        if not change_ids:
+            raise AirflowSkipException("No new weather slices were published")
+        get_current_context()["outlet_events"][WEATHER_BRONZE_ASSET].extra = {
+            "change_ids": change_ids,
+            "source_id": config.source_id,
+            "bronze_snapshot_id": result["snapshot_id"],
+        }
+
+    @task(retries=2, trigger_rule="none_failed_min_one_success", pool="weather_raw_writer",
+          priority_weight=live_priority)
     def publish_bronze_update(
-        results: list[dict[str, object]], landing_result: dict[str, object]
+        results: list[dict[str, object]], landing_result: dict[str, object],
     ) -> dict[str, object]:
+        progress = landing_result.get("now_progress")
+        watermark = (
+            build_weather_runtime(config_path).confirm_live_now(
+                progress, run_id=str(progress["weather_run_id"]),
+            )
+            if progress is not None else None
+        )
         return {
             "source_id": config.source_id,
             "published_objects": sum(len(result.get("object_ids", ())) for result in results),
             "asset": "weather_bronze_updated",
+            "live_watermark": watermark,
         }
 
     @task(retries=0, trigger_rule="all_done", pool="weather_raw_writer")
@@ -402,6 +489,9 @@ def build_weather_dag(dag_id: str, config_path: Path):
         registry >> grid
         cursors = load_cursor(grid)
         safe_ends = determine_available_end()
+        now_observation = (
+            wait_for_now_slot(mode) if config.live_enabled_env == "GSMAP_NOW_LIVE_ENABLED" else None
+        )
         plan = plan_expected_windows(
             cursors,
             safe_ends,
@@ -415,6 +505,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
             campaign_id,
             batch_sequence,
             weather_run_id,
+            now_observation,
         )
         missing = extract_missing_batches(plan)
         fetched = fetch_missing_or_revised.partial(
@@ -438,12 +529,15 @@ def build_weather_dag(dag_id: str, config_path: Path):
     ):
         batches = discover_unparsed_batches(landing_result, force_reprocess)
         parsed = parse_bronze.partial(weather_run_id=weather_run_id).expand(batch_ref=batches)
-        return publish_bronze_update(parsed, landing_result)
+        emitted = emit_bronze_change.partial(landing_result=landing_result).expand(result=parsed)
+        summary = publish_bronze_update(parsed, landing_result)
+        emitted >> summary
+        return summary
 
     @dag(
         dag_id=dag_id,
         description=f"Catch up {config.source_id} Raw objects and parse them into Bronze Iceberg",
-        schedule=config.schedule,
+        schedule=config.live_schedule if live_scheduled else config.schedule,
         start_date=datetime(2026, 1, 1, tzinfo=UTC),
         catchup=False,
         max_active_runs=1,
@@ -453,7 +547,8 @@ def build_weather_dag(dag_id: str, config_path: Path):
     )
     def weather_dag():
         weather_run_id = "{{ run_id }}"
-        mode = "{{ dag_run.conf.get('mode', 'catchup') if dag_run else 'catchup' }}"
+        default_mode = "live" if live_scheduled else "catchup"
+        mode = "{{ dag_run.conf.get('mode', '" + default_mode + "') }}"
         requested_start = "{{ dag_run.conf.get('start', '') if dag_run else '' }}"
         requested_end = "{{ dag_run.conf.get('end', '') if dag_run else '' }}"
         requested_limit = "{{ dag_run.conf.get('object_limit', dag_run.conf.get('max_objects', '')) if dag_run else '' }}"

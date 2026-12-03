@@ -5,6 +5,12 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 
+from flashflood_data.pipelines.weather_ingest.ifs_live import (
+    ifs_day_bounds,
+    ifs_day_contains,
+    ifs_forecast_hour,
+    ifs_requested_day_hours,
+)
 from flashflood_data.shared.quality import (
     QualityEvaluation,
     QualityFinding,
@@ -155,14 +161,37 @@ def evaluate_weather_slices(
         variables_by_time = defaultdict(set)
         for row in rows:
             variables_by_time[row.get("valid_time")].add(str(row.get("variable")))
+        observed: dict[str, object] = {
+            "variables": sorted({str(row.get("variable")) for row in rows}),
+        }
+        expected: dict[str, object] = {"variables": sorted(required_variables)}
+        live_options = context.get("ifs_live_options")
+        if isinstance(live_options, Mapping):
+            bounds = ifs_day_bounds(live_options)
+            if bounds is None:
+                raise ValueError("IFS live quality requires target day bounds")
+            cycle = ifs_forecast_hour(context.get("ifs_live_cycle"))
+            required_by_time = {}
+            for hour in ifs_requested_day_hours(live_options, bounds, cycle):
+                variables = {
+                    variable for variable in required_variables
+                    if ifs_day_contains(variable, hour, bounds, cycle)
+                }
+                if variables:
+                    required_by_time[hour] = variables
+            passed = required_by_time == variables_by_time
+            observed["hour_count"] = len(variables_by_time)
+            expected["hour_count"] = len(required_by_time)
+        else:
+            passed = all(required_variables <= present for present in variables_by_time.values())
         findings.append(
             _finding(
                 policy,
                 "object_required_variables",
-                passed=all(required_variables <= present for present in variables_by_time.values()),
+                passed=passed,
                 scope_key=object_id,
-                observed={"variables": sorted({str(row.get("variable")) for row in rows})},
-                expected={"variables": sorted(required_variables)},
+                observed=observed,
+                expected=expected,
                 default_severity="fatal",
             )
         )

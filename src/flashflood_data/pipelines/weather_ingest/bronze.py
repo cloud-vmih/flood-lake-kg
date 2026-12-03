@@ -264,6 +264,13 @@ class WeatherBronzeService:
             for row in self.inventory.available_objects(source_id)
             if row.source_type == "dynamic"
         )
+        return self.unparsed_objects(candidates, parser_version, force_reprocess=force_reprocess)
+
+    def unparsed_objects(
+        self, candidates: tuple[str, ...], parser_version: str, *, force_reprocess: bool = False,
+    ) -> tuple[str, ...]:
+        if not candidates:
+            return ()
         expired = set(self.lifecycle.expired_object_ids(candidates))
         candidates = tuple(item for item in candidates if item not in expired)
         if force_reprocess:
@@ -351,20 +358,25 @@ class WeatherBronzeService:
             declared = set(map(int, selection["cell_indices"]))
             if not declared.difference(allowed_indices):
                 allowed_indices = declared
+        object_context = {
+            "object_id": row.object_id,
+            "checksum_valid": checksum_valid,
+            "readable": readable,
+            "error": parse_error,
+            "required_variables": selection.get("variables", ()),
+            "cell_selection_digest": selection.get("cell_selection_digest"),
+            "source_grid_version": source_grid_version,
+        }
+        if row.source_id == "ifs_openmeteo" and selection.get("stream_id") == "hres_live_day":
+            object_context.update(
+                ifs_live_options=selection.get("options"), ifs_live_cycle=row.model_run_time,
+            )
         with _time_phase(timings, "quality"):
             return evaluate_weather_slices(
                 current,
                 allowed_indices,
                 self.quality_policy,
-                object_context={
-                    "object_id": row.object_id,
-                    "checksum_valid": checksum_valid,
-                    "readable": readable,
-                    "error": parse_error,
-                    "required_variables": selection.get("variables", ()),
-                    "cell_selection_digest": selection.get("cell_selection_digest"),
-                    "source_grid_version": source_grid_version,
-                },
+                object_context=object_context,
             )
 
     def _record_quarantine(
@@ -441,7 +453,7 @@ class WeatherBronzeService:
         with _time_phase(timings, "inventory_lookup"):
             available = {
                 row.object_id: row
-                for row in self.inventory.available_objects(source_id)
+                for row in self.inventory.available_objects(source_id, object_ids=object_ids)
                 if row.source_type == "dynamic"
             }
             if any(object_id not in available for object_id in object_ids):

@@ -11,6 +11,7 @@ sources:
   cop_dem_glo30_2024_1: {target_table: raster_coverage, parser_version: v1, status: ready}
   soilgrids_2_0: {target_table: raster_coverage, parser_version: v2-selection-labels, batch_size: 16, status: ready}
   esa_worldcover_2021_v200: {target_table: raster_coverage, parser_version: v1, status: ready}
+  hysogs250m: {target_table: raster_coverage, parser_version: v1, status: ready}
 rules:
   raw_object_available: {severity: fatal, description: "Raw object is available in source_objects and MinIO"}
   zip_membership_valid: {severity: fatal, description: "Source ZIP archive contains required shapefile members"}

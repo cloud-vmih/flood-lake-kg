@@ -6,7 +6,9 @@ from hashlib import sha256
 from pathlib import Path
 
 import geopandas as gpd
+from shapely.geometry.base import BaseGeometry
 
+from flashflood_data.catalog import sha256_file
 from flashflood_data.catalog.models import AssetRecord, AssetStatus, RemoteAsset, SourceSpec
 from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.static_landing.adapters.base import SourceAdapter, SourceContext
@@ -89,7 +91,7 @@ def _quarantine_evidence_uri(context: SourceContext, asset_id: str) -> str | Non
     return path.resolve().as_uri() if path.is_file() else None
 
 
-def _validate_existing_aoi_bundle(paths: ProjectPaths) -> None:
+def _validate_existing_aoi_bundle(paths: ProjectPaths) -> dict[str, object] | None:
     """Block an interrupted/mismatched bundle for every production static source.
 
     Legacy directories without a publication marker remain compatible for admin
@@ -100,26 +102,46 @@ def _validate_existing_aoi_bundle(paths: ProjectPaths) -> None:
         aoi_dir / ".aoi_bundle_pending.json"
     ).exists():
         try:
-            validate_aoi_bundle(aoi_dir)
+            return validate_aoi_bundle(aoi_dir)
         except (OSError, ValueError):
             raise SourcePreconditionError("aoi_bundle_invalid") from None
+    return None
 
 
-def ensure_environmental_aoi(context: SourceContext) -> None:
-    """Validate the AOI required before DEM and soil remote resolution."""
-    path = context.paths.harmonized / "aoi" / "environmental_aoi.geoparquet"
-    _validate_existing_aoi_bundle(context.paths)
+def _environmental_aoi_path(paths: ProjectPaths) -> Path:
+    path = paths.harmonized / "aoi" / "environmental_aoi.geoparquet"
     if not path.is_file():
         raise SourcePreconditionError("environmental_aoi_missing")
+    return path
+
+
+def _read_environmental_aoi(path: Path, *, require_polygon: bool = False) -> BaseGeometry:
     try:
         layer = gpd.read_parquet(path)
         if layer.empty or layer.crs is None:
             raise ValueError
         geographic = layer.to_crs("EPSG:4326")
-        if geographic.geometry.is_empty.any() or geographic.geometry.union_all().is_empty:
+        if geographic.geometry.is_empty.any() or (
+            require_polygon and not geographic.geometry.is_valid.all()
+        ):
+            raise ValueError
+        geometry = geographic.geometry.union_all()
+        if geometry.is_empty or (
+            require_polygon
+            and (not geometry.is_valid or geometry.geom_type not in {"Polygon", "MultiPolygon"})
+        ):
             raise ValueError
     except (OSError, ValueError):
         raise SourcePreconditionError("environmental_aoi_invalid") from None
+    return geometry
+
+
+def ensure_environmental_aoi(context: SourceContext, *, require_polygon: bool = False) -> None:
+    """Validate the AOI required before environmental source resolution."""
+    _validate_existing_aoi_bundle(context.paths)
+    _read_environmental_aoi(
+        _environmental_aoi_path(context.paths), require_polygon=require_polygon
+    )
 
 
 def _national_hydrological_aoi(paths: ProjectPaths) -> Path:
@@ -186,8 +208,9 @@ def acquire_validated_assets(
         "cop_dem_glo30_2024_1",
         "soilgrids_2_0",
         "esa_worldcover_2021_v200",
+        "hysogs250m",
     }:
-        ensure_environmental_aoi(context)
+        ensure_environmental_aoi(context, require_polygon=policy.source_id == "hysogs250m")
     spec = base_spec.model_copy(
         update={"settings": dict(base_spec.settings) | dict(policy.settings_override)}
     )
@@ -227,10 +250,14 @@ def acquire_validated_assets(
                 and target.is_relative_to(context.paths.raw.resolve())
                 and target.is_file()
             ):
+                adoption_options = (
+                    {"recover_failed": True} if spec.source_id == "hysogs250m" else {}
+                )
                 adopted = adopt_local(
                     remote,
                     context.run_id,
                     adapter.validate_raw,
+                    **adoption_options,
                 )
             try:
                 fetched = adopted or _fetch_with_adapter_hook(adapter, fetcher, context, remote)
@@ -272,6 +299,8 @@ def acquire_validated_assets(
         selected_ids.update(
             record.asset_id for record in available if record.asset_id.endswith("-capabilities")
         )
+    elif spec.source_id == "hysogs250m":
+        selected_ids = {remote.asset_id for remote in remotes}
     return tuple(
         record
         for record in context.catalog.raw_assets(spec.source_id)
@@ -512,6 +541,58 @@ def _prepare_soilgrids(
     )
 
 
+def _prepare_hysogs(
+    policy: LandingSourcePolicy,
+    records: Sequence[AssetRecord],
+    staging_root: Path,
+    run_id: str,
+    paths: ProjectPaths,
+    spec: SourceSpec,
+    bundle: dict[str, object] | None,
+) -> tuple[PreparedObject, ...]:
+    from flashflood_data.pipelines.static_landing.adapters.hysogs import HysogsAdapter
+
+    adapter = HysogsAdapter(spec.model_copy(
+        update={"settings": dict(spec.settings) | dict(policy.settings_override)}
+    ))
+    record = _selected_record(policy, records)
+    aoi_path = _environmental_aoi_path(paths)
+    aoi_checksum = sha256_file(aoi_path)
+    geometry = _read_environmental_aoi(aoi_path, require_polygon=True)
+    output = staging_root / run_id / policy.source_id / str(policy.output_name)
+    member = adapter.crop(Path(record.storage_path), geometry, output)
+    if sha256_file(aoi_path) != aoi_checksum or _validate_existing_aoi_bundle(paths) != bundle:
+        raise SourcePreconditionError("environmental_aoi_changed")
+    settings = adapter.settings
+    return (PreparedObject(
+        source_id=record.source_id,
+        source_version=record.source_version,
+        asset_id=record.asset_id,
+        path=output,
+        filename=output.name,
+        media_type="image/tiff",
+        source_uri=record.source_uri,
+        license_id=record.license_id,
+        retrieved_at=record.retrieved_at,
+        source_valid_time=record.source_valid_time,
+        selection={
+            **dict(policy.selection),
+            "aoi_checksum": aoi_checksum,
+            "aoi_version": str(bundle["schema_version"]) if bundle else "legacy_uncommitted",
+            "selection_version": "hysogs-native-all-touched-v1",
+        },
+        source_archive_checksum=record.checksum,
+        source_archive_size_bytes=record.size_bytes,
+        provider_metadata={
+            "doi": settings.doi,
+            "raster_member": member,
+            "raster_sha256": settings.raster_sha256,
+            "hsg_codes": dict(settings.hsg_codes),
+            "aoi_bundle_id": bundle["bundle_id"] if bundle else None,
+        },
+    ),)
+
+
 def prepare_source_objects(
     policy: LandingSourcePolicy,
     records: Sequence[AssetRecord],
@@ -519,10 +600,10 @@ def prepare_source_objects(
     staging_root: Path,
     run_id: str,
     paths: ProjectPaths | None = None,
+    source_spec: SourceSpec | None = None,
 ) -> tuple[PreparedObject, ...]:
     """Select exact canonical objects and package multi-file source formats."""
-    if paths is not None:
-        _validate_existing_aoi_bundle(paths)
+    bundle = _validate_existing_aoi_bundle(paths) if paths is not None else None
     if policy.mode == "shapefile_bundle":
         return _prepare_shapefile_bundle(policy, records, staging_root, run_id)
     if policy.mode == "hydro_subset_bundle":
@@ -531,6 +612,10 @@ def prepare_source_objects(
         return _prepare_hydro_subset(policy, records, staging_root, run_id, paths)
     if policy.source_id == "soilgrids_2_0":
         return _prepare_soilgrids(policy, records)
+    if policy.source_id == "hysogs250m":
+        if paths is None or source_spec is None:
+            raise ValueError("HYSOGs crop requires project paths and a source specification")
+        return _prepare_hysogs(policy, records, staging_root, run_id, paths, source_spec, bundle)
     selected = [
         record
         for record in records

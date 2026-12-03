@@ -1,0 +1,22 @@
+sources:
+  - source_id: hysogs250m
+    adapter: hysogs
+    version: "1"
+    license_id: NASA-Earthdata-Data-Use-Guidance
+    settings:
+      doi: 10.3334/ORNLDAAC/1566
+      archive_url: https://data.ornldaac.earthdata.nasa.gov/protected/bundle/Global_Hydrologic_Soil_Group_1566.zip
+      cache_relative_path: raw/_cache/hysogs250m/1/Global_Hydrologic_Soil_Group_1566.zip
+      max_archive_size_bytes: 805306368
+      # The fetcher reserves the archive bound for both the target and the partial file.
+      # GDAL reads the ZIP directly, so a further 512 MiB covers the crop and local headroom.
+      minimum_free_bytes: 536870912
+      raster_member: HYSOGs250m.tif
+      # NASA CMR granule G2217349289-ORNL_CLOUD, revision 2.
+      raster_size_bytes: 571824480
+      raster_sha256: e79664462208012772208121ac0d50433bf9b545f65ef0c69795535a1d678f72
+      width: 172800
+      height: 67200
+      crs: EPSG:4326
+      nodata: 255
+      hsg_codes: {1: A, 2: B, 3: C, 4: D, 11: A/D, 12: B/D, 13: C/D, 14: D/D}

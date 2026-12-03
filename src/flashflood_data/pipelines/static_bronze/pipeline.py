@@ -59,6 +59,7 @@ _RASTER_SOURCES = frozenset(
         "cop_dem_glo30_2024_1",
         "soilgrids_2_0",
         "esa_worldcover_2021_v200",
+        "hysogs250m",
         "worldpop_vnm_2025",
     }
 )
@@ -74,6 +75,7 @@ _SOURCE_TO_TABLE = {
     "cop_dem_glo30_2024_1": "raster_coverage",
     "soilgrids_2_0": "raster_coverage",
     "esa_worldcover_2021_v200": "raster_coverage",
+    "hysogs250m": "raster_coverage",
     "worldpop_vnm_2025": "raster_coverage",
     "geofabrik_vietnam_snapshot": "osm_feature_raw",
 }

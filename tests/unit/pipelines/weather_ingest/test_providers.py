@@ -2,6 +2,9 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
+import pytest
+
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
 from flashflood_data.pipelines.weather_ingest.grids import GridDefinition, GridRegistration
 from flashflood_data.pipelines.weather_ingest.planner import plan_expected_objects
@@ -262,12 +265,13 @@ def test_era5_expands_request_to_cover_cells_intersecting_the_aoi(tmp_path: Path
 
 def test_ifs_requests_explicit_cycle_and_combines_point_batches(tmp_path: Path) -> None:
     config, stream, plan = _first_plan("config/pipelines/weather/ifs.yaml")
+    pauses: list[float] = []
     client = FakeHttpClient(
         FakeHttpResponse(
             {
                 "latitude": 21.0,
                 "longitude": 104.0,
-                "hourly": {"time": ["2024-03-01T00:00"], "precipitation": [1.5]},
+                "hourly": {"time": ["2026-01-01T00:00"], "precipitation": [1.5]},
                 "hourly_units": {"precipitation": "mm"},
             }
         )
@@ -284,25 +288,76 @@ def test_ifs_requests_explicit_cycle_and_combines_point_batches(tmp_path: Path) 
     grid = GridRegistration(
         source_grid_version=definition.source_grid_version,
         scope_id="sonla-v1",
-        cell_index_by_grid_id={"row=689,col=2840": 689 * 3600 + 2840},
+        cell_index_by_grid_id={
+            "row=689,col=2840": 689 * 3600 + 2840,
+            "row=689,col=2841": 689 * 3600 + 2841,
+        },
         definition=definition,
     )
     provider = IfsOpenMeteoProvider(
         config,
-        stream.model_copy(update={"options": {**stream.options, "point_batch_size": 2}}),
+        stream.model_copy(update={"options": {**stream.options, "point_batch_size": 1}}),
         grid=grid,
         environment={},
         client=client,
+        sleeper=pauses.append,
     )
 
     fetched = provider.fetch(plan, tmp_path)
     document = json.loads(fetched.path.read_text())
 
-    assert client.calls
-    assert all(call[1]["params"]["run"] == "2024-03-01T00:00" for call in client.calls)
+    assert len(client.calls) == 2
+    assert pauses == [8, 8]
+    assert all(call[1]["params"]["run"] == "2026-01-01T00:00" for call in client.calls)
     assert all(call[1]["params"]["models"] == "ecmwf_ifs" for call in client.calls)
     assert all("precipitation" in call[1]["params"]["hourly"] for call in client.calls)
     assert client.calls[0][1]["params"]["latitude"] == "21.05"
     assert client.calls[0][1]["params"]["longitude"] == "104.05"
-    assert document["source_cycle_id"] == "20240301T0000Z"
+    assert document["source_cycle_id"] == "20260101T0000Z"
     assert document["responses"]
+
+
+def test_ifs_retry_reuses_completed_points_and_tags_requested_cells(tmp_path: Path) -> None:
+    config, stream, plan = _first_plan("config/pipelines/weather/ifs.yaml")
+    stream = stream.model_copy(update={"options": {**stream.options, "point_batch_size": 2}})
+    definition = GridDefinition.create(
+        source_id="ifs_openmeteo", resolution_x=1, resolution_y=1,
+        north=2, west=0, width=3, height=2,
+    )
+    grid = GridRegistration(
+        source_grid_version=definition.source_grid_version,
+        scope_id="sonla-v1",
+        cell_index_by_grid_id={f"row=0,col={i}": i for i in range(3)},
+        definition=definition,
+    )
+    calls = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        coords = request.url.params["longitude"]
+        calls.append(coords)
+        if "," in coords:
+            return httpx.Response(200, json=[
+                {"location_id": 1, "latitude": 1.6, "longitude": 1.6},
+                {"latitude": 1.6, "longitude": 0.6},
+            ])
+        if calls.count(coords) == 1:
+            return httpx.Response(429, json={"reason": "Hourly API request limit exceeded"})
+        return httpx.Response(200, json={"latitude": 1.6, "longitude": 2.6})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        provider = IfsOpenMeteoProvider(
+            config, stream, grid=grid, environment={}, client=client, sleeper=lambda _: None,
+        )
+        with pytest.raises(httpx.HTTPStatusError, match="429"):
+            provider.fetch(plan, tmp_path)
+        # Airflow starts a new provider instance for a task attempt.
+        resumed = IfsOpenMeteoProvider(
+            config, stream, grid=grid, environment={}, client=client, sleeper=lambda _: None,
+        )
+        fetched = resumed.fetch(plan, tmp_path)
+
+    assert calls == ["0.5,1.5", "2.5", "2.5"]
+    doc = json.loads(fetched.path.read_text())
+    assert doc["schema_version"] == 2
+    assert [(r["cell_index"], r["requested_longitude"], r["longitude"])
+            for r in doc["responses"]] == [(0, 0.5, 0.6), (1, 1.5, 1.6), (2, 2.5, 2.6)]

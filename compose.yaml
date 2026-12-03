@@ -37,6 +37,11 @@ x-airflow-common: &airflow-common
     AWS_REGION: us-east-1
     GSMAP_STANDARD_URL_TEMPLATE: ${GSMAP_STANDARD_URL_TEMPLATE:-}
     GSMAP_NOW_URL_TEMPLATE: ${GSMAP_NOW_URL_TEMPLATE:-}
+    GSMAP_NOW_LATEST_URL: ${GSMAP_NOW_LATEST_URL:-}
+    GSMAP_NOW_LIVE_ENABLED: ${GSMAP_NOW_LIVE_ENABLED:-false}
+    IFS_LIVE_ENABLED: ${IFS_LIVE_ENABLED:-false}
+    IFS_METADATA_URL: ${IFS_METADATA_URL:-https://api.open-meteo.com/data/ecmwf_ifs/static/meta.json}
+    WEATHER_INCREMENTAL_ENABLED: ${WEATHER_INCREMENTAL_ENABLED:-false}
     GSMAP_USERNAME: ${GSMAP_USERNAME:-}
     GSMAP_PASSWORD: ${GSMAP_PASSWORD:-}
     CDSAPI_URL: ${CDSAPI_URL:-https://cds.climate.copernicus.eu/api}
@@ -45,6 +50,7 @@ x-airflow-common: &airflow-common
     FLASHFLOOD_SPARK_GATEWAY_URL: http://spark-submit-gateway:8090
     FLASHFLOOD_CDSE_USERNAME: ${FLASHFLOOD_CDSE_USERNAME:-}
     FLASHFLOOD_CDSE_PASSWORD: ${FLASHFLOOD_CDSE_PASSWORD:-}
+    FLASHFLOOD_EARTHDATA_TOKEN: ${FLASHFLOOD_EARTHDATA_TOKEN:-}
   volumes:
     - ./airflow/dags:/opt/airflow/dags:ro,Z
     - ./airflow/plugins:/opt/airflow/plugins:ro,Z

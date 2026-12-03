@@ -7,7 +7,9 @@ import shutil
 import zipfile
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from datetime import datetime, timedelta
 from hashlib import sha256
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,10 +20,21 @@ from flashflood_data.pipelines.weather_ingest.grids import (
     GridRegistration,
     grid_cell_center,
 )
+from flashflood_data.pipelines.weather_ingest.ifs_live import (
+    ifs_day_bounds,
+    ifs_day_contains,
+    ifs_forecast_hour,
+    ifs_requested_day_hours,
+    validate_ifs_cycle,
+)
 from flashflood_data.pipelines.weather_ingest.models import (
     FetchedWeatherObject,
     ScopedWeatherObject,
     WeatherPipelineConfig,
+)
+from flashflood_data.pipelines.weather_ingest.providers.ifs_openmeteo import (
+    ifs_request_points,
+    tag_ifs_point_responses,
 )
 from flashflood_data.storage.atomic import atomic_target
 
@@ -186,31 +199,93 @@ def _scope_era5(fetched: FetchedWeatherObject, grid: GridRegistration, output: P
             raise ValueError("ERA5 scoped payload failed variable validation")
 
 
+def _scope_ifs_day(
+    response: dict,
+    variables: tuple[str, ...],
+    day_bounds: tuple[datetime, datetime],
+    cycle: datetime,
+    expected_hours: tuple[datetime, ...],
+) -> dict:
+    hourly = response.get("hourly", {})
+    times = hourly.get("time", ())
+    hours = tuple(map(ifs_forecast_hour, times))
+    if any(right - left != timedelta(hours=1) for left, right in pairwise(hours)):
+        raise ValueError("IFS provider times are not contiguous hourly values")
+    first, last = expected_hours[0], expected_hours[-1]
+    positions = [i for i, hour in enumerate(hours) if first <= hour <= last]
+    if tuple(hours[i] for i in positions) != expected_hours:
+        raise ValueError("IFS provider response does not cover requested forecast hours")
+    scoped = {"time": [times[i] for i in positions]}
+    for variable in variables:
+        values = hourly.get(variable)
+        if not isinstance(values, list) or len(values) != len(times):
+            raise ValueError(f"IFS provider time/variable arrays do not align: {variable}")
+        scoped[variable] = [
+            values[i] if ifs_day_contains(variable, hours[i], day_bounds, cycle) else None
+            for i in positions
+        ]
+    return {**response, "hourly": scoped}
+
+
 def _scope_ifs(fetched: FetchedWeatherObject, grid: GridRegistration, output: Path) -> None:
     document = json.loads(fetched.path.read_text(encoding="utf-8"))
+    planned = fetched.planned
+    day_bounds = ifs_day_bounds(planned.options)
+    cycle = planned.model_run_time or planned.window.start
+    if planned.stream_id == "hres_live_day" and day_bounds is None:
+        raise ValueError("IFS live payload requires target day bounds")
+    if day_bounds is not None:
+        validate_ifs_cycle(document, planned.source_cycle_id, cycle)
+        expected_hours = ifs_requested_day_hours(planned.options, day_bounds, cycle)
     responses = document.get("responses")
-    if not isinstance(responses, list):
+    if not isinstance(responses, list) or any(not isinstance(row, dict) for row in responses):
         raise TypeError("Open-Meteo provider payload has no responses list")
-    approved = {
-        tuple(round(value, 6) for value in grid_cell_center(grid.definition, grid_id)): index
-        for grid_id, index in _ordered_cells(grid)
-    }
+    points = ifs_request_points(grid)
+    approved = {index: (round(lat, 6), round(lon, 6)) for index, lat, lon in points}
+    version = document.get("schema_version", 1)
+    if version == 1 and any("location_id" in row for row in responses):
+        batch_size = int(fetched.planned.options.get("point_batch_size", 50))
+        if batch_size < 1 or len(responses) != len(points):
+            raise ValueError("Open-Meteo response does not cover every registered scope cell")
+        responses = [
+            row
+            for offset in range(0, len(points), batch_size)
+            for row in tag_ifs_point_responses(
+                responses[offset : offset + batch_size], points[offset : offset + batch_size],
+            )
+        ]
+        version = 2
+    if version not in {1, 2}:
+        raise ValueError("unsupported Open-Meteo provider payload schema")
+    legacy_indices = {coordinate: index for index, coordinate in approved.items()}
     seen: set[int] = set()
     scoped: list[dict[str, object]] = []
     for response in responses:
-        coordinate = (
-            round(float(response["latitude"]), 6),
-            round(float(response["longitude"]), 6),
+        lat_field, lon_field = (
+            ("requested_latitude", "requested_longitude")
+            if version == 2 else ("latitude", "longitude")
         )
-        if coordinate not in approved:
+        coordinate = (
+            round(float(response[lat_field]), 6),
+            round(float(response[lon_field]), 6),
+        )
+        index = response.get("cell_index") if version == 2 else legacy_indices.get(coordinate)
+        if type(index) is not int or approved.get(index) != coordinate:
             raise ValueError(f"Open-Meteo response is outside the registered scope: {coordinate}")
-        index = approved[coordinate]
         if index in seen:
             raise ValueError(f"duplicate Open-Meteo response for cell index: {index}")
         seen.add(index)
-        scoped.append({**response, "cell_index": index})
-    if seen != set(approved.values()):
+        if day_bounds is not None:
+            response = _scope_ifs_day(
+                response, planned.variables, day_bounds, cycle, expected_hours,
+            )
+        scoped.append({
+            **response, "cell_index": index, "requested_latitude": coordinate[0],
+            "requested_longitude": coordinate[1],
+        })
+    if seen != set(approved):
         raise ValueError("Open-Meteo response does not cover every registered scope cell")
+    document["schema_version"] = 2
     document["responses"] = sorted(scoped, key=lambda item: int(item["cell_index"]))
     with atomic_target(output) as temporary:
         temporary.write_text(

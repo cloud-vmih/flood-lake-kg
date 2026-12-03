@@ -141,6 +141,7 @@ def test_land_static_uses_all_configured_sources_by_default(monkeypatch, tmp_pat
                 "cop_dem_glo30_2024_1",
                 "soilgrids_2_0",
                 "esa_worldcover_2021_v200",
+                "hysogs250m",
             ],
             None,
         )

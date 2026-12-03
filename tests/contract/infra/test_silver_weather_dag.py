@@ -31,9 +31,10 @@ def test_dag_entrypoint_exports_only_weather_dag() -> None:
 
 
 def test_dag_entrypoint_passes_airflow_safe_discovery() -> None:
-    source = (ROOT / "airflow/dags/silver_weather_aggregation.py").read_bytes().lower()
-    assert b"airflow" in source
-    assert b"dag" in source
+    for name in ("silver_weather_aggregation", "silver_weather_backfill", "silver_weather_incremental"):
+        source = (ROOT / "airflow/dags" / f"{name}.py").read_bytes().lower()
+        assert b"airflow" in source, name
+        assert b"dag" in source or b"asset" in source, name
 
 
 def test_same_weather_dag_accepts_bounded_coverage_repair_conf():

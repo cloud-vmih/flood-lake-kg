@@ -16,6 +16,13 @@ from typing import Any
 
 from flashflood_data.pipelines.silver_weather.aggregate import aggregate_weather_slices
 from flashflood_data.pipelines.silver_weather.config import load_weather_aggregation_config
+from flashflood_data.pipelines.silver_weather.incremental import (
+    INCREMENTAL_JOB_NAME,
+    build_delta_signature,
+    decode_delta_scope,
+    delta_merge_scope,
+    filter_delta_slices,
+)
 from flashflood_data.pipelines.silver_weather.normalize import normalize_weather_slices
 from flashflood_data.pipelines.silver_weather.pipeline import (
     ALGORITHM_VERSION,
@@ -46,6 +53,7 @@ from flashflood_data.pipelines.silver_weather.weights import build_grid_basin_we
 from flashflood_data.shared.quality.models import QualityFinding
 from flashflood_data.shared.spark.manifest import put_json_manifest
 from flashflood_data.shared.spark.models import (
+    PinnedSnapshot,
     PublishedSnapshot,
     SparkApplicationRequest,
     SparkApplicationResult,
@@ -72,6 +80,14 @@ class WeatherQualityBlocked(RuntimeError):
 
 def parse_job_arguments(request: SparkApplicationRequest) -> tuple[tuple[str, ...], str | None]:
     arguments = request.arguments
+    if request.pipeline == INCREMENTAL_JOB_NAME:
+        if (len(arguments) != 3 or arguments[0] != "outputs=silver.basin_weather_value"
+                or not arguments[2].startswith("incremental_scope=")):
+            raise ValueError("weather incremental requires bounded scope arguments")
+        delta = decode_delta_scope(arguments[2].partition("=")[2])
+        if arguments[1] != f"batch_month={delta['batch_month']}":
+            raise ValueError("weather incremental month differs from scope")
+        return ("silver.basin_weather_value",), delta["batch_month"]
     if request.pipeline == REPAIR_JOB_NAME:
         if len(arguments) not in {3, 4}:
             raise ValueError("weather repair requires bounded scope arguments")
@@ -188,6 +204,8 @@ def _publish_weather_values(
     batch_month: str,
     *,
     selected_slices: Any = None,
+    delta_scope: dict | None = None,
+    phase_seconds: dict | None = None,
 ) -> PublishedSnapshot:
     started = monotonic()
     # Preference reads the basin frame twice (all candidates and GSMaP keys).
@@ -195,6 +213,8 @@ def _publish_weather_values(
     # source-specific unit predicates back into the aggregation assertions.
     accepted = accepted.checkpoint(eager=True)
     existing = spark.table(table)
+    if delta_scope is not None:
+        existing = existing.filter(delta_merge_scope(delta_scope).predicate())
     if selected_slices is not None:
         existing = active_weather_observations(existing, selected_slices)
     selected = prefer_gsmap(
@@ -211,6 +231,8 @@ def _publish_weather_values(
         datetime(year, month, 1, tzinfo=_UTC),
         datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=_UTC),
     )
+    if delta_scope is not None:
+        scope = delta_merge_scope(delta_scope)
     output = _publish_or_reuse(
         spark,
         table,
@@ -219,6 +241,9 @@ def _publish_weather_values(
         merge_scope=scope,
     )
     published_at = monotonic()
+    if phase_seconds is not None:
+        phase_seconds["preference_seconds"] = selected_at - started
+        phase_seconds["merge_seconds"] = published_at - selected_at
     # Coverage builds retain historical revisions. Active consumers resolve the
     # selected slice evidence and apply preference instead of deleting history.
     deleted = (
@@ -267,6 +292,83 @@ def _assert_repair_predecessors(normalized: Any) -> None:
         )
 
 
+def _delta_weights(spark, manager, table, grid, basins, config, request, snapshots, pairs):
+    """Reuse a verified immutable overlay, building missing pairs once per geometry change."""
+    from pyspark.sql import functions as f
+
+    from flashflood_data.pipelines.silver_weather.evidence import (
+        evidence_connection,
+        has_verified_weights,
+        weight_verification_part,
+    )
+
+    def proof(snapshot_id):
+        return weight_verification_part(
+            weight_snapshot=snapshot_id, grid_snapshot=snapshots[config.grid_table].snapshot_id,
+            basin_snapshot=snapshots[config.basin_table].snapshot_id,
+            pairs=pairs, version=config.geometry_processing_version,
+        )
+
+    def evidence(pin):
+        where = f"WHERE snapshot_id = {pin.snapshot_id}" if pin is not None else ""
+        rows = spark.sql(
+            f"SELECT snapshot_id, summary FROM {table}.snapshots {where} "
+            "ORDER BY committed_at DESC LIMIT 1"
+        ).collect()
+        if not rows:
+            if pin is not None:
+                raise WeatherQualityBlocked("pinned weight snapshot is unavailable")
+            return None
+        summary = rows[0]["summary"]
+        return PublishedSnapshot(
+            config.weight_table, int(rows[0]["snapshot_id"]),
+            int(summary["total-records"]), int(summary["total-data-files"]),
+        )
+
+    def scoped_weights(snapshot):
+        frame = manager.read(spark, PinnedSnapshot(config.weight_table, snapshot.snapshot_id))
+        return (frame.filter(f.col("geometry_processing_version") == config.geometry_processing_version)
+                .join(grid.select("source_id", "source_grid_version", "source_grid_id"),
+                      ["source_id", "source_grid_version", "source_grid_id"], "left_semi")
+                .join(basins.select("basin_id", "basin_version"),
+                      ["basin_id", "basin_version"], "left_semi"))
+
+    connection = evidence_connection()
+    pin = snapshots.get(config.weight_table)
+    current = evidence(pin)
+    if current is not None and has_verified_weights(proof(current.snapshot_id)[0], connection):
+        return scoped_weights(current), current, []
+    # On the first observation for these grids/geometries, verify even a
+    # partially populated legacy weight table against the actual spatial overlay.
+    existing = scoped_weights(current) if current is not None else None
+    candidates = build_grid_basin_weights(spark, grid, basins, config, offline_crs=True)
+    missing = missing_weight_rows(candidates, existing).localCheckpoint(eager=True)
+    findings = []
+    try:
+        if missing.limit(1).count():
+            if pin is not None:
+                raise WeatherQualityBlocked("pinned weights incomplete for changed geometry")
+            _assert_unique(missing, WEIGHT_KEY)
+            checked = apply_quality_plan(
+                missing, weight_quality_plan(), pipeline_run_id=request.pipeline_run_id,
+                dataset_id=config.weight_table, key_fields=WEIGHT_KEY,
+            )
+            if checked.blocked or checked.rejected.limit(1).count():
+                raise WeatherQualityBlocked("invalid grid-basin weights for incremental weather")
+            findings = quality_rows(
+                checked.findings, pipeline_run_id=request.pipeline_run_id,
+                dataset_id=config.weight_table, checked_at=datetime.now(_UTC),
+            )
+            current = _publish_or_reuse(spark, table, checked.accepted, WEIGHT_KEY)
+        if current is None:
+            raise WeatherQualityBlocked("no grid cells intersect active basins")
+        part, payload = proof(current.snapshot_id)
+        put_json_manifest(part["uri"], payload, now=datetime.now(_UTC), **connection)
+        return scoped_weights(current), current, findings
+    finally:
+        missing.unpersist()
+
+
 def _build_weather_values(
     spark: Any,
     weather: Any,
@@ -279,31 +381,43 @@ def _build_weather_values(
     source_objects: Any = None,
     basins: Any = None,
     coverage_repair: bool = False,
+    incremental: bool = False,
+    phase_timings: dict | None = None,
 ) -> Any:
     if coverage_repair and (source_objects is None or basins is None):
         raise ValueError("coverage repair requires pinned source and basin coverage inputs")
     spark.sparkContext.setCheckpointDir(checkpoint_dir)
     requirements = None
+    started = monotonic()
     if source_objects is not None:
-        requirements = required_coverage_cells(spark, grid, weights, basins, config)
+        options = {"from_verified_weights": True} if incremental else {}
+        requirements = required_coverage_cells(spark, grid, weights, basins, config, **options)
         original_weather = weather
         weather = select_coverage_revisions(spark, weather, source_objects, requirements)
         weather = weather.checkpoint(eager=True)
         from flashflood_data.pipelines.silver_weather.preference import _month_filter
 
         if (
-            weather.filter(_month_filter(batch_month, "").replace(".valid_time", "valid_time"))
+            not incremental and weather.filter(_month_filter(batch_month, "").replace(".valid_time", "valid_time"))
             .limit(1)
             .count()
             == 0
         ):
             raise WeatherQualityBlocked("no coverage-eligible weather slices for month")
         assert_coverage_groups(original_weather, weather)
+    if phase_timings is not None:
+        phase_timings["scan_revision_selection_seconds"] = monotonic() - started
+    started = monotonic()
     normalized = normalize_weather_slices(spark, weather, config, batch_month=batch_month)
+    if incremental:
+        normalized = normalized.join(weather.filter("is_output").select("slice_id"),
+                                     on="slice_id", how="left_semi")
     # The ERA5 predecessor self-join creates a large logical plan. MERGE can
     # exhaust the driver heap while expanding it. Use a shared, durable
     # checkpoint; localCheckpoint loses partitions when executor blocks evict.
     normalized = normalized.checkpoint(eager=True)
+    if phase_timings is not None:
+        phase_timings["normalize_seconds"] = monotonic() - started
     if coverage_repair:
         _assert_repair_predecessors(normalized)
     values = aggregate_weather_slices(spark, normalized, grid, weights, config)
@@ -344,10 +458,12 @@ def write_selection_evidence(spark, request, selected_slices, requirements):
     _, month = parse_job_arguments(request)
     predicate = _month_filter(month, "").replace(".valid_time", "valid_time")
     # Keep the predecessor as an explicit dependency, outside active output.
-    selected = selected_slices.select(
+    dependency = "NOT is_output" if request.pipeline == INCREMENTAL_JOB_NAME else f"NOT ({predicate})"
+    selected = selected_slices.selectExpr(
         "slice_id", "object_id", "source_id", "source_product", "source_cycle_id",
         "source_grid_version", "valid_time", "source_revision", "cell_indices",
-    ).selectExpr("*", f"NOT ({predicate}) AS is_dependency")
+        f"{dependency} AS is_dependency",
+    )
     base = request.output_manifest_uri.rsplit("/", 1)[0] + "/selection"
     connection = evidence_connection()
 
@@ -370,6 +486,10 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
     outputs_requested, batch_month = parse_job_arguments(request)
     snapshots = {item.table: item for item in request.snapshots}
     required = set(WEATHER_INPUTS)
+    delta = (decode_delta_scope(request.arguments[-1].partition("=")[2])
+             if request.pipeline == INCREMENTAL_JOB_NAME else None)
+    if delta and "silver.grid_basin_weight" in snapshots:
+        required.add("silver.grid_basin_weight")
     if set(snapshots) != required or len(request.snapshots) != len(required):
         raise ValueError("weather Spark job requires four pinned input snapshots")
     from hashlib import sha256
@@ -383,13 +503,15 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
             "month_allowlist": request.arguments[-2].partition("=")[2].split(","),
             "repair_plan_checksum": request.arguments[-1].partition("=")[2],
         }
-    expected = plan_weather_build(
-        request.snapshots,
-        config_hash=sha256(config_path.read_bytes()).hexdigest(),
-        history=(),
-        **scope,
-    )
-    if expected.build_signature != request.build_signature or expected.job_name != request.pipeline:
+    config_hash = sha256(config_path.read_bytes()).hexdigest()
+    if delta is not None:
+        expected_signature = build_delta_signature(request.snapshots, config_hash, delta)
+    else:
+        expected = plan_weather_build(request.snapshots, config_hash=config_hash, history=(), **scope)
+        expected_signature = expected.build_signature
+        if expected.job_name != request.pipeline:
+            raise ValueError("weather request config/algorithm/signature mismatch")
+    if expected_signature != request.build_signature:
         raise ValueError("weather request config/algorithm/signature mismatch")
     runtime = load_spark_runtime_config(_ROOT / "config/spark/local.yaml")
     config = load_weather_aggregation_config(
@@ -416,6 +538,9 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
         published: list[PublishedSnapshot] = []
         findings: list[dict[str, object]] = []
         selection_evidence = None
+        weight_evidence = None
+        phase_timings = {}
+        spark_started = datetime.now(_UTC)
 
         if config.weight_table in outputs_requested:
             candidates = build_grid_basin_weights(spark, grid, basins, config)
@@ -466,17 +591,47 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
                 f"valid_time >= TIMESTAMP '{source_start:%Y-%m-%d %H:%M:%S}' AND "
                 f"valid_time < TIMESTAMP '{source_end:%Y-%m-%d %H:%M:%S}'"
             )
+            weights = spark.table(weight_table)
+            if delta is not None:
+                from pyspark.sql import functions as f
+
+                started = monotonic()
+                weather = filter_delta_slices(spark, weather, delta)
+                scan = weather.groupBy("source_id", "source_grid_version").agg(
+                    f.countDistinct("anchor_key").alias("matched_groups")
+                ).collect()
+                if sum(row["matched_groups"] for row in scan) != len(delta["groups"]):
+                    raise WeatherQualityBlocked("pinned Bronze is missing an exact manifest group")
+                pairs = sorted((r["source_id"], r["source_grid_version"]) for r in scan)
+                # Keep superseding objects within these sources eligible even if
+                # their replacement object is outside the changed hour.
+                source_objects = source_objects.filter(
+                    f.col("source_id").isin(sorted({source for source, _ in pairs}))
+                )
+                phase_timings["bronze_scan_seconds"] = monotonic() - started
+                started = monotonic()
+                keys = f.broadcast(spark.createDataFrame(
+                    pairs, "source_id string, source_grid_version string"
+                ))
+                grid = grid.join(keys, ["source_id", "source_grid_version"], "left_semi")
+                weights, weight_evidence, weight_findings = _delta_weights(
+                    spark, manager, weight_table, grid, basins, config, request, snapshots, pairs,
+                )
+                findings.extend(weight_findings)
+                phase_timings["weights_seconds"] = monotonic() - started
             values, selected_slices, requirements = _build_weather_values(
                 spark,
                 weather,
                 grid,
-                spark.table(weight_table),
+                weights,
                 config,
                 checkpoint_workspace.name,
                 batch_month,
                 source_objects=source_objects,
                 basins=basins,
                 coverage_repair=request.pipeline == REPAIR_JOB_NAME,
+                incremental=delta is not None,
+                phase_timings=phase_timings,
             )
             selection_evidence = write_selection_evidence(
                 spark,
@@ -484,7 +639,14 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
                 selected_slices,
                 requirements,
             )
-            if values.limit(1).count() == 0:
+            started = monotonic()
+            if delta is not None:
+                values = values.checkpoint(eager=True)
+            phase_timings["aggregate_materialize_seconds"] = monotonic() - started
+            started = monotonic()
+            if values.limit(1).count() == 0 and (
+                delta is None or selected_slices.filter("is_output").limit(1).count()
+            ):
                 raise WeatherQualityBlocked("eligible weather produced no basin observations")
             _assert_unique(values, WEATHER_KEY)
             checked = apply_quality_plan(
@@ -511,6 +673,8 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
                 {**row, "scope_key": f"{row['scope_key']}|month={batch_month}"}
                 for row in batch_findings
             )
+            phase_timings["dq_seconds"] = monotonic() - started
+            started = monotonic()
             published.append(
                 _publish_weather_values(
                     spark,
@@ -519,8 +683,11 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
                     config,
                     batch_month,
                     selected_slices=selected_slices,
+                    delta_scope=delta,
+                    phase_seconds=phase_timings,
                 )
             )
+            phase_timings["preference_merge_seconds"] = monotonic() - started
             if checked.rejected.limit(1).count():
                 quarantine = build_quarantine_frame(
                     checked.rejected,
@@ -553,6 +720,12 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
                 ),
                 "input_snapshots": [asdict(item) for item in request.snapshots],
                 "selection_evidence": selection_evidence,
+                **({
+                    "weights_snapshot": asdict(weight_evidence),
+                    "phase_seconds": phase_timings,
+                    "spark_started_at": spark_started.isoformat(),
+                    "silver_committed_at": datetime.now(_UTC).isoformat(),
+                } if delta is not None else {}),
                 "quality_rows": [
                     {**item, "checked_at": item["checked_at"].isoformat()} for item in findings
                 ],

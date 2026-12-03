@@ -38,6 +38,7 @@ class EnvironmentSettings(BaseSettings):
 
     cdse_username: SecretStr | None = None
     cdse_password: SecretStr | None = None
+    earthdata_token: SecretStr | None = None
 
 
 def load_study_area(path: Path) -> StudyAreaConfig:

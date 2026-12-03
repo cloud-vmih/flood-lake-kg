@@ -78,3 +78,32 @@ def fetch_evidence_part(part, connection, *, opener=urllib.request.urlopen):
     if "row_count" in part and len(rows) != part["row_count"]:
         raise ValueError("weather selection evidence row count mismatch")
     return rows
+
+
+def weight_verification_part(*, weight_snapshot, grid_snapshot, basin_snapshot, pairs, version):
+    """Key a reusable overlay proof by every immutable input and the verified weight snapshot."""
+    import json
+
+    document = {
+        "weight_snapshot": weight_snapshot, "grid_snapshot": grid_snapshot,
+        "basin_snapshot": basin_snapshot, "grid_versions": sorted(pairs),
+        "geometry_processing_version": version,
+    }
+    payload = json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n"
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    return ({
+        "uri": f"s3://staging/silver/weather/verified-weights/v1/{digest}.json",
+        "sha256": digest, "row_count": 1,
+    }, payload)
+
+
+def has_verified_weights(part, connection):
+    from urllib.error import HTTPError
+
+    try:
+        fetch_evidence_part(part, connection)
+    except HTTPError as error:
+        if error.code == 404:
+            return False
+        raise
+    return True

@@ -109,7 +109,7 @@ def test_repair_uses_existing_factory_and_actual_grid_writer_pool():
         and any(
             keyword.arg == "pool"
             and isinstance(keyword.value, ast.Constant)
-            and keyword.value.value == "weather_bronze_writer"
+            and keyword.value.value == "silver_writer"
             for keyword in decorator.keywords
         )
         for decorator in writer.decorator_list

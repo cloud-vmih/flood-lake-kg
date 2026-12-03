@@ -43,3 +43,8 @@ sources:
   - source_id: esa_worldcover_2021_v200
     mode: individual
     selection: {coverage: environmental_aoi, year: 2021}
+  - source_id: hysogs250m
+    mode: individual
+    filename_contains: Global_Hydrologic_Soil_Group_1566.zip
+    output_name: HYSOGs250m_environmental_aoi.tif
+    selection: {coverage: environmental_aoi, native_grid: true}

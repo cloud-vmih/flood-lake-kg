@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from time import sleep
@@ -16,8 +16,11 @@ class Inventory:
     def __init__(self, *rows: SourceObjectRow) -> None:
         self.rows = rows
 
-    def available_objects(self, source_id: str):
-        return tuple(row for row in self.rows if source_id == row.source_id)
+    def available_objects(self, source_id: str, *, object_ids=None):
+        return tuple(
+            row for row in self.rows
+            if source_id == row.source_id and (object_ids is None or row.object_id in object_ids)
+        )
 
 
 class ObjectStore:
@@ -185,6 +188,78 @@ def _raw_row(
         ingest_run_id="landing",
         selection_json=json.dumps(selection),
     )
+
+
+@pytest.mark.parametrize("missing_hour", [False, True])
+def test_ifs_live_bronze_requires_only_applicable_variables_at_day_boundaries(
+    tmp_path: Path, missing_hour: bool,
+) -> None:
+    cycle = datetime(2026, 9, 1, tzinfo=UTC)
+    hours = [cycle + timedelta(hours=offset) for offset in range(18)]
+    if missing_hour:
+        del hours[7]
+    variables = ("precipitation", "soil_moisture_0_to_7cm", "runoff")
+    payload = json.dumps(
+        {
+            "source_cycle_id": "20260901T0000Z",
+            "model_run_time": "2026-09-01T00:00:00Z",
+            "responses": [{
+                "cell_index": 121,
+                "hourly": {
+                    "time": [hour.isoformat() for hour in hours],
+                    "precipitation": [None] + [2.0] * (len(hours) - 1),
+                    "soil_moisture_0_to_7cm": [0.25] * (len(hours) - 1) + [None],
+                    "runoff": [None] * len(hours),
+                },
+                "hourly_units": {
+                    "precipitation": "mm", "soil_moisture_0_to_7cm": "m³/m³", "runoff": "mm",
+                },
+            }],
+        }
+    ).encode()
+    row = _raw_row(payload, variables=variables)
+    selection = json.loads(row.selection_json)
+    selection.update(
+        stream_id="hres_live_day",
+        options={
+            "day_start_utc": "2026-08-31T17:00:00Z",
+            "day_end_utc": "2026-09-01T17:00:00Z",
+            "forecast_hours": 18,
+        },
+    )
+    row = row.model_copy(update={"selection_json": json.dumps(selection)})
+    writer = Writer()
+    meta = Meta()
+    service = WeatherBronzeService(
+        inventory=Inventory(row),
+        object_store=ObjectStore(payload),
+        writer=writer,
+        meta=meta,
+        lifecycle=Lifecycle(),
+        raw_bucket="raw",
+        staging_root=tmp_path,
+    )
+
+    if missing_hour:
+        with pytest.raises(DataQualityBlock):
+            service.process_batch("ifs_openmeteo", (row.object_id,), run_id="live", parser_version="v1")
+        finding = next(row for row in meta.qualities if row["rule_id"] == "object_required_variables")
+        assert finding["status"] == "failed"
+        assert writer.rows == []
+        return
+
+    result = service.process_batch(
+        "ifs_openmeteo", (row.object_id,), run_id="live", parser_version="v1",
+    )
+    assert result["status"] == "succeeded_with_warning"
+    assert len(writer.rows) == 51
+    assert {row["variable"] for row in writer.rows if row["valid_time"] == hours[0]} == {
+        "soil_moisture_0_to_7cm",
+    }
+    assert {row["variable"] for row in writer.rows if row["valid_time"] == hours[-1]} == {
+        "precipitation", "runoff",
+    }
+    assert any(row["variable"] == "runoff" and row["values"] == [None] for row in writer.rows)
 
 
 def test_weather_bronze_discovers_then_parses_registered_raw_object(tmp_path: Path) -> None:

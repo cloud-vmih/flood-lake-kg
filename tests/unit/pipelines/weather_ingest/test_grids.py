@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from shapely.geometry import box
+import pytest
+from shapely.geometry import Polygon, box
 
 from flashflood_data.pipelines.weather_ingest.grids import (
     GridDefinition,
@@ -33,6 +34,13 @@ def test_cell_index_does_not_change_when_scope_expands() -> None:
     assert small_by_id
     assert all(large_by_id[key] == value for key, value in small_by_id.items())
     assert [row["cell_index"] for row in large] == sorted(row["cell_index"] for row in large)
+
+
+def test_grid_rows_reject_invalid_scope_geometry() -> None:
+    invalid = Polygon([(103, 20), (104, 21), (104, 20), (103, 21)])
+
+    with pytest.raises(ValueError, match="valid"):
+        build_grid_rows(_definition(), invalid, "sonla")
 
 
 def test_provider_grids_use_documented_global_alignment() -> None:
@@ -114,7 +122,6 @@ def test_grid_registration_merges_scope_ids_without_duplicate_cells(tmp_path: Pa
 
 def test_grid_registration_rejects_changed_existing_cell_definition(tmp_path: Path) -> None:
     import geopandas as gpd
-    import pytest
 
     scope_path = tmp_path / "scope.geoparquet"
     gpd.GeoDataFrame(
@@ -143,8 +150,6 @@ def test_grid_registration_rejects_changed_existing_cell_definition(tmp_path: Pa
 
 
 def test_selection_digest_depends_on_cell_ids_and_rejects_duplicates():
-    import pytest
-
     from flashflood_data.pipelines.weather_ingest.grids import cell_selection_digest
 
     assert cell_selection_digest("v1", (1, 2)) != cell_selection_digest("v1", (1, 3))

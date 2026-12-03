@@ -94,6 +94,8 @@ class WeatherPipelineConfig(ImmutableModel):
     source_version: str
     provider: Literal["gsmap", "era5_land", "ifs_openmeteo"]
     schedule: str
+    live_schedule: str | None = None
+    live_enabled_env: str | None = None
     aoi_path: Path
     grid_scope_path: Path
     spatial_scope_name: str
@@ -117,6 +119,8 @@ class WeatherPipelineConfig(ImmutableModel):
             raise ValueError("transient_7d weather sources require retention_days=7")
         if self.retention_class == "durable" and self.retention_days is not None:
             raise ValueError("durable weather sources cannot expire")
+        if (self.live_schedule is None) != (self.live_enabled_env is None):
+            raise ValueError("live schedule and activation variable must be configured together")
         for path in (self.aoi_path, self.grid_scope_path):
             if path.is_absolute() or ".." in path.parts:
                 raise ValueError("weather scope paths must be project-relative")

@@ -30,6 +30,7 @@ _RASTER_PROPERTIES = {
     HYDROSHEDS_DIR_SOURCE: "flow_direction",
     "cop_dem_glo30_2024_1": "elevation",
     "esa_worldcover_2021_v200": "landcover",
+    "hysogs250m": "hydrologic_soil_group",
     "worldpop_vnm_2025": "population",
 }
 _SOIL_PROPERTIES = ("clay", "sand", "silt", "bdod", "cfvo", "soc", "wv0033", "wv1500")

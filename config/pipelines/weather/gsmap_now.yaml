@@ -3,6 +3,8 @@ source_id: gsmap
 source_version: v8
 provider: gsmap
 schedule: "7,37 * * * *"
+live_schedule: "3,33 * * * *"
+live_enabled_env: GSMAP_NOW_LIVE_ENABLED
 aoi_path: dataset/harmonized/aoi/hydrological_aoi.geoparquet
 grid_scope_path: dataset/harmonized/aoi/vietnam_hydrological_aoi.geoparquet
 spatial_scope_name: sonla-l12-h1

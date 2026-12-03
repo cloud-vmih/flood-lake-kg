@@ -1,6 +1,6 @@
 # Data schema contract — FloodLakeKG Sơn La
 
-Tài liệu này là **data dictionary của schema đích** cho toàn bộ đường đi `raw/Meta → Bronze → Silver → Gold → Serving → Knowledge Graph`. Đọc cùng [schema contract tổng quan](../son_la_flood_schema_contract.md) và các sơ đồ Mermaid trong tài liệu này. Meta, Quarantine, các bảng Bronze static, `bronze.weather_raster_slice` và bảng tham chiếu `silver.source_grid` đã có schema vật lý trong code; bảng chỉ được tạo trong Polaris khi pipeline đầu tiên gọi `ensure_table`. Basin Topology và Weather Silver đã có pipeline; các domain Silver còn lại và Gold/Serving/KG là thiết kế đích, trừ trạng thái ghi rõ tại từng bảng.
+Tài liệu này là **data dictionary của schema đích** cho toàn bộ đường đi `raw/Meta → Bronze → Silver → Gold → Serving → Knowledge Graph`. Đọc cùng [schema contract tổng quan](../son_la_flood_schema_contract.md) và các sơ đồ Mermaid trong tài liệu này. Metadata, Quarantine và các pipeline Bronze/Silver đã có code. Bảng vật lý được tạo khi pipeline tương ứng gọi `ensure_table`. Xem [kiểm kê bảng hiện có](../../README.md#4-dữ-liệu-đã-có-trên-lakehouse-local) để đối chiếu dữ liệu đã công bố. Gold đa cửa sổ, các bảng OpenWeather và dashboard là thiết kế đề xuất.
 
 Các sơ đồ Mermaid dưới đây biểu diễn quan hệ logic; bảng dữ liệu bên dưới mới là danh sách thuộc tính. `PK`/`FK` là ràng buộc cần pipeline kiểm tra vì Iceberg không tự thực thi khóa ngoại. `!` là không null, `?` là có thể null. Kiểu `timestamp` là UTC; `geometry_wkb` là WKB `binary` kèm `crs`/bbox. `json` nghĩa là chuỗi JSON có schema version cho tới khi có `struct`/`map` vật lý. ID basin luôn là chuỗi `HYBAS_ID` **level 12**; mọi tham chiếu tới basin dùng đủ `(basin_id, basin_version)`. `object_id` là SHA-256 ổn định, còn Iceberg snapshot ID là `long` và phải đi với tên bảng.
 
@@ -354,8 +354,8 @@ nghiệp vụ; row warning vẫn được publish với `quality_status=warning`
 | Silver | input snapshot/schema/topology/build invariant lỗi | business row có lỗi cô lập được | coverage, freshness hoặc match confidence dưới ngưỡng mềm |
 | Gold | input chưa đủ/fresh, source priority hoặc mass balance sai | output record cô lập được | output suy giảm chất lượng nhưng còn dùng được |
 
-Mỗi pipeline phải ghi `quality_policy_id`. Gold phải phân biệt `NO_DATA` với `LOW`; thiếu dữ liệu
-không phải bằng chứng cho rủi ro thấp. Policy, input snapshot và logical scope tham gia identity
+Mỗi pipeline phải ghi `quality_policy_id`. Gold phải giữ riêng trạng thái thiếu dữ liệu và
+mức ưu tiên. Policy, input snapshot và logical scope tham gia identity
 quarantine/checkpoint để retry không tạo bản ghi trùng.
 
 ## 2. Bronze — dữ liệu đã parse theo nguồn
@@ -484,6 +484,10 @@ HydroSHEDS DIR v1.1 là raster nguồn: `property=flow_direction`, band-1 trỏ 
 EPSG:4326, uint8, NoData 255 giữ nguyên. Đây không phải raster flow direction 30 m
 được dẫn xuất từ COP DEM.
 
+HYSOGs250m có `property=hydrologic_soil_group`. Band 1 trỏ đến GeoTIFF đã cắt
+theo AOI môi trường trong Raw. Raster giữ lưới EPSG:4326, pixel gốc 0,002083333°,
+kiểu `uint8`, NoData 255 và các mã HSG gốc.
+
 `flow_direction` và `flow_accumulation` nếu được tạo từ DEM phải có **object riêng và lineage tới DEM đầu vào**; không ép chúng thành một số trên mỗi basin. Nếu việc tạo raster derived thuộc Silver, ghi `processing_version` và output object ở bảng asset lineage tương ứng khi triển khai.
 
 ### `bronze.historical_event_raw` — một dòng / `(object_id, source_record_id)`; đích
@@ -537,15 +541,37 @@ chỉ payload Raw NOW/IFS có thể hết hạn sau 7 ngày theo `meta.object_li
 | `parser_version` | string ! | Phiên bản parser. |
 | `quality_status` | string ! | QA grid, temporal, unit và missing. |
 
+### `bronze.openweather_minutely_forecast` — `(location_id, forecast_revision_id, valid_start)`; đề xuất
+
+Lưu dự báo từng phút theo điểm từ OpenWeather. JSON nguồn lưu ở Raw
+MinIO, đăng ký qua `meta.source_objects`. Cùng forecast được thu nhận lại giữ
+cùng revision, còn mỗi lần poll có bằng chứng riêng. [Plan adaptive streaming](../FloodLakeKG_Adaptive_Streaming_Implementation_Plan.md)
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `location_id` | string ! PK | Điểm lấy forecast. |
+| `forecast_revision_id` | string ! PK | ID revision từ nguồn hoặc từ payload chuẩn hóa. |
+| `valid_start`, `valid_end` | timestamp ! | Khoảng hiệu lực một phút, khóa dùng `valid_start`. |
+| `rain_raw`, `raw_unit` | double ?, string ! | Giá trị và đơn vị nguồn. |
+| `rain_rate_mm_h` | double ? | Cường độ đã chuẩn hóa khi xác minh được semantics. |
+| `issued_at`, `retrieved_at` | timestamp ?, timestamp ! | Thời điểm nguồn phát hành, nếu có, và thời điểm đầu tiên thu nhận revision. |
+| `object_id`, `quality_status` | string ! FK, string ! | Object Raw và kết quả DQ. |
+
 ## 3. Silver — dữ liệu chuẩn hóa và quan hệ không gian
 
 ```mermaid
 flowchart LR
   B["dim_basin L12"] --> BE["basin_edge"]
   B --> SF["basin_static_feature"] --> FL["basin_feature_lineage"]
+  B --> CN["basin_curve_number"]
+  RC["raster_coverage: HYSOGs + WorldCover"] --> CN
   G["source_grid"] --> GB["grid_basin_weight"] --> B
   GB --> GV["basin_weather_value"]
   G --> PG["population_grid"]
+  B -.-> MP["basin_monitoring_point"]
+  MP -.-> MF["basin_minutely_forecast"]
+  GV -.-> ST["basin_storm_state"] -.-> EI["basin_excess_interval"]
+  CN -.-> ST
   R["dim_river_reach"] --> RE["river_reach_edge"]
   R --> RB["river_basin"] --> B
   RN["dim_road_node"] --> RD["dim_road_edge"] --> RDB["road_basin"] --> B
@@ -569,6 +595,7 @@ ghi thứ tự bàn giao và trạng thái hiện tại.
 | --- | --- |
 | `silver_basin_topology` | `dim_basin`, `basin_edge` |
 | `silver_basin_static_features` (đang triển khai) | `basin_static_feature`, `basin_feature_lineage` |
+| `silver_basin_curve_number` | `basin_curve_number` |
 | `silver_weather_aggregation` | `grid_basin_weight`, `basin_weather_value` |
 | Weather ingest + `silver_population` (writer phải serialize) | `source_grid`, mỗi pipeline chỉ quản lý phần grid nguồn của mình và giữ membership cũ |
 | `silver_river_network` (đã có code/fixture; chưa publish production) | `dim_river_reach`, `river_reach_edge`, `river_basin` |
@@ -578,6 +605,8 @@ ghi thứ tự bàn giao và trạng thái hiện tại.
 | `silver_river_crossings` | `river_crossing` |
 | `flood_event_mentions` (kế hoạch) | `source_document`, `flood_event_mention` |
 | `silver_flood_events` (kế hoạch) | `observed_flood_event`, `event_evidence`, `event_basin` |
+| Tính trạng thái đợt SCS–CN (đề xuất) | `basin_storm_state`, `basin_excess_interval` |
+| OpenWeather adaptive streaming (đề xuất) | `basin_monitoring_point`, `basin_minutely_forecast` |
 
 `document_chunk` là projection tùy chọn cho tìm kiếm tương lai; không thuộc gate
 hoàn tất Silver hiện tại và không là dependency của event evidence.
@@ -632,6 +661,34 @@ hoàn tất Silver hiện tại và không là dependency của event evidence.
 | `outlet_check` | string ! | Kết quả kiểm tra outlet/hạ nguồn. |
 | `quality_status` | string ! | `passed` hoặc `warning` sau DQ. |
 | `source_object_id` | string ! FK | Object chứa `NEXT_DOWN`. |
+
+### `silver.basin_curve_number` — `(basin_id, basin_version, cn_build_version)`
+
+Lưu ba Curve Number theo nhóm ẩm tiền kỳ cho mỗi basin L12. Pipeline tính diện tích
+giao giữa HYSOGs250m, WorldCover và polygon basin trên lưới gốc của từng raster.
+Ô WorldCover cắt qua ranh giới hai nhóm đất được chia theo diện tích giao. CN II
+được tính trung bình theo diện tích có mapping. Mặt nước thường xuyên
+(WorldCover mã `80`) dùng CN 100 kể cả khi thiếu mã đất. Khi độ phủ thấp hơn
+ngưỡng cấu hình, bảng giữ diện tích và
+thành phần, đặt CN về null và gắn `warning`. [Luồng và cách chạy thử](../superpowers/plans/2026-12-02-scs-cn-moisture-runoff.vi.md#task-2--xây-dựng-silver-curve-number)
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `basin_id` | string ! PK/FK | ID của basin L12. |
+| `basin_version` | string ! PK/FK | Phiên bản geometry trong `silver.dim_basin`. |
+| `cn_build_version` | string ! PK | Hash cấu hình, mã object nguồn, tập basin và geometry version. |
+| `build_scope` | string ! | `study_area` cho toàn phiên bản basin, `pilot` cho 1–3 basin chỉ định. |
+| `cn_i`, `cn_ii`, `cn_iii` | double ? | CN cho điều kiện khô, trung bình và ẩm. I và III nội suy từ CN II theo bảng tham chiếu NRCS. |
+| `basin_area_km2` | double ! | Diện tích toàn polygon basin trong CRS bảo toàn diện tích. |
+| `mapped_area_km2` | double ! | Tổng diện tích các tổ hợp có CN trong bảng tra. |
+| `coverage_fraction` | double ! | `mapped_area_km2 / basin_area_km2`. |
+| `composition_json` | JSON string ! | Mã WorldCover, mã HSG, diện tích và CN II. Phần mặt nước được tính khi thiếu HSG có `hsg_code: null`. `unpaired_area_km2` vẫn ghi diện tích thiếu cặp raster gốc, gồm cả phần nước này. |
+| `lookup_version` | string ! | Phiên bản bảng tra lớp phủ, HSG và ARC. |
+| `method_version` | string ! | Phiên bản phương pháp overlay và tính CN. |
+| `hsg_object_id` | string ! FK | Object Raw HYSOGs của AOI môi trường. |
+| `worldcover_object_ids` | list<string> ! FK | Các tile WorldCover được chọn giao với basin, tham chiếu Meta. |
+| `pipeline_run_id` | string ! FK | Run Meta để tra snapshot và lineage. |
+| `quality_status` | string ! | `passed` hoặc `warning`. Các dòng vi phạm miền giá trị được ghi vào `quarantine.rejected_rows`. |
 
 ### `silver.basin_static_feature` — `(basin_id, basin_version, feature_build_version)`
 
@@ -791,6 +848,51 @@ valid time/window và revision; pipeline kiểm tra uniqueness của business ke
 | `available_at` | timestamp ! | Dùng chống future leakage. |
 | `valid_coverage_fraction` | double ! | Phần diện tích/trọng số basin có giá trị hợp lệ. |
 | `quality_flags_json` | json ! | Cờ missing/range/temporal QA. |
+
+### Trạng thái đợt và mưa dư SCS–CN (đề xuất)
+
+| Bảng | Khóa logic | Thuộc tính chính |
+| --- | --- | --- |
+| `silver.basin_storm_state` | `(basin_id, basin_version, rain_event_id, state_time, configuration_id, state_revision)` | Mốc bắt đầu đợt, CN gốc/chọn, ARC, độ ẩm trước đợt, CN fallback, P và E lũy kế từ đầu đợt, coverage và revision đầu vào. Dùng làm checkpoint khi tính lại hoặc phân nhánh dự phóng. |
+| `silver.basin_excess_interval` | `(basin_id, basin_version, rain_event_id, interval_start, interval_end, configuration_id, state_revision)` | Lượng mưa, phần mưa dư ΔE của interval, tham chiếu trạng thái, coverage và lineage. Dùng lại chuỗi ΔE để tính nhiều cửa sổ. |
+
+Hai bảng lưu trạng thái để phục hồi, tính lại theo revision và dùng chung
+chuỗi ΔE cho nhiều cửa sổ đánh giá.
+
+### `silver.basin_monitoring_point` — `(basin_id, basin_version, location_id, sampling_version)`; đề xuất
+
+Danh mục điểm lấy mẫu và trọng số để đưa forecast từ điểm về basin. Dùng chung
+`location_id` giữa các basin nếu chúng cùng lấy forecast tại một điểm.
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `basin_id`, `basin_version` | string ! PK/FK | Basin và phiên bản polygon. |
+| `location_id`, `sampling_version` | string ! PK | ID điểm và phiên bản chọn điểm, trọng số. |
+| `latitude`, `longitude` | double ! | Tọa độ EPSG:4326 dùng gọi API. |
+| `weight` | double ! | Trọng số chuẩn hóa trong tập điểm khả dụng theo policy. |
+| `sampling_coverage_fraction` | double ! | Độ phủ của cấu hình lấy mẫu. Tách riêng khỏi tổng trọng số. |
+| `pipeline_run_id`, `quality_status` | string ! FK, string ! | Run, lineage và QA của mapping. |
+
+### `silver.basin_minutely_forecast` — `(basin_id, basin_version, forecast_set_id, valid_start, sampling_version)`; đề xuất
+
+Chuỗi mưa dự báo từng phút theo basin từ các điểm OpenWeather đã qua DQ.
+`forecast_set_id` định danh tổ hợp revision tại các điểm được chọn. Cùng phút
+hiệu lực có thể có nhiều bộ forecast, phục vụ so sánh và chọn theo as-of.
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `basin_id`, `basin_version` | string ! PK/FK | Basin được tổng hợp. |
+| `forecast_set_id`, `sampling_version` | string ! PK | Tập revision thành phần và phiên bản lấy mẫu. |
+| `valid_start`, `valid_end` | timestamp ! | Khoảng dự báo một phút. Khóa dùng `valid_start`. |
+| `forecast_revision_refs` | json ! | Điểm và revision Bronze được dùng tại interval. |
+| `rain_rate_mm_h`, `rainfall_mm` | double ? | Cường độ tổng hợp và lượng mưa quy đổi cho một phút. Null khi không đủ coverage hoặc chưa xác minh đơn vị. |
+| `point_coverage_fraction` | double ! | Phần trọng số kế hoạch có giá trị hợp lệ. |
+| `retrieved_at`, `published_at`, `expires_at` | timestamp ! | Mốc thu nhận muộn nhất của đầu vào, mốc công bố và hạn dùng. |
+| `quality_status`, `pipeline_run_id` | string !, string ! FK | DQ và run công bố. |
+
+Hai bảng OpenWeather thuộc schema `silver` hiện tại. Mapping điểm và chuỗi
+forecast theo basin giữ phiên bản riêng để tổng hợp lại đúng revision và
+đối chiếu độ phủ. [Plan adaptive streaming](../FloodLakeKG_Adaptive_Streaming_Implementation_Plan.md)
 
 ### `silver.dim_river_reach` — `(river_reach_id, river_version)`
 
@@ -1131,6 +1233,145 @@ là provenance cho nhãn sự kiện trước khi đưa sang Gold/KG.
 
 ## 4. Gold và Serving — mô hình, đánh giá, sản phẩm
 
+Schema đích Gold lưu đánh giá SCS–CN đa cửa sổ theo thời điểm và revision.
+Live và Historical Replay dùng cùng contract đánh giá. Replay lưu thêm run,
+timeline và tham chiếu các tập kết quả theo slot. Adaptive streaming lưu
+dự phóng tạm thời có hạn hiệu lực. Đánh giá đã công bố cũng phục vụ phân tích
+phơi nhiễm, định tuyến đường bộ và Knowledge Graph.
+[Phương pháp đánh giá đa cửa sổ](../FloodLakeKG_Multi_Window_Flood_Assessment_Plan.md)
+
+```mermaid
+flowchart LR
+  W["Silver basin_weather_value"] --> ST["Silver storm state và excess interval"]
+  CN["Silver basin_curve_number"] --> ST
+  ST --> A["Gold basin_flood_assessment"]
+  W --> A
+  REF["Gold basin_scs_cn_reference"] --> A
+  A --> EV["Gold model_evaluation"]
+  A --> S["View basin_assessment_summary"]
+  S --> UI["Trino / FastAPI / Dashboard"]
+  RE["Gold flood_replay_run"] --> RS["Gold flood_replay_slot"]
+  A --> RS
+  RS --> UI
+  GEO["Silver geometry, weather, exposure, events"] --> UI
+  A -. "base assessment" .-> P["Gold basin_streaming_assessment"]
+  M["Silver basin_minutely_forecast"] -.-> P
+  P -. "tín hiệu dự phóng tạm thời" .-> UI
+  ROAD["Silver road graph, road_basin"] --> ROUTE["Định tuyến đường bộ"]
+  A --> ROUTE
+  RS --> ROUTE
+  ROUTE --> UI
+  GEO --> KG["Knowledge Graph"]
+  A --> KG
+  KG --> UI
+```
+
+### `gold.basin_flood_assessment` — một dòng / `assessment_id`; đề xuất
+
+Lưu kết quả SCS–CN theo basin, thời điểm, cửa sổ và revision. Dùng cùng
+`assessment_set_id` cho bản đồ, KPI và thứ hạng để giữ đồng nhất scope,
+mốc đánh giá và cấu hình. ID xác định từ basin/version, scope, chế độ, loại
+đánh giá, as-of, target, cửa sổ, cấu hình và revision đầu vào.
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `assessment_id`, `assessment_set_id` | string ! | Khóa dòng và ID tập kết quả công bố. |
+| `basin_id`, `basin_version`, `spatial_scope_id` | string ! | Basin, phiên bản geometry và phạm vi xếp hạng. |
+| `assessment_type`, `run_mode` | string ! | CURRENT/PROJECTED và chế độ retrospective, operational hoặc operational replay. |
+| `as_of_time`, `target_time`, `window_start`, `window_end` | timestamp ! | Mốc giới hạn thông tin và cửa sổ `[start,end)`. Target là cuối cửa sổ. |
+| `window_hours`, `forecast_lead_minutes` | int !, int ? | Độ dài cửa sổ và khoảng dự phóng từ as-of. |
+| `observation_cutoff` | timestamp ? | Cuối chuỗi mưa vệ tinh liên tục được chọn. |
+| `configuration_id`, `threshold_version`, `revision_id`, `supersedes_id` | string !, string ?, string !, string ? | Tham số, ngưỡng, revision và assessment được thay thế. |
+| `rain_event_id`, `storm_state_ref`, `arc_class` | string ? | Phiên bản đợt mưa, trạng thái và nhóm ẩm. |
+| `cn_base`, `cn_selected`, `soil_moisture_at_event_start` | double ? | CN II, CN áp dụng và độ ẩm trước đợt. |
+| `cn_fallback` | boolean ! | Đã dùng CN II do thiếu hoặc quá hạn dữ liệu ẩm. |
+| `rainfall_mm`, `excess_rainfall_mm`, `runoff_mm` | double ? | Ba đại lượng theo cửa sổ. Mưa dư và runoff là hai tín hiệu riêng. |
+| `excess_threshold_mm`, `runoff_threshold_mm`, `excess_ratio`, `runoff_ratio`, `ranking_ratio` | double ? | Ngưỡng riêng theo biến, nguồn, cửa sổ và cấu hình. |
+| `priority_level`, `priority_rank`, `reason_codes` | string ?, int ?, list<string> ! | Nhóm ưu tiên, rank trong cùng set và lý do. Ngưỡng chưa có thì chưa xếp hạng. |
+| `source_refs`, `coverage_by_signal` | json ! | Product, cycle, revision, mốc khả dụng/thu nhận và coverage theo tín hiệu. |
+| `data_status`, `quality_status`, `calibration_status` | string ! | Độ đầy đủ, DQ và trạng thái hiệu chỉnh. |
+| `pipeline_run_id`, `published_at` | string ! FK, timestamp ! | Run truy snapshot/lineage trong Meta và thời điểm công bố. |
+
+Cấu hình hỗ trợ các cửa sổ 1, 3 và 6 giờ, mặc định 3 giờ. CN được giữ cố định
+trong đợt. Cộng ΔE và runoff trên cùng cửa sổ hợp lệ. Chỉ dùng input đã khả dụng,
+được thu nhận và công bố tại as-of khi chạy operational replay. Phân biệt
+`PRIORITY_REVIEW`, `MONITOR`, `NOT_FLAGGED`, `NO_DATA` với độ đầy đủ
+(`PARTIAL`) và độ mới (`STALE`). [Quy tắc đánh giá đa cửa sổ](../FloodLakeKG_Multi_Window_Flood_Assessment_Plan.md)
+
+### Reference, summary và đánh giá streaming (đề xuất)
+
+| Bảng hoặc view | Khóa logic | Thuộc tính chính |
+| --- | --- | --- |
+| `gold.basin_scs_cn_reference` | Reference set × nhóm basin/mùa × nguồn/biến × cửa sổ × thống kê | P99 mưa, Q33/Q67 độ ẩm, ngưỡng E/R nếu hiệu chỉnh từ dữ liệu. Lưu kỳ tham chiếu, cỡ mẫu, unit, phương pháp và snapshot. |
+| `gold.basin_assessment_summary` | Assessment set × basin/version × policy | View mặc định chọn assessment 3 giờ. Policy đa cửa sổ trả mức tổng hợp, window kích hoạt, rank và ID các assessment thành phần. |
+| `gold.basin_streaming_assessment` | Basin/version × as-of × target × window × cấu hình × revision | Kế thừa tín hiệu và provenance của assessment, thêm `base_assessment_id`, `monitoring_session_id`, `forecast_revision_ids` và `expires_at`. API hiển thị dưới loại `STREAMING_PROVISIONAL`, độc lập với mức ưu tiên primary. |
+| `gold.model_evaluation` | Evaluation run × tập mẫu × cấu hình × metric và chiều phân nhóm | Kết quả đối chứng như top-k recall, rank, workload, coverage và lead time khi mốc sự kiện đủ chính xác. Giữ mẫu số, kỳ kiểm tra và phiên bản gán nhãn. |
+
+### Dữ liệu phục vụ dashboard
+
+FastAPI có thể đọc trực tiếp qua Trino từ Silver cho ranh giới, topology,
+CN nền, chuỗi khí tượng, mạng sông/đường, dân số, công trình và hồ sơ sự kiện.
+Phần mức ưu tiên và bảng xếp hạng lấy assessment set đã công bố ở Gold.
+View phục vụ chỉ cần khi muốn dùng chung logic chọn phiên bản hoặc projection.
+[Plan dashboard v2](../FloodLakeKG_Web_Dashboard_Implementation_Plan_v2.md)
+
+### Historical Replay — run và slot (đề xuất)
+
+Thêm hai bảng Gold để ghim cấu hình và tra kết quả theo timeline. Hồ sơ lũ
+lấy từ `silver.observed_flood_event`, `event_basin` và evidence hiện có.
+`flood_event_id` định danh sự kiện được báo cáo. `rain_event_id` trong
+assessment định danh đợt mưa mà mô hình tách được. Một sự kiện báo cáo có
+thể liên quan nhiều đợt mưa hoặc nhiều basin.
+
+#### `gold.flood_replay_run` — một dòng / `replay_run_id`
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `replay_run_id` | string ! PK | Hash xác định từ event revision, scope, kiểu replay, khoảng thời gian, nhịp slot, config/versions và dấu vết snapshot ghim. |
+| `flood_event_id`, `event_revision` | string ! FK, int ! FK | Sự kiện và phiên bản evidence từ Silver. |
+| `replay_kind` | string ! | `retrospective` hoặc `operational_as_of`. Assessment tương ứng dùng `run_mode` retrospective hoặc operational replay. |
+| `spatial_scope_id`, `configuration_id` | string ! | Phạm vi basin và bộ cấu hình SCS–CN, DQ, ngưỡng/nguồn để tính đánh giá. |
+| `timeline_start`, `timeline_end`, `warmup_start` | timestamp ! | Timeline `[start,end)` và mốc đọc dữ liệu chuẩn bị trước khi hiển thị. |
+| `slot_step_minutes` | int ! | Nhịp đồng hồ mô phỏng theo cấu hình run và độ phân giải đầu vào. Giá trị này độc lập với `window_hours` và tốc độ Play. |
+| `input_snapshot_refs`, `exposure_context` | json ! | Table và snapshot refs, version geometry/graph/mapping, kỳ/năm dân số, công trình và nguồn hạ tầng. Ghi rõ lịch sử, dùng dữ liệu hiện có để minh họa, hoặc thiếu. |
+| `impact_policy_id`, `routing_policy_id` | string ! | Quy tắc ghép phơi nhiễm và tham số mặc định cho định tuyến đường bộ. |
+| `pipeline_run_id`, `status`, `published_at` | string ! FK, string !, timestamp ? | Run Meta, trạng thái `QUEUED`/`RUNNING`/`READY`/`FAILED` và thời điểm publish. |
+
+Retry cùng input tái sử dụng ID, config hoặc snapshot thay đổi tạo run mới.
+Publish `READY` sau khi slot, dữ liệu được tham chiếu và bằng chứng Meta đã
+được kiểm tra. Run đã publish giữ cấu hình và ánh xạ slot bất biến. Ghim
+snapshot theo chính sách retention hoặc giữ artifact tương đương để run
+mở lại vẫn truy cập được dữ liệu đúng phiên bản.
+
+#### `gold.flood_replay_slot` — `(replay_run_id, slot_index)`
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `replay_run_id`, `slot_index` | string ! PK/FK, int ! PK | Run và vị trí slot, bắt đầu từ 0. |
+| `slot_time` | timestamp ! | Giờ mô phỏng UTC. Bằng `timeline_start + slot_index × slot_step_minutes`. |
+| `assessment_set_refs` | json ! | Set Gold đã công bố theo loại đánh giá, target và window. Rỗng khi không có set đủ điều kiện. |
+| `data_status`, `coverage_summary`, `reason_codes` | string !, json !, list<string> ! | `OK`/`PARTIAL`/`NO_DATA` và tóm tắt lý do thiếu dữ liệu trong slot. |
+
+Mỗi slot trỏ tới `gold.basin_flood_assessment` qua `assessment_set_id`.
+Các run có thể dùng lại cùng set phù hợp. Đọc weather từ snapshot Silver
+đã ghim và áp cutoff theo chế độ. Trong retrospective, interval mưa và
+runoff kết thúc không muộn hơn slot. Operational as-of kiểm tra thêm mốc
+khả dụng, thu nhận và công bố của đầu vào. Khi xem forecast, target có thể
+sau slot nếu run forecast đã đủ điều kiện tại slot đó.
+
+Impact và routing có thể tính theo yêu cầu từ set của slot và version
+Silver đã ghim. Cache theo run, slot, set/graph và tham số. Nếu sau này lưu
+tuyến để audit, định danh theo context này cùng điểm đi/đến, hàm chi phí và
+phiên bản thuật toán. Replay dùng lại dữ liệu Silver và tập assessment
+Gold. Hai bảng Replay chỉ lưu tham chiếu và trạng thái timeline. [Luồng Replay trên dashboard](../FloodLakeKG_Web_Dashboard_Implementation_Plan_v2.md#46-historical-replay--chế-độ-phát-lại-trận-lũ)
+
+### Routing thủy văn — thiết kế tham chiếu
+
+Luồng này mô tả mô phỏng truyền dòng chảy giữa các basin. Các contract
+routing thủy văn được giữ để tham chiếu. Luồng định tuyến trên mạng đường
+dùng kết quả `basin_flood_assessment` và được mô tả ở mục Phơi nhiễm và định
+tuyến đường bộ.
+
 ```mermaid
 flowchart LR
   SW["Silver basin_weather_value"] --> BF["basin_forcing"]
@@ -1140,14 +1381,12 @@ flowchart LR
   HS --> HA["hazard_assessment"]
   DI --> HA
   EX["basin_exposure_snapshot"] --> HA
-  HA --> BL["serving.basin_latest"]
-  HA --> RD["road_disruption_scenario"] --> ER["evacuation_route"]
   HA --> ME["model_evaluation"]
 ```
 
 Toàn bộ các bảng trong mục này là **đích**. `q_out_m3s` là lưu lượng **modeled/proxy**; dữ liệu trạm đo, nếu có, cần bảng observation riêng và provenance riêng. Replay chỉ được dùng đầu vào có `available_at <= as_of_time`. `valid_time` khác `issued_at`/`published_at`; cửa sổ tích lũy luôn `[window_start, window_end)`. Khi một sản phẩm đọc nhiều bảng/snapshot, `input_snapshot_table`/`input_snapshot_id` chỉ là input chính; danh sách đầy đủ phải được ghi ở `meta.table_snapshot_ref` theo `pipeline_run_id`.
 
-### `gold.basin_forcing` — một dòng / `forcing_id`
+#### `gold.basin_forcing` — một dòng / `forcing_id`
 
 **Vai trò:** Tổng hợp mưa và runoff từ lưới nguồn thành chuỗi forcing theo basin và thời gian.
 
@@ -1175,7 +1414,7 @@ Business uniqueness: basin/version × product × source cycle × valid time × w
 | `pipeline_run_id` | string ! FK | Run tổng hợp. |
 | `quality_status` | string ! | QA unit, temporal, coverage. |
 
-### `gold.basin_dynamic_indicator` — một dòng / `indicator_id`
+#### `gold.basin_dynamic_indicator` — một dòng / `indicator_id`
 
 **Vai trò:** Tính các chỉ báo động như mưa nhiều cửa sổ, FFG và phân vị runoff.
 
@@ -1201,7 +1440,7 @@ Business uniqueness: basin/version × product × source cycle × valid time × w
 | `pipeline_run_id` | string ! FK | Run tính chỉ báo; input 3/6/24 giờ nằm trong run snapshot refs. |
 | `quality_status` | string ! | QA input window/coverage. |
 
-### `gold.basin_edge_routing_parameter` — `(topology_version, basin_version, upstream_basin_id, scenario_id, parameter_set_id)`
+#### `gold.basin_edge_routing_parameter` — `(topology_version, basin_version, upstream_basin_id, scenario_id, parameter_set_id)`
 
 **Vai trò:** Gắn thời gian truyền và suy giảm theo kịch bản cho từng cạnh topology basin.
 
@@ -1217,7 +1456,7 @@ Business uniqueness: basin/version × product × source cycle × valid time × w
 | `attenuation_factor` | double ? | Hệ số suy giảm. |
 | `method_version` | string ! | Phương pháp ước lượng tham số cạnh. |
 
-### `gold.hydro_state` — một dòng / `hydro_state_id`
+#### `gold.hydro_state` — một dòng / `hydro_state_id`
 
 **Vai trò:** Lưu trạng thái dòng chảy do mô hình runoff-routing tính tại outlet của từng basin.
 
@@ -1247,28 +1486,7 @@ Business uniqueness: basin/version × valid time × source cycle × scenario × 
 | `pipeline_run_id` | string ! FK | Run mô hình. |
 | `quality_status` | string ! | QA cân bằng nước/topology/missing. |
 
-### `gold.basin_exposure_snapshot` — `(basin_id, basin_version, exposure_reference_date, exposure_build_version)`
-
-**Vai trò:** Tổng hợp dân số, cơ sở và đường sá thành ảnh chụp exposure theo basin.
-
-| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
-| --- | --- | --- |
-| `basin_id` | string ! PK/FK | Basin L12. |
-| `basin_version` | string ! PK/FK | Boundary version. |
-| `exposure_reference_date` | date ! PK | Ngày tham chiếu exposure. |
-| `exposure_build_version` | string ! PK | Phương pháp tính exposure. |
-| `available_at` | timestamp ! | Mốc muộn nhất mà toàn bộ nguồn exposure đã khả dụng. |
-| `population_total` | double ? | Tổng dân số từ grid được chọn. |
-| `population_density` | double ? | Mật độ dân số. |
-| `vulnerable_population` | double ? | Chỉ khi có dữ liệu tuổi/yếu thế riêng. |
-| `facility_count` | long ? | Số cơ sở trong basin. |
-| `road_length_km` | double ? | Tổng đường trong basin. |
-| `exposure_score` | double ? | Điểm phơi nhiễm theo method version. |
-| `source_snapshot_refs_json` | json ! | Danh sách `(table, snapshot_id)` của input. |
-| `pipeline_run_id` | string ! FK | Run tính exposure. |
-| `quality_status` | string ! | QA năm/coverage/nguồn dân số. |
-
-### `gold.hazard_assessment` — một dòng / `assessment_id`
+#### `gold.hazard_assessment` — một dòng / `assessment_id`
 
 **Vai trò:** Kết hợp threat, susceptibility và exposure thành đánh giá, impact và mức alert có phiên bản.
 
@@ -1305,47 +1523,96 @@ Business uniqueness: basin/version × scenario × valid time × as-of × policy/
 | `published_at` | timestamp ? | Lúc sản phẩm được công bố. |
 | `quality_status` | string ! | QA input freshness/lineage. |
 
-### `gold.road_disruption_scenario` — `(scenario_id, road_edge_id, road_version, valid_time)`
+### Phơi nhiễm và định tuyến đường bộ
 
-**Vai trò:** Ước lượng trạng thái đi lại của từng cạnh đường theo scenario và thời điểm.
+Đây là hai phần của schema đích phục vụ cả Live và Historical Replay.
+Phơi nhiễm theo thời điểm ghép assessment set với dân số, công trình và
+chiều dài đường giao basin từ Silver. Có thể tính khi truy vấn hoặc dùng
+snapshot phơi nhiễm khi cần tái sử dụng kết quả.
+
+Router đọc road graph có hướng từ `silver.dim_road_node` và
+`silver.dim_road_edge`, dùng `silver.road_basin` để gắn tín hiệu từ assessment
+set vào từng cạnh. Hai tuyến dùng cùng graph, điểm đi/đến và mốc đánh giá.
+Tuyến baseline tối ưu khoảng cách hoặc thời gian. Tuyến risk-aware cộng
+chi phí phơi nhiễm theo policy có version. Trong Replay, lấy assessment set
+và graph được ghim cho run/slot. `NO_ROUTE` biểu thị graph đủ điều kiện
+nhưng không tìm được đường đi. Dữ liệu graph thiếu trả `NO_DATA`.
+
+#### `gold.basin_exposure_snapshot` — `(basin_id, basin_version, exposure_reference_date, exposure_build_version)`
+
+**Vai trò:** Tổng hợp dân số, cơ sở và đường sá thành ảnh chụp exposure theo basin.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
-| `scenario_id` | string ! PK | Scenario nguy cơ. |
+| `basin_id` | string ! PK/FK | Basin L12. |
+| `basin_version` | string ! PK/FK | Boundary version. |
+| `exposure_reference_date` | date ! PK | Ngày tham chiếu exposure. |
+| `exposure_build_version` | string ! PK | Phương pháp tính exposure. |
+| `available_at` | timestamp ! | Mốc muộn nhất mà toàn bộ nguồn exposure đã khả dụng. |
+| `population_total` | double ? | Tổng dân số từ grid được chọn. |
+| `population_density` | double ? | Mật độ dân số. |
+| `vulnerable_population` | double ? | Chỉ khi có dữ liệu tuổi/yếu thế riêng. |
+| `facility_count` | long ? | Số cơ sở trong basin. |
+| `road_length_km` | double ? | Tổng đường trong basin. |
+| `exposure_score` | double ? | Điểm phơi nhiễm theo method version. |
+| `source_snapshot_refs_json` | json ! | Danh sách `(table, snapshot_id)` của input. |
+| `pipeline_run_id` | string ! FK | Run tính exposure. |
+| `quality_status` | string ! | QA năm/coverage/nguồn dân số. |
+
+#### `gold.road_disruption_scenario` — `(scenario_id, road_edge_id, road_version, valid_time)`
+
+**Vai trò:** Lưu kịch bản phơi nhiễm và trạng thái đi lại theo cạnh đường.
+Tính chi phí risk-aware từ mức ưu tiên của các basin giao với cạnh.
+Chỉ suy ra trạng thái đóng đường khi có bằng chứng phù hợp với policy.
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `scenario_id` | string ! PK | Kịch bản xác định từ assessment set, graph, mapping, policy và bằng chứng đường. |
 | `road_edge_id` | string ! PK/FK | Cạnh đường được đánh giá. |
 | `road_version` | string ! PK/FK | Version cạnh đường. |
 | `valid_time` | timestamp ! PK | Thời điểm passability. |
 | `road_graph_version` | string ! | Graph dùng để routing. |
-| `assessment_id` | string ! FK | Assessment dẫn tới trạng thái. |
+| `assessment_set_id` | string ! FK | Tập kết quả đánh giá theo basin và thời điểm. |
+| `assessment_refs_json` | json ! | Các assessment theo basin giao với cạnh và quy tắc tổng hợp. |
+| `risk_penalty` | double ? | Mức phạt phơi nhiễm theo policy. Null khi không biết. |
 | `disruption_level` | int ? | Mức gián đoạn theo policy. |
 | `passable` | boolean ? | Null khi chưa đủ chứng cứ. |
+| `passability_evidence_refs_json` | json ! | Bằng chứng hạn chế hoặc đóng đường, nếu có. |
 | `travel_time_multiplier` | double ? | Hệ số thời gian đi theo scenario. |
 | `confidence_level` | string ! | Độ tin cậy. |
 | `model_version` | string ! | Version quy tắc gián đoạn. |
 | `quality_status` | string ! | QA evidence/graph. |
 
-### `gold.evacuation_route` — một dòng / `route_id`
+#### `gold.evacuation_route` — một dòng / `route_id`
 
-**Vai trò:** Lưu tuyến ứng viên từ điểm xuất phát tới cơ sở đích theo road graph và scenario.
+**Vai trò:** Lưu kết quả tuyến baseline hoặc risk-aware khi cần audit,
+so sánh hoặc dùng lại. Kết quả Live và Replay dùng chung contract.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
 | `route_id` | string ! PK | ID tuyến theo context/version. |
-| `scenario_id` | string ! | Scenario routing. |
+| `scenario_id` | string ? | Kịch bản nguồn chi phí và trạng thái cạnh, nếu áp dụng. |
+| `assessment_set_id` | string ? FK | Tập kết quả đánh giá được ghim. Bắt buộc với tuyến risk-aware. |
+| `replay_run_id`, `slot_index` | string ?, int ? FK | Cặp khóa slot trong Historical Replay. Cả hai null trong Live. |
+| `route_mode`, `routing_policy_id` | string ! | Baseline hoặc risk-aware và phiên bản policy. |
 | `road_graph_version` | string ! | Road graph được tính. |
 | `origin_node_id` | string ! FK | Nút xuất phát. |
 | `road_version` | string ! FK | Version của origin/edges. |
-| `destination_facility_id` | string ! FK | Cơ sở đích. |
-| `destination_facility_version` | string ! FK | Version cơ sở đích. |
+| `destination_node_id` | string ! FK | Nút đích trong cùng road graph. |
+| `destination_facility_id`, `destination_facility_version` | string ? FK | Cơ sở đích và version khi người dùng chọn công trình. |
 | `valid_time` | timestamp ! | Thời điểm tuyến áp dụng. |
 | `ordered_edge_refs_json` | json ! | Danh sách cạnh có thứ tự; khi lớn tách bảng route-edge. |
 | `total_distance_m` | double ! | Tổng chiều dài. |
 | `travel_time_s` | double ? | Thời gian di chuyển giả định. |
+| `exposed_length_m` | double ? | Chiều dài tuyến giao vùng phơi nhiễm theo assessment set. |
+| `cost_value`, `cost_unit`, `risk_lambda` | double !, string !, double ? | Chi phí tối ưu, đơn vị và hệ số phạt nếu áp dụng. |
 | `safety_status` | string ! | `candidate`, `blocked`, `unknown`; không tự nhận là an toàn. |
 | `routing_algorithm_version` | string ! | Phiên bản thuật toán và cost function. |
 | `quality_status` | string ! | QA kết nối, trạng thái cạnh. |
 
-### `gold.model_evaluation` — một dòng / `evaluation_id`
+### Sản phẩm và tham chiếu đánh giá thủy văn
+
+#### `gold.model_evaluation` — ví dụ thuộc tính trong thiết kế trước
 
 **Vai trò:** Lưu kết quả đánh giá mô hình so với catalog sự kiện quan trắc đã kiểm chứng.
 
@@ -1368,7 +1635,7 @@ Chỉ có ý nghĩa khi nhãn quan trắc và quy tắc ghép basin–thời gia
 | `evaluated_basin_count` | long ! | Số basin có nhãn hợp lệ. |
 | `metrics_json` | json ! | Metrics chi tiết, mẫu số và CI. |
 
-### `serving.basin_latest` — `(basin_id, basin_version, scenario_id, product_view)`
+#### `serving.basin_latest` — `(basin_id, basin_version, scenario_id, product_view)`
 
 **Vai trò:** Cung cấp bản đánh giá mới nhất đã chọn theo quy tắc cho API, dashboard hoặc truy vấn nhanh.
 
@@ -1407,7 +1674,17 @@ flowchart LR
   KE --> RT["Topology, observed event,<br/>assessment, road state relations"]
 ```
 
-KG là **projection có version** từ Silver/Gold, không phải nguồn sự thật thứ hai. `KG_NODE`, `KG_EDGE`, `KG_EVIDENCE` là hợp đồng logic cho graph store; các `*Node` bên dưới là label/view có typed properties trên `KG_NODE`, không nhất thiết là bảng Iceberg riêng. Qdrant là chỉ mục ngoài graph và có thể tái tạo từ `silver.document_chunk`. Mỗi edge phải có predicate thuộc allowlist domain/range; khi nguồn thay version, loader đóng `valid_to` hoặc retract edge cũ rồi upsert idempotent.
+Knowledge Graph là một phần của schema đích. KG dựng quan hệ từ Silver
+giữa lưu vực, sông, đường, công trình và hồ sơ lũ. Các node assessment lấy
+từ Gold để truy vết kết quả và tác động theo đúng version. Live và Replay
+đọc graph tương ứng với assessment set và snapshot nguồn đã chọn.
+
+KG là **projection có version** từ Silver/Gold. `KG_NODE`, `KG_EDGE` và
+`KG_EVIDENCE` là hợp đồng logic cho graph store. Các `*Node` bên dưới là
+label/view có typed properties trên `KG_NODE`. Qdrant là chỉ mục ngoài
+graph có thể tái tạo từ `silver.document_chunk`. Mỗi edge có predicate
+thuộc allowlist domain/range. Khi nguồn đổi version, loader đóng
+`valid_to` hoặc retract edge cũ rồi upsert idempotent.
 
 ### `kg.node` / `KG_NODE` — một dòng/node / `node_id`
 
@@ -1503,16 +1780,17 @@ Mỗi label kế thừa `node_id` và các cột chung của `kg.node`. Bảng d
 | `FloodEventNode` | `event_end` | timestamp ? | Kết thúc sự kiện. |
 | `FloodEventNode` | `reported_place` | string ? | Địa danh nguồn. |
 | `FloodEventNode` | `confidence_level` | string ! | Độ tin cậy extraction. |
-| `AssessmentNode` | `assessment_id` | string ! | `gold.hazard_assessment`. |
+| `AssessmentNode` | `assessment_id` | string ! | `gold.basin_flood_assessment`. |
 | `AssessmentNode` | `basin_id` | string ! | Basin được đánh giá. |
 | `AssessmentNode` | `basin_version` | string ! | Boundary version. |
-| `AssessmentNode` | `scenario_id` | string ! | Kịch bản. |
-| `AssessmentNode` | `valid_time` | timestamp ! | Thời điểm đánh giá áp dụng. |
-| `AssessmentNode` | `as_of_time` | timestamp ! | Cutoff tri thức. |
-| `AssessmentNode` | `threat_level` | string ! | Hydrological threat level. |
-| `AssessmentNode` | `impact_level` | string ? | Mức impact. |
-| `AssessmentNode` | `alert_level` | string ! | Mức alert. |
-| `AssessmentNode` | `confidence_level` | string ! | Độ tin cậy. |
+| `AssessmentNode` | `assessment_set_id` | string ! | Tập kết quả được công bố cùng cấu hình. |
+| `AssessmentNode` | `assessment_type` | string ! | CURRENT hoặc PROJECTED. |
+| `AssessmentNode` | `run_mode` | string ! | Chế độ retrospective, operational hoặc operational replay. |
+| `AssessmentNode` | `target_time` | timestamp ! | Cuối cửa sổ đánh giá. |
+| `AssessmentNode` | `as_of_time` | timestamp ! | Mốc giới hạn thông tin được phép sử dụng. |
+| `AssessmentNode` | `window_hours` | int ! | Độ dài cửa sổ. |
+| `AssessmentNode` | `priority_level` | string ? | Mức ưu tiên rà soát. |
+| `AssessmentNode` | `data_status` | string ! | Trạng thái dữ liệu của assessment. |
 | `DocumentChunkNode` | `chunk_id` | string ! | `silver.document_chunk`. |
 | `DocumentChunkNode` | `document_id` | string ! | Tài liệu chứa chunk. |
 | `DocumentChunkNode` | `source_uri` | string ! | URL nguồn từ `silver.source_document`. |
@@ -1523,7 +1801,7 @@ Mỗi label kế thừa `node_id` và các cột chung của `kg.node`. Bảng d
 | `RoadDisruptionStateNode` | `scenario_id` | string ! | Kịch bản trạng thái. |
 | `RoadDisruptionStateNode` | `valid_time` | timestamp ! | Thời điểm hiệu lực. |
 | `RoadDisruptionStateNode` | `passability_status` | string ! | `passable`, `blocked`, `unknown`. |
-| `RoadDisruptionStateNode` | `assessment_id` | string ! | Assessment tạo trạng thái. |
+| `RoadDisruptionStateNode` | `assessment_set_id` | string ! | Tập assessment cung cấp tín hiệu cho kịch bản. |
 | `RoadDisruptionStateNode` | `quality_status` | string ! | QA evidence. |
 
 Quan hệ `MENTIONS` chỉ lưu như `kg.edge`, không thêm `mentioned_node_ids` vào chunk. `FLOWS_TO` lấy từ `silver.basin_edge` cùng topology version; passability phải là `RoadDisruptionStateNode` theo scenario/thời gian, không là property tĩnh của `RoadEdgeNode`.
@@ -1552,8 +1830,14 @@ Vector số thực nằm trong payload/vector store của Qdrant, không lưu �
 | Quarantine | `rejection_id` ổn định qua retry; object rejection có đúng một input identity; row rejection có evidence; không chứa credential hoặc signed URL. |
 | Bronze | Khóa grain unique kể cả sau retry/reparse; raw fields/geometry và parser version giữ nguyên provenance; raster bbox/CRS/band khớp header; `window_start < window_end`. |
 | Silver | Basin đúng L12, composite FK cùng version, cùng business key không có hai payload khác nhau; graph không cycle ngoài sink hợp lệ, tổng grid weight/coverage trong ngưỡng, unit/scale SoilGrids được chuẩn hóa. |
-| Gold | Tất cả input `available_at <= as_of_time`; runoff/precipitation đúng accumulation window; `q_out_m3s` ghi modeled/proxy; chọn đúng parameter/topology/source snapshot. |
-| Serving | Quy tắc chọn latest tất định, `NO_DATA` tách khỏi `LOW`, freshness và revision hiển thị đúng. |
+| Gold | Run operational/replay kiểm tra mốc khả dụng, thu nhận và công bố của input theo as-of. Tín hiệu E/R dùng cùng cửa sổ và đúng nguồn/đơn vị. Rank dùng cùng assessment set. |
+| Replay | Run READY tham chiếu đủ slot với đúng event revision và snapshot. Các slot thiếu vẫn có trạng thái. Tua lại giữ nguyên set và graph. Run Replay tách khỏi latest Live và luồng kích hoạt streaming. |
+| Định tuyến đường bộ | Hai tuyến so sánh dùng cùng road graph và context đánh giá. Tuân thủ hướng/access. Edge chỉ đóng theo evidence đủ điều kiện. Kết quả Replay phải trỏ đúng slot. |
+| Serving | Chọn phiên bản tất định, hiển thị riêng mức ưu tiên và trạng thái dữ liệu, giữ provenance và phạm vi xếp hạng. |
 | KG/Qdrant | Node/edge upsert idempotent theo business key/version, retract bản cũ, edge có evidence và domain/range hợp lệ, Qdrant point khớp chunk snapshot. |
 
-Thứ tự triển khai: xác nhận mẫu nguồn và quyền truy cập → `meta.pipeline_runs`/`table_snapshot_ref`/`quality_results` cùng Bronze đầu tiên → `meta.lineage_edges` và registry dataset → Silver basin/weight/feature + QA → Gold temporal/routing/assessment → Serving → KG/Qdrant. Bảng thuộc tính ở đây là hợp đồng logic để duyệt trước khi viết DDL; nếu dữ liệu nguồn không cung cấp field, giữ null có lý do/QA, không tự suy đoán giá trị.
+Gold đọc các snapshot Silver đã công bố và ghi assessment set theo cửa sổ.
+Replay ghim assessment set theo slot cùng snapshot đầu vào cho impact và
+routing. Dashboard đọc trực tiếp Silver cho các lớp dữ liệu nguồn và đọc
+Gold cho kết quả đánh giá. Bảng thuộc tính đề xuất là hợp đồng logic trước
+khi viết DDL. Field nguồn chưa cung cấp giữ null và lý do DQ tương ứng.

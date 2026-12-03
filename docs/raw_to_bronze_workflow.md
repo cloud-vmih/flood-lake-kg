@@ -267,9 +267,55 @@ Các DAG:
 | `gsmap_now_ingest` | GSMaP Gauge NOW | phút 7 và 37 mỗi giờ | Một cửa sổ 1 giờ, planner bước 30 phút. |
 | `gsmap_standard_ingest` | GSMaP Gauge Standard | phút 27 mỗi 6 giờ | Một cửa sổ 1 giờ. |
 | `era5_land_ingest` | ERA5-Land reanalysis | 02:43 UTC hằng ngày | Một tháng lịch đến hết 09/2026; một ngày lịch từ 01/10/2026, sau độ trễ nguồn 5 ngày. |
-| `ifs_ingest` | IFS HRES qua Open-Meteo | phút 12 mỗi 6 giờ | Một model cycle 6 giờ chứa forecast horizon. |
+| `ifs_ingest` | IFS HRES qua Open-Meteo | phút 12 mỗi 6 giờ | Cycle đầu tiên 01/01/2026 00 UTC. Mỗi run mặc định lập tối đa 4 cycle với 2 cycle overlap. |
 
 Các file DAG mỏng gọi factory chung tại [`pipelines/weather_ingest/airflow.py`](../src/flashflood_data/pipelines/weather_ingest/airflow.py). Policy từng nguồn nằm trong [`config/pipelines/weather/`](../config/pipelines/weather/).
+
+<a id="weather-live"></a>
+
+### Weather live và Silver incremental
+
+GSMaP NOW ở mode `live` đọc listing `/now/latest/`. File mới lấy theo khoảng giờ
+ghi trong tên file JAXA. DAG kiểm tra lại trong kỳ 30 phút nếu file chưa xuất
+hiện. Cursor `gauge_now_live` tiến theo các cửa sổ liên tiếp đã có bằng chứng
+Bronze. Khi Docker mở lại, ưu tiên file mới và bổ sung từng cửa sổ cũ còn thiếu
+qua archive. Lỗi đọc archive được ghi riêng để luồng live phục hồi ở lượt sau.
+
+IFS đọc metadata IFS HRES, xác nhận cycle qua Single Runs rồi tải lưới Sơn La.
+Mỗi object live thuộc stream `hres_live_day` và một ngày Việt Nam. Lượt gần cuối
+ngày chuẩn bị ngày kế tiếp bằng cycle sẵn có. Nếu quá 36 bước giờ, các mốc chưa
+được dự báo vẫn là dữ liệu thiếu. Các mode catchup/backfill IFS tiếp tục dùng
+`hres_single_runs` và forecast horizon lịch sử.
+
+Sau DQ và commit Bronze, task `bronze.emit_bronze_change` ghi manifest trong
+bucket `staging` dưới `weather/bronze-changes/v1/`. Sự kiện
+`weather_bronze_updated` đánh thức `silver_weather_incremental`. DAG còn có
+một lượt đối soát mỗi 15 phút để xử lý manifest chưa có receipt. Silver đọc
+đúng cửa sổ, chọn revision, dùng lại trọng số grid–basin và chuyển receipt
+sang hoàn tất sau audit. Tầng Gold có thể tiêu thụ sự kiện
+`weather_incremental_updated` khi được triển khai.
+
+**Cách chạy thử.** Bật Airflow và Spark, unpause `silver_weather_incremental`,
+rồi dùng nút Trigger DAG trên NOW hoặc IFS với conf sau.
+
+```json
+{"mode":"live","object_limit":1}
+```
+
+Kiểm tra `bronze.emit_bronze_change` và `publish_changed_windows`. Log
+`weather_silver_incremental_timing` có thời điểm thấy nguồn, commit Bronze,
+chờ task, Spark, commit Silver và audit. Nếu MinIO còn pending manifest, giữ
+nguyên manifest khi retry để dùng lại bằng chứng commit.
+
+**Lịch tự động.** Thêm `GSMAP_NOW_LIVE_ENABLED=true` và/hoặc
+`IFS_LIVE_ENABLED=true` vào `.env` rồi áp dụng cấu hình Compose cho Airflow.
+NOW dùng `GSMAP_NOW_LATEST_URL` và thông tin FTP đã có. IFS mặc định dùng
+metadata công khai IFS HRES, có thể cấu hình qua `IFS_METADATA_URL`.
+`WEATHER_INCREMENTAL_ENABLED=true` cho phép các run lịch sử, gồm GSMaP Standard
+và ERA5-Land, gửi thay đổi sang Silver. Các cờ lịch live mặc định tắt.
+Khi cần chạy lịch sử song song, chọn DAG `silver_weather_backfill` để nhả
+pool Silver giữa các tháng. Run cũ đang dở vẫn có thể tiếp tục ở DAG
+`silver_weather_aggregation` với plan cũ.
 
 ### 5.1. Chuỗi task dùng chung
 
@@ -424,6 +470,13 @@ Bronze giữ accumulation gốc. Việc chuyển thành increment theo giờ thu
 
 #### IFS/Open-Meteo
 
+IFS tải tuần tự theo cycle. Mỗi request điểm cách request trước ít nhất 8 giây
+để giảm khả năng bị giới hạn bởi API.
+
+- Lưu tạm từng nhóm điểm đã tải trong thư mục của run. Retry của cùng run tiếp
+  tục từ nhóm còn thiếu khi gặp HTTP 429 hoặc timeout.
+- Gắn `cell_index` theo điểm đã gửi, dùng `location_id` của API trong từng request.
+  JSON giữ cả tọa độ yêu cầu và tọa độ tâm ô mô hình thực trả để đối chiếu.
 - Đọc danh sách response theo cell.
 - Với mỗi variable và mỗi timestamp hourly, gom các giá trị từ mọi cell thành một slice.
 - Soil moisture là instantaneous.

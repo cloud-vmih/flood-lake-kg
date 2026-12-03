@@ -10,6 +10,10 @@ class PayloadMismatch(DownloadFailed):
     """Raised after a downloaded payload fails size or checksum validation."""
 
 
+class UnexpectedPayload(DownloadFailed):
+    """Raised when a downloaded file has the wrong format for its source."""
+
+
 class ExistingAssetConflict(DownloadFailed):
     """Raised when a target already contains a different payload."""
 

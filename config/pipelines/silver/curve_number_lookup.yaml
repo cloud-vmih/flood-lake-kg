@@ -1,0 +1,154 @@
+version: son-la-worldcover-v200-tr55-arc-v2
+sources:
+  land_cover: https://worldcover2021.esa.int/data/docs/WorldCover_PUM_V2.0.pdf
+  hydrologic_soil_groups: https://doi.org/10.3334/ORNLDAAC/1566
+  curve_number_ii: https://www.hec.usace.army.mil/confluence/hmsdocs/hmstrm/cn-tables
+  antecedent_runoff_conditions: https://directives.nrcs.usda.gov/sites/default/files2/1712930608/7300.pdf#page=12
+
+# Preserve source codes in the composition. Use the undrained HSG where local
+# drainage evidence is unavailable.
+dual_hsg_policy: undrained
+hysogs250m_codes:
+  1: A
+  2: B
+  3: C
+  4: D
+  11: A/D
+  12: B/D
+  13: C/D
+  14: D/D
+
+worldcover:
+  10:
+    cover: Tree cover
+    tr55_reference: Table 2-2c, woods in good condition
+    assumption: Woods have litter and understory cover. WorldCover does not identify their condition.
+    cn_ii: {A: 30, B: 55, C: 70, D: 77}
+  20:
+    cover: Shrubland
+    tr55_reference: Table 2-2c, brush in fair condition
+    assumption: Use the fair-condition brush row as a pilot proxy.
+    cn_ii: {A: 35, B: 56, C: 70, D: 77}
+  30:
+    cover: Grassland
+    tr55_reference: Table 2-2c, pasture or grassland in fair condition
+    assumption: Use the fair-condition row as a pilot proxy.
+    cn_ii: {A: 49, B: 69, C: 79, D: 84}
+  40:
+    cover: Cropland
+    tr55_reference: Table 2-2b, straight-row crops in poor condition
+    assumption: Use the poor-condition straight-row row where crop type and treatment are unknown.
+    cn_ii: {A: 72, B: 81, C: 88, D: 91}
+  50:
+    cover: Built-up
+    tr55_reference: Table 2-2a, impervious areas
+    assumption: Treat built-up pixels as connected impervious area for the pilot.
+    cn_ii: {A: 98, B: 98, C: 98, D: 98}
+  60:
+    cover: Bare or sparse vegetation
+    tr55_reference: Table 2-2b, fallow bare soil
+    assumption: Use the bare-soil row as a pilot proxy.
+    cn_ii: {A: 77, B: 86, C: 91, D: 94}
+  70:
+    cover: Snow and ice
+    assumption: Exclude from mapped area because the pilot has no validated curve number.
+    cn_ii: null
+  80:
+    cover: Permanent water bodies
+    assumption: Use CN 100 for precipitation on mapped permanent water, including HSG NoData.
+    cn_ii: {A: 100, B: 100, C: 100, D: 100}
+    cn_without_hsg: 100
+  90:
+    cover: Herbaceous wetland
+    assumption: Exclude from mapped area because the pilot has no validated curve number.
+    cn_ii: null
+  95:
+    cover: Mangroves
+    assumption: Exclude from mapped area because the pilot has no validated curve number.
+    cn_ii: null
+  100:
+    cover: Moss and lichen
+    assumption: Exclude from mapped area because the pilot has no validated curve number.
+    cn_ii: null
+
+# Columns 1–3 in USDA NRCS NEH Part 630 Chapter 10 Table 10–1 (July 2004).
+# Interpolate within the table after compositing CN II. Reject inputs outside it.
+arc_policy: linear_interpolation_reject_outside_table
+arc_ii_to_i_iii:
+  0: [0, 0]
+  5: [2, 13]
+  10: [4, 22]
+  15: [6, 30]
+  20: [9, 37]
+  25: [12, 43]
+  30: [15, 50]
+  31: [16, 51]
+  32: [16, 52]
+  33: [17, 53]
+  34: [18, 54]
+  35: [18, 55]
+  36: [19, 56]
+  37: [20, 57]
+  38: [21, 58]
+  39: [21, 59]
+  40: [22, 60]
+  41: [23, 61]
+  42: [24, 62]
+  43: [25, 63]
+  44: [25, 64]
+  45: [26, 65]
+  46: [27, 66]
+  47: [28, 67]
+  48: [29, 68]
+  49: [30, 69]
+  50: [31, 70]
+  51: [31, 70]
+  52: [32, 71]
+  53: [33, 72]
+  54: [34, 73]
+  55: [35, 74]
+  56: [36, 75]
+  57: [37, 75]
+  58: [38, 76]
+  59: [39, 77]
+  60: [40, 78]
+  61: [41, 78]
+  62: [42, 79]
+  63: [43, 80]
+  64: [44, 81]
+  65: [45, 82]
+  66: [46, 82]
+  67: [47, 83]
+  68: [48, 84]
+  69: [50, 84]
+  70: [51, 85]
+  71: [52, 86]
+  72: [53, 86]
+  73: [54, 87]
+  74: [55, 88]
+  75: [57, 88]
+  76: [58, 89]
+  77: [59, 89]
+  78: [60, 90]
+  79: [62, 91]
+  80: [63, 91]
+  81: [64, 92]
+  82: [66, 92]
+  83: [67, 93]
+  84: [68, 93]
+  85: [70, 94]
+  86: [72, 94]
+  87: [73, 95]
+  88: [75, 95]
+  89: [76, 96]
+  90: [78, 96]
+  91: [80, 97]
+  92: [81, 97]
+  93: [83, 98]
+  94: [85, 98]
+  95: [87, 98]
+  96: [89, 99]
+  97: [91, 99]
+  98: [94, 99]
+  99: [97, 100]
+  100: [100, 100]

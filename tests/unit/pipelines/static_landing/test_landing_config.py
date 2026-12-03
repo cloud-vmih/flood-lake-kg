@@ -30,6 +30,7 @@ def test_static_landing_config_is_l12_and_has_exact_soil_scope() -> None:
         "cop_dem_glo30_2024_1",
         "soilgrids_2_0",
         "esa_worldcover_2021_v200",
+        "hysogs250m",
     ]
     assert {source.source_id: source.mode for source in config.sources} == {
         "hydrosheds_dir_15s_v11_as": "individual",
@@ -43,6 +44,7 @@ def test_static_landing_config_is_l12_and_has_exact_soil_scope() -> None:
         "cop_dem_glo30_2024_1": "individual",
         "soilgrids_2_0": "individual",
         "esa_worldcover_2021_v200": "individual",
+        "hysogs250m": "individual",
     }
     assert all(
         source.source_id != "historical_flood_evidence_2020_2026" for source in config.sources

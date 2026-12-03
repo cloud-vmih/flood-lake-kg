@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Phát lại lũ Sơn La · FloodLakeKG</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="FloodLakeKG, trang phát lại">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="23" height="23" viewBox="0 0 24 24" fill="none">
+          <path d="M3 14.5 8.4 5l4.3 7.1L16 6.6l5 7.9M3 18c1.5 0 1.5-1.8 3-1.8S7.5 18 9 18s1.5-1.8 3-1.8 1.5 1.8 3 1.8 1.5-1.8 3-1.8 1.5 1.8 3 1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      FloodLakeKG
+    </a>
+    <div class="topbar-context">
+      <span class="mode"><span aria-hidden="true">◴</span> Tái dựng lịch sử</span>
+      <span class="topbar-divider"></span>
+      <span>Giờ địa phương <strong>UTC+7</strong></span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <header class="event-header">
+      <div>
+        <p class="eyebrow">Sơn La <span aria-hidden="true">/</span> Sự kiện lịch sử</p>
+        <h1 id="event-title">Phát lại lũ Sơn La</h1>
+        <p id="event-period" class="event-period">Đang tải dữ liệu phát lại…</p>
+      </div>
+      <div class="event-source">
+        <p><span class="source-dot" aria-hidden="true"></span><span id="source-label">Nguồn dữ liệu lịch sử</span></p>
+        <p class="muted">Ngưỡng đánh giá thử nghiệm</p>
+      </div>
+    </header>
+
+    <p id="error-message" class="load-error" role="alert" hidden></p>
+    <div id="dashboard" hidden>
+      <dl class="summary" aria-label="Tổng hợp theo mốc phát lại">
+        <div class="summary-item">
+          <dt><span class="legend-key priority"></span> Ưu tiên rà soát</dt>
+          <dd id="count-priority">—</dd>
+        </div>
+        <div class="summary-item">
+          <dt><span class="legend-key monitor"></span> Theo dõi</dt>
+          <dd id="count-monitor">—</dd>
+        </div>
+        <div class="summary-item">
+          <dt><span class="legend-key not-flagged"></span> Không gắn cờ</dt>
+          <dd id="count-clear">—</dd>
+        </div>
+        <div class="summary-item">
+          <dt><span class="legend-key no-data"></span> Chưa đánh giá</dt>
+          <dd id="count-missing">—</dd>
+        </div>
+      </dl>
+
+      <div class="analysis-grid">
+        <section class="card map-card" aria-labelledby="map-title">
+          <div class="map-header">
+            <div>
+              <h2 id="map-title">Bản đồ lưu vực</h2>
+              <p id="map-summary" class="section-meta"></p>
+            </div>
+            <div class="map-inputs">
+              <label class="field compact">
+                <span>Lớp bản đồ</span>
+                <select id="map-theme">
+                  <option value="level">Mức ưu tiên · 3 giờ</option>
+                  <option value="rain_mm">Lượng mưa · 1 giờ</option>
+                  <option value="rain_3h_mm">Lượng mưa · 3 giờ</option>
+                  <option value="excess_3h_mm">Mưa dư · 3 giờ</option>
+                  <option value="runoff_3h_mm">Runoff · 3 giờ</option>
+                  <option value="cn">CN nền</option>
+                </select>
+              </label>
+              <label class="field compact">
+                <span>Lưu vực</span>
+                <select id="basin-select" aria-controls="panel-basin chart-section"></select>
+              </label>
+            </div>
+          </div>
+
+          <div class="map-surface" id="map-surface">
+            <svg id="map" class="basin-map" aria-label="Bản đồ tương tác các lưu vực Sơn La" tabindex="0">
+              <defs>
+                <pattern id="partial-pattern" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+                  <path d="M 0 0 V 7" stroke="#d2dce1" stroke-opacity=".38" stroke-width="1.15"/>
+                </pattern>
+                <pattern id="unknown-pattern" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+                  <rect width="7" height="7" fill="#354756"/>
+                  <path d="M 0 0 V 7" stroke="#8b9ca9" stroke-opacity=".36" stroke-width="1.35"/>
+                </pattern>
+              </defs>
+              <g id="map-grid" aria-hidden="true"></g>
+              <g id="map-basins"></g>
+              <g id="map-partial" aria-hidden="true"></g>
+              <g id="map-event" aria-hidden="true"></g>
+              <g id="map-selected" aria-hidden="true"></g>
+              <g id="map-admin-labels" aria-hidden="true"></g>
+              <g id="map-facilities"></g>
+              <g id="map-routes" aria-hidden="true"></g>
+            </svg>
+            <div class="map-controls">
+              <details class="layer-menu">
+                <summary>Lớp phủ</summary>
+                <label id="district-layer-control" hidden><input id="layer-districts" type="checkbox" checked> Tên huyện cũ</label>
+                <label id="commune-layer-control" hidden><input id="layer-communes" type="checkbox" checked> Tên xã/phường 2025</label>
+                <label><input id="layer-event" type="checkbox" checked> Lưu vực liên hệ sự kiện</label>
+                <label id="facility-layer-control"><input id="layer-facilities" type="checkbox"> Công trình</label>
+                <label><input id="layer-routes" type="checkbox" checked> Tuyến mô phỏng</label>
+              </details>
+              <div class="zoom-controls" aria-label="Điều khiển bản đồ">
+                <button id="zoom-in" type="button" title="Phóng to" aria-label="Phóng to">+</button>
+                <button id="zoom-out" type="button" title="Thu nhỏ" aria-label="Thu nhỏ">−</button>
+                <button id="zoom-fit" type="button" title="Toàn vùng nghiên cứu" aria-label="Toàn vùng nghiên cứu">⌖</button>
+              </div>
+            </div>
+            <div class="map-north" aria-label="Bắc"><span>B</span><span aria-hidden="true">↑</span></div>
+            <div id="map-tooltip" class="map-tooltip" role="tooltip" hidden></div>
+            <div class="map-scale" aria-hidden="true"><span id="map-scale-label"></span><span id="map-scale-bar"></span></div>
+          </div>
+          <div class="map-footer">
+            <ul id="map-legend" class="map-legend" aria-label="Chú giải"></ul>
+            <p id="map-caption" class="muted"></p>
+            <p id="map-admin-source" class="muted" hidden></p>
+            <details class="flag-rules">
+              <summary>Khi nào được gắn cờ?</summary>
+              <p>Hai tín hiệu trong cùng cửa sổ 3 giờ: <strong id="rule-excess">mưa dư SCS–CN</strong> và <strong id="rule-runoff">surface runoff</strong>. Đây là ngưỡng thử nghiệm.</p>
+              <dl class="flag-rules-grid">
+                <div><dt><span class="legend-key priority"></span> Ưu tiên rà soát</dt><dd>Cả hai tín hiệu đều đạt ngưỡng.</dd></div>
+                <div><dt><span class="legend-key monitor"></span> Theo dõi</dt><dd>Một tín hiệu đạt ngưỡng. Tín hiệu kia dưới ngưỡng hoặc thiếu.</dd></div>
+                <div><dt><span class="legend-key not-flagged"></span> Không gắn cờ</dt><dd>Có ít nhất một tín hiệu hợp lệ và mọi tín hiệu hợp lệ đều dưới ngưỡng.</dd></div>
+                <div><dt><span class="legend-key no-data"></span> Chưa đánh giá</dt><dd>Cả hai tín hiệu đều thiếu hoặc không hợp lệ.</dd></div>
+              </dl>
+              <p class="muted">Vạch chéo trên màu nền báo thiếu một tín hiệu. Mức ưu tiên dùng để rà soát lưu vực.</p>
+            </details>
+          </div>
+        </section>
+
+        <section class="card inspector" aria-label="Phân tích theo mốc">
+          <div class="tabs" role="tablist" aria-label="Chi tiết">
+            <button type="button" id="tab-basin" role="tab" aria-selected="true" aria-controls="panel-basin">Lưu vực</button>
+            <button type="button" id="tab-impact" role="tab" aria-selected="false" aria-controls="panel-impact" tabindex="-1">Tác động</button>
+            <button type="button" id="tab-route" role="tab" aria-selected="false" aria-controls="panel-route" tabindex="-1">Tuyến đường</button>
+          </div>
+
+          <div id="panel-basin" role="tabpanel" aria-labelledby="tab-basin" class="panel-content" tabindex="0">
+            <div class="panel-heading">
+              <div>
+                <span class="eyebrow">Lưu vực đang chọn</span>
+                <h2 id="basin-id">—</h2>
+              </div>
+              <button id="zoom-basin" class="button ghost small" type="button" title="Phóng đến lưu vực" aria-label="Phóng đến lưu vực">⌖</button>
+            </div>
+            <div class="status-stack">
+              <span id="basin-level" class="status-tag"></span>
+              <span id="basin-status" class="status-tag neutral" hidden></span>
+            </div>
+            <p id="basin-explanation" class="panel-note"></p>
+            <dl class="metrics metrics-large">
+              <div><dt>Mưa dư <span>3 giờ</span></dt><dd id="metric-excess">—</dd><dd class="metric-foot" id="threshold-excess">—</dd></div>
+              <div><dt>Runoff <span>3 giờ</span></dt><dd id="metric-runoff">—</dd><dd class="metric-foot" id="threshold-runoff">—</dd></div>
+            </dl>
+            <dl class="metrics metrics-compact">
+              <div><dt>Mưa · 1 giờ</dt><dd id="metric-rain">—</dd></div>
+              <div><dt>Độ ẩm đất</dt><dd id="metric-soil">—</dd></div>
+              <div><dt>CN nền</dt><dd id="metric-cn">—</dd></div>
+              <div><dt>Độ phủ</dt><dd id="metric-coverage">—</dd></div>
+            </dl>
+            <p id="coverage-detail" class="muted coverage-detail"></p>
+            <p id="basin-version" class="section-meta"></p>
+          </div>
+
+          <div id="panel-impact" role="tabpanel" aria-labelledby="tab-impact" class="panel-content" tabindex="0" hidden>
+            <h2>Phơi nhiễm tiềm tàng</h2>
+            <p id="impact-scope" class="section-meta"></p>
+            <p id="impact-label" class="panel-note"></p>
+            <p id="impact-frame-coverage" class="section-meta"></p>
+            <dl class="metrics metrics-compact impact-metrics">
+              <div><dt>Dân số ở basin gắn cờ</dt><dd id="impact-frame-population">—</dd></div>
+              <div><dt>Công trình ở basin gắn cờ</dt><dd id="impact-frame-facilities">—</dd></div>
+            </dl>
+            <h3>Lưu vực đang chọn</h3>
+            <dl class="metrics metrics-compact impact-metrics">
+              <div><dt>Dân số ước tính</dt><dd id="impact-population">—</dd></div>
+              <div><dt>Công trình giao lưu vực</dt><dd id="impact-facilities">—</dd></div>
+              <div><dt>Chiều dài đường giao lưu vực</dt><dd id="impact-roads">—</dd></div>
+            </dl>
+            <p id="population-detail" class="section-meta coverage-detail"></p>
+            <div class="panel-block">
+              <h3>Quan hệ lưu vực</h3>
+              <p id="impact-relation" class="muted"></p>
+              <button id="downstream-link" class="button ghost small" type="button" hidden></button>
+              <button id="upstream-link" class="button ghost small" type="button" hidden></button>
+              <p id="upstream-summary" class="section-meta"></p>
+              <p id="impact-facility-names" class="section-meta" hidden></p>
+            </div>
+            <div class="panel-block">
+              <h3>Địa danh được ghi nhận</h3>
+              <p id="event-places" class="muted"></p>
+            </div>
+          </div>
+
+          <div id="panel-route" role="tabpanel" aria-labelledby="tab-route" class="panel-content" tabindex="0" hidden>
+            <h2>So sánh tuyến</h2>
+            <p class="panel-note">Kịch bản định tuyến theo đánh giá tại mốc đang xem.</p>
+            <form id="route-form">
+              <div class="route-fields">
+                <label class="field"><span>Xuất phát</span><select id="route-origin" required></select></label>
+                <label class="field"><span>Điểm đến</span><select id="route-destination" required></select></label>
+              </div>
+              <div class="route-action">
+                <label class="field"><span>Hệ số phạt λ</span><input id="risk-lambda" type="number" inputmode="decimal" min="0" max="20" step="any" value="4" required></label>
+                <button type="submit" id="route-compare" class="button primary">So sánh</button>
+              </div>
+            </form>
+            <p id="route-status" class="route-status" role="status"></p>
+            <table id="route-results" class="route-results" hidden>
+              <thead><tr><th scope="col">Chỉ số</th><th scope="col"><span class="line-key baseline"></span> Ngắn nhất</th><th scope="col"><span class="line-key aware"></span> Có trọng số</th></tr></thead>
+              <tbody id="route-metrics"></tbody>
+            </table>
+            <button type="button" id="fit-routes" class="button ghost small" hidden>Xem toàn tuyến</button>
+            <p id="route-note" class="panel-note"></p>
+          </div>
+        </section>
+      </div>
+
+      <section class="card timeline-card" aria-labelledby="timeline-title">
+        <div class="timeline-top">
+          <div>
+            <h2 id="timeline-title">Dòng thời gian</h2>
+            <p id="slot-context" class="section-meta"></p>
+          </div>
+          <div class="timeline-time">
+            <time id="current-time">—</time>
+            <span class="section-meta">UTC+7</span>
+          </div>
+        </div>
+        <div class="timeline-controls">
+          <div class="playback-buttons">
+            <button type="button" id="step-prev" class="button ghost icon" aria-label="Mốc trước" title="Mốc trước">‹</button>
+            <button type="button" id="play" class="button primary play" aria-label="Phát" title="Phát"><span aria-hidden="true">▶</span></button>
+            <button type="button" id="step-next" class="button ghost icon" aria-label="Mốc sau" title="Mốc sau">›</button>
+          </div>
+          <div class="timeline-input">
+            <div id="timeline-track" class="timeline-track" aria-hidden="true"><span id="timeline-event" class="timeline-event"></span></div>
+            <input id="timeline" type="range" min="0" max="0" value="0" aria-label="Mốc phát lại">
+          </div>
+          <label class="field speed-field"><span>Tốc độ</span>
+            <select id="speed" aria-label="Tốc độ phát lại">
+              <option value=".5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+            </select>
+          </label>
+        </div>
+        <div class="timeline-labels">
+          <span id="first-slot"></span>
+          <span id="timeline-legend"><span class="event-tick"></span> Khoảng sự kiện được ghi nhận</span>
+          <span id="last-slot"></span>
+        </div>
+      </section>
+
+      <section id="chart-section" class="card chart-card" aria-labelledby="chart-title">
+        <div class="chart-header">
+          <div>
+            <h2 id="chart-title">Diễn biến theo lưu vực</h2>
+            <p class="section-meta" id="chart-subtitle"></p>
+          </div>
+          <div class="chart-controls">
+            <label class="field compact"><span>Cửa sổ</span>
+              <select id="chart-window"><option value="1">1 giờ</option><option value="3">3 giờ</option></select>
+            </label>
+          </div>
+        </div>
+        <ul id="chart-legend" class="chart-legend" aria-label="Chú giải biểu đồ"></ul>
+        <div id="chart-area" class="chart-area">
+          <svg id="chart-plot" class="chart-plot" role="img" aria-label="Lượng mưa, runoff và mưa dư theo thời gian"></svg>
+          <p id="chart-empty" class="chart-empty muted" hidden>Thiếu dữ liệu cho lưu vực trong khoảng phát lại.</p>
+        </div>
+        <p class="chart-note muted">Mưa và runoff từ dữ liệu tái phân tích. Mưa dư tính bằng SCS–CN. Khoảng đứt đoạn biểu thị thiếu dữ liệu.</p>
+      </section>
+    </div>
+
+    <footer class="source-footer">
+      <details id="provenance" hidden>
+        <summary>Nguồn và phiên bản dữ liệu</summary>
+        <p id="provenance-note" class="muted"></p>
+        <dl id="snapshot-list" class="snapshots"></dl>
+      </details>
+    </footer>
+  </main>
+</body>
+</html>

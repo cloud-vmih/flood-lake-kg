@@ -42,6 +42,7 @@ STATIC_LANDING_SOURCE_IDS = (
     "cop_dem_glo30_2024_1",
     "soilgrids_2_0",
     "esa_worldcover_2021_v200",
+    "hysogs250m",
 )
 
 

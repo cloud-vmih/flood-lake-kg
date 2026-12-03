@@ -7,6 +7,7 @@ policies:
   retention:
     manual-review: "No automatic retention or purge is configured for these datasets."
 sources:
+  hysogs250m: {provider: ORNL DAAC, dataset: Global Hydrologic Soil Groups (HYSOGs250m)}
   hydrosheds_dir_15s_v11_as: {provider: HydroSHEDS, dataset: Native flow direction Asia 15s v1.1}
   sonla_admin_2025: {provider: Son La provincial government, dataset: Son La 2025 administration}
   gadm_vnm_4_1: {provider: GADM, dataset: Vietnam administrative boundaries}
@@ -73,6 +74,9 @@ datasets:
   silver.basin_weather_value:
     description: "Canonical weather values aggregated by basin, source and revision"
     quality_policy_id: silver-weather-v1
+  silver.basin_curve_number:
+    description: "Versioned basin SCS Curve Numbers and mapped land cover/soil group composition"
+    quality_policy_id: silver_curve_number-v1
   silver.basin_static_feature:
     description: "Versioned static features; incomplete feature groups explicitly warning"
     quality_policy_id: silver_static_features-v1

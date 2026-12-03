@@ -146,7 +146,7 @@ def select_coverage_revision_records(records, required_indices):
     return selected
 
 
-def required_coverage_cells(spark, grid, weights, basins, config):
+def required_coverage_cells(spark, grid, weights, basins, config, *, from_verified_weights=False):
     """Resolve local cells from positive-area weights for the pinned basin set."""
     from pyspark.sql import functions as f
 
@@ -155,7 +155,8 @@ def required_coverage_cells(spark, grid, weights, basins, config):
     # Derive the requirement from pinned geometry, even when the historical
     # weight table is incomplete. The separate weight application persists
     # missing rows before these values may be published.
-    weights = build_grid_basin_weights(spark, grid, basins, config)
+    if not from_verified_weights:
+        weights = build_grid_basin_weights(spark, grid, basins, config)
     local_weights = weights.join(
         basins.select("basin_id", "basin_version").distinct(),
         on=["basin_id", "basin_version"],

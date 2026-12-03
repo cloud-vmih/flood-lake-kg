@@ -608,6 +608,25 @@ _DEFINITIONS = {
         input_object_ids_json string !
         pipeline_run_id string !
     """,
+    ("silver", "basin_curve_number"): """
+        basin_id string !
+        basin_version string !
+        cn_build_version string !
+        build_scope string !
+        cn_i double ?
+        cn_ii double ?
+        cn_iii double ?
+        basin_area_km2 double !
+        mapped_area_km2 double !
+        coverage_fraction double !
+        composition_json json !
+        lookup_version string !
+        method_version string !
+        hsg_object_id string !
+        worldcover_object_ids list_string !
+        pipeline_run_id string !
+        quality_status string !
+    """,
     ("silver", "basin_static_feature"): """
         basin_id string !
         basin_version string !

@@ -1,8 +1,10 @@
 contract_version: "2.0"
 source_id: ifs_openmeteo
-source_version: ifs-hres-single-runs-v1
+source_version: ifs-hres-single-runs-v2
 provider: ifs_openmeteo
 schedule: "12 */6 * * *"
+live_schedule: "*/15 * * * *"
+live_enabled_env: IFS_LIVE_ENABLED
 aoi_path: dataset/harmonized/aoi/hydrological_aoi.geoparquet
 grid_scope_path: dataset/harmonized/aoi/vietnam_hydrological_aoi.geoparquet
 spatial_scope_name: sonla-l12-h1
@@ -11,15 +13,15 @@ retention_days: 7
 parser_version: ifs-openmeteo-raster-slice-v2
 license_id: open-meteo-ecmwf-terms
 license_uri: https://open-meteo.com/en/terms
-max_objects_per_run: 28
+max_objects_per_run: 4
 streams:
   - stream_id: hres_single_runs
     product: ecmwf_ifs
-    start_at: 2024-03-01T00:00:00Z
+    start_at: 2026-01-01T00:00:00Z
     step_minutes: 360
     chunk_minutes: 360
     availability_lag_minutes: 420
-    overlap_steps: 8
+    overlap_steps: 2
     variables:
       - precipitation
       - soil_moisture_0_to_7cm

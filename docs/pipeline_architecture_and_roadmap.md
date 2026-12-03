@@ -65,7 +65,7 @@ Không truyền file lớn qua Airflow XCom. Task chỉ truyền `source_id`, `o
 | `gsmap_now_ingest` | Đã triển khai | Gauge NOW: fetch vào staging, cắt AOI, commit scoped Raw/Meta, parse raster slice và cleanup Raw transient sau 7 ngày. |
 | `gsmap_standard_ingest` | Đã triển khai và tối ưu backfill | Gauge Standard: 90 ngày/run, resume theo object thiếu, một FTP session/ngày, scoped Raw durable → Bronze. |
 | `era5_land_ingest` | Đã chạy provider thật | ERA5-Land tối đa 12 file tháng lịch sử và 12 file ngày gần hiện tại/run, bbox phủ đủ cell biên AOI, scoped Raw durable và accumulation gốc trong Bronze. |
-| `ifs_ingest` | Đã triển khai, chưa chạy provider thật | IFS HRES Single Runs theo cycle 6 giờ: request Open-Meteo, commit Raw/Meta và parse forecast grid vào Bronze. |
+| `ifs_ingest` | Đã kiểm tra mẫu API, chờ kiểm chứng toàn tuyến với mốc mới | IFS HRES Single Runs theo cycle 6 giờ, từ 01/01/2026 00 UTC. Tải Open-Meteo, commit Raw/Meta và parse forecast grid vào Bronze. |
 | `silver_basin_topology` | Đã ghi 179 basin Sơn La vào hai bảng Silver | Pin Bronze snapshot, chọn revision HydroBASINS/BasinATLAS, lọc ID theo `hydrological_aoi.geoparquet`, normalize L12, dựng topology, DQ/quarantine, MERGE và audit Meta. |
 | `silver_weather_aggregation` | Đã triển khai; người dùng xác nhận hoàn tất implementation | Pin snapshot, weight grid–basin, normalize/aggregate/DQ theo tháng, ưu tiên GSMaP, MERGE giới hạn tháng, manifest và Meta audit. Backfill/nghiệm thu từng run xem log và Meta. |
 | `silver_road_network` | Đã triển khai và smoke test | Pin OSM/basin, chuẩn hóa way, dựng graph, tính road–basin, DQ/quarantine và công bố ba snapshot đã audit. |
@@ -582,7 +582,7 @@ và giữ Raw để review; object chỉ warning vẫn có thể hết hạn. GS
 | --- | --- | --- | --- |
 | `gsmap_now_ingest` | Phút 07 và 37 mỗi giờ | Đồng hồ UTC trừ lag NOW; file thiếu làm run fail và giữ cursor | NOW gần hiện tại; scoped Raw transient 7 ngày → Bronze raster slice. |
 | `gsmap_standard_ingest` | Phút 27 mỗi 6 giờ | Đồng hồ UTC trừ lag Standard; file thiếu làm run fail và giữ cursor | Standard lịch sử ổn định; scoped Raw durable → Bronze raster slice. |
-| `ifs_ingest` | Phút 12 mỗi 6 giờ | UTC trừ 7 giờ, làm tròn theo cycle 6 giờ | Lấy explicit archived run qua Open-Meteo Single Runs; Landing → Bronze. |
+| `ifs_ingest` | Phút 12 mỗi 6 giờ | UTC trừ 7 giờ, làm tròn theo cycle 6 giờ | Open-Meteo Single Runs từ 01/01/2026 00 UTC, Landing → Bronze. |
 | `era5_land_ingest` | 02:43 hằng ngày | UTC trừ khoảng 5 ngày; stream tháng dừng ở 01/10/2026, stream ngày lùi về đầu ngày khả dụng | Backfill/correction theo stream; Landing → Bronze. |
 
 Cả bốn DAG đặt:
