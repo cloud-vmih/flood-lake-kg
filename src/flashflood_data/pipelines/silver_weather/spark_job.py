@@ -46,6 +46,7 @@ from flashflood_data.pipelines.silver_weather.quality import (
 from flashflood_data.pipelines.silver_weather.revisions import (
     active_weather_observations,
     assert_coverage_groups,
+    gsmap_coverage_gaps,
     required_coverage_cells,
     select_coverage_revisions,
 )
@@ -173,8 +174,13 @@ def _publish_or_reuse(
     *,
     detach_source: bool = False,
     merge_scope: TimestampMergeScope | None = None,
+    allow_empty_snapshot: bool = False,
 ) -> PublishedSnapshot:
     if frame.limit(1).count() == 0:
+        if allow_empty_snapshot and not spark.sql(
+            f"SELECT snapshot_id FROM {table}.snapshots LIMIT 1"
+        ).collect():
+            spark.createDataFrame([], spark.table(table).schema).writeTo(table).append()
         return _existing_evidence(spark, table)
     target_frame = _target_frame(spark, table, frame)
     if detach_source:
@@ -206,6 +212,7 @@ def _publish_weather_values(
     selected_slices: Any = None,
     delta_scope: dict | None = None,
     phase_seconds: dict | None = None,
+    allow_empty_snapshot: bool = False,
 ) -> PublishedSnapshot:
     started = monotonic()
     # Preference reads the basin frame twice (all candidates and GSMaP keys).
@@ -239,6 +246,7 @@ def _publish_weather_values(
         selected,
         (*WEATHER_KEY, "valid_time"),
         merge_scope=scope,
+        allow_empty_snapshot=allow_empty_snapshot,
     )
     published_at = monotonic()
     if phase_seconds is not None:
@@ -388,6 +396,7 @@ def _build_weather_values(
         raise ValueError("coverage repair requires pinned source and basin coverage inputs")
     spark.sparkContext.setCheckpointDir(checkpoint_dir)
     requirements = None
+    coverage_gaps = None
     started = monotonic()
     if source_objects is not None:
         options = {"from_verified_weights": True} if incremental else {}
@@ -397,14 +406,18 @@ def _build_weather_values(
         weather = weather.checkpoint(eager=True)
         from flashflood_data.pipelines.silver_weather.preference import _month_filter
 
+        if coverage_repair:
+            assert_coverage_groups(original_weather, weather)
+        else:
+            coverage_gaps = gsmap_coverage_gaps(original_weather, weather, source_objects, requirements)
         if (
-            not incremental and weather.filter(_month_filter(batch_month, "").replace(".valid_time", "valid_time"))
+            not incremental and coverage_gaps is None
+            and weather.filter(_month_filter(batch_month, "").replace(".valid_time", "valid_time"))
             .limit(1)
             .count()
             == 0
         ):
             raise WeatherQualityBlocked("no coverage-eligible weather slices for month")
-        assert_coverage_groups(original_weather, weather)
     if phase_timings is not None:
         phase_timings["scan_revision_selection_seconds"] = monotonic() - started
     started = monotonic()
@@ -421,7 +434,7 @@ def _build_weather_values(
     if coverage_repair:
         _assert_repair_predecessors(normalized)
     values = aggregate_weather_slices(spark, normalized, grid, weights, config)
-    return (values, weather, requirements) if source_objects is not None else values
+    return (values, weather, requirements, coverage_gaps) if source_objects is not None else values
 
 
 def _empty_quality_row(
@@ -447,7 +460,7 @@ def _empty_quality_row(
     )[0]
 
 
-def write_selection_evidence(spark, request, selected_slices, requirements):
+def write_selection_evidence(spark, request, selected_slices, requirements, *, coverage_gap_count=0):
     """Stream projected evidence into bounded content-addressed MinIO parts."""
     from flashflood_data.pipelines.silver_weather.evidence import (
         evidence_connection,
@@ -473,6 +486,7 @@ def write_selection_evidence(spark, request, selected_slices, requirements):
     return {
         "algorithm_version": ALGORITHM_VERSION,
         "build_signature": request.build_signature, "batch_month": month,
+        "coverage_gap_count": coverage_gap_count,
         "selected_slices_parts": publish_evidence_parts(
             selected.toJSON().toLocalIterator(), base, "slices", write=write,
         ),
@@ -480,6 +494,21 @@ def write_selection_evidence(spark, request, selected_slices, requirements):
             requirements.toJSON().toLocalIterator(), base, "requirements", write=write,
         ),
     }
+
+
+def _coverage_gap_quarantine(gaps, *, target_dataset_id, **quarantine_context):
+    """Use the shared row quarantine for Bronze raster slices, keyed by the required grid."""
+    from pyspark.sql import functions as f
+
+    rule = "weather_missing_required_cells"
+    tagged = (
+        gaps.withColumn("_dq_source_record_key", f.concat_ws("|", "slice_id", "cell_selection_digest"))
+        .withColumn("_dq_rule_ids", f.array(f.lit(rule)))
+        .withColumn("_dq_rejection_id", f.sha2(
+            f.concat_ws("\u001f", f.lit(target_dataset_id), "_dq_source_record_key", f.lit(rule)), 256
+        ))
+    )
+    return build_quarantine_frame(tagged, target_dataset_id=target_dataset_id, **quarantine_context)
 
 
 def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
@@ -619,7 +648,7 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
                 )
                 findings.extend(weight_findings)
                 phase_timings["weights_seconds"] = monotonic() - started
-            values, selected_slices, requirements = _build_weather_values(
+            values, selected_slices, requirements, coverage_gaps = _build_weather_values(
                 spark,
                 weather,
                 grid,
@@ -633,21 +662,29 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
                 incremental=delta is not None,
                 phase_timings=phase_timings,
             )
+            gap_count = coverage_gaps.count() if coverage_gaps is not None else 0
             selection_evidence = write_selection_evidence(
                 spark,
                 request,
                 selected_slices,
                 requirements,
+                coverage_gap_count=gap_count,
             )
             started = monotonic()
             if delta is not None:
                 values = values.checkpoint(eager=True)
             phase_timings["aggregate_materialize_seconds"] = monotonic() - started
             started = monotonic()
-            if values.limit(1).count() == 0 and (
-                delta is None or selected_slices.filter("is_output").limit(1).count()
-            ):
-                raise WeatherQualityBlocked("eligible weather produced no basin observations")
+            if values.limit(1).count() == 0:
+                from flashflood_data.pipelines.silver_weather.preference import _month_filter
+
+                output_filter = "is_output" if delta is not None else _month_filter(
+                    batch_month, ""
+                ).replace(".valid_time", "valid_time")
+                if (delta is None and not gap_count) or (
+                    selected_slices.filter(output_filter).limit(1).count()
+                ):
+                    raise WeatherQualityBlocked("eligible weather produced no basin observations")
             _assert_unique(values, WEATHER_KEY)
             checked = apply_quality_plan(
                 values,
@@ -673,6 +710,36 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
                 {**row, "scope_key": f"{row['scope_key']}|month={batch_month}"}
                 for row in batch_findings
             )
+            checked_at = datetime.now(_UTC)
+            quarantine_context = {
+                "pipeline_run_id": request.pipeline_run_id,
+                "target_dataset_id": config.output_table,
+                "quality_policy_id": config.quality_policy_id,
+                "input_table": "bronze.weather_raster_slice",
+                "input_snapshot_id": snapshots["bronze.weather_raster_slice"].snapshot_id,
+                "parser_version": config.contract_version,
+                "rejected_at": checked_at,
+            }
+            quarantine = None
+            if gap_count:
+                finding = QualityFinding(
+                    rule_id="weather_missing_required_cells", rule_version="v1",
+                    status="failed", severity="warning",
+                    scope_key=f"{config.weather_table}|gsmap|month={batch_month}",
+                    observed_value={"quarantined_slices": gap_count},
+                    expected_value={"quarantined_slices": 0},
+                    failed_row_count=gap_count,
+                )
+                findings.extend(quality_rows(
+                    (finding,), pipeline_run_id=request.pipeline_run_id,
+                    dataset_id=config.output_table, checked_at=checked_at,
+                ))
+                quarantine = _coverage_gap_quarantine(coverage_gaps, **quarantine_context)
+            if checked.rejected.limit(1).count():
+                rejected_values = build_quarantine_frame(checked.rejected, **quarantine_context)
+                quarantine = rejected_values if quarantine is None else quarantine.unionByName(
+                    rejected_values
+                )
             phase_timings["dq_seconds"] = monotonic() - started
             started = monotonic()
             published.append(
@@ -685,20 +752,11 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
                     selected_slices=selected_slices,
                     delta_scope=delta,
                     phase_seconds=phase_timings,
+                    allow_empty_snapshot=quarantine is not None,
                 )
             )
             phase_timings["preference_merge_seconds"] = monotonic() - started
-            if checked.rejected.limit(1).count():
-                quarantine = build_quarantine_frame(
-                    checked.rejected,
-                    pipeline_run_id=request.pipeline_run_id,
-                    target_dataset_id=config.output_table,
-                    quality_policy_id=config.quality_policy_id,
-                    input_table="bronze.weather_raster_slice",
-                    input_snapshot_id=snapshots["bronze.weather_raster_slice"].snapshot_id,
-                    parser_version=config.contract_version,
-                    rejected_at=datetime.now(_UTC),
-                )
+            if quarantine is not None:
                 published.append(
                     _publish_or_reuse(
                         spark,

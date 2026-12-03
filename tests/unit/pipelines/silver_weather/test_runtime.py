@@ -64,7 +64,7 @@ def test_repair_request_carries_bounded_scope_and_rejects_other_months():
         )
 
 
-def test_cached_value_manifest_without_selected_revision_evidence_is_rejected():
+def test_cached_value_manifest_accepts_empty_selection_only_with_quarantine():
     import json
     from types import SimpleNamespace
 
@@ -93,6 +93,24 @@ def test_cached_value_manifest_without_selected_revision_evidence_is_rejected():
         read=lambda key: json.dumps(manifest).encode())
     with pytest.raises(ValueError, match="selection evidence"):
         service._run_application(request, ("silver.basin_weather_value",))
+    manifest["selection_evidence"] = {
+        "build_signature": request.build_signature,
+        "algorithm_version": ALGORITHM_VERSION,
+        "batch_month": "2020-01",
+        "selected_slices_parts": [],
+        "requirements_parts": [
+            {"uri": "s3://staging/requirements.jsonl", "sha256": "a" * 64, "row_count": 1},
+        ],
+        "coverage_gap_count": 1,
+    }
+    with pytest.raises(ValueError, match="lacks quarantine"):
+        service._run_application(request, ("silver.basin_weather_value",))
+    manifest["outputs"].append({
+        "table": "quarantine.rejected_rows", "snapshot_id": 20, "row_count": 1, "file_count": 1,
+    })
+    outputs, auxiliary, _ = service._run_application(request, ("silver.basin_weather_value",))
+    assert outputs[0].snapshot_id == 9
+    assert auxiliary[0].snapshot_id == 20
 
 
 def test_stale_repair_plan_cannot_skip_predecessor_gate():

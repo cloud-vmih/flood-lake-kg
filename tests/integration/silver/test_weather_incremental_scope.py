@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def _run(root):
+def _run(root, *, check_coverage=False):
     from pyspark.sql import SparkSession
     from pyspark.sql import functions as f
 
@@ -26,6 +26,7 @@ def _run(root):
         SparkSession.builder.master("local[1]")
         .appName("weather-delta-test")
         .config("spark.ui.enabled", "false")
+        .config("spark.ui.showConsoleProgress", "false")
         .config("spark.sql.session.timeZone", "UTC")
         .config("spark.sql.shuffle.partitions", "1")
         .config("spark.sql.catalog.fixture", "org.apache.iceberg.spark.SparkCatalog")
@@ -113,11 +114,14 @@ def _run(root):
         )
         spark.sql("CREATE NAMESPACE fixture.silver")
         weights = _verify_weight_bootstrap(spark, grid, basins, config)
+        if check_coverage:
+            _check_gsmap_coverage(spark, root, config, weather, sources, basins, weights, data[0])
+            return
         scope = plan_delta_scopes([group])["2026-01"]
         _check_ifs_cycles_and_era5_dependencies(spark, weather.schema, data[-1])
         matching = filter_delta_slices(spark, weather, scope)
         assert {r.slice_id for r in matching.collect()} == {"old", "new"}
-        values, slices, _ = _build_weather_values(
+        values, slices, _, gaps = _build_weather_values(
             spark,
             matching,
             grid,
@@ -129,6 +133,7 @@ def _run(root):
             basins=basins,
             incremental=True,
         )
+        assert gaps is None
         values = values.checkpoint(eager=True)
         assert [(r.source_slice_id, r.value) for r in values.collect()] == [("new", 3.0)]
         table = "fixture.silver.basin_weather_value"
@@ -160,6 +165,114 @@ def _run(root):
         ]
     finally:
         spark.stop()
+
+
+def _check_gsmap_coverage(spark, root, config, weather, sources, basins, weights, template):
+    import json
+    from unittest import TestCase
+    from unittest.mock import patch
+
+    from pyspark.sql import functions as f
+
+    from flashflood_data.pipelines.silver_weather import spark_job
+
+    end = template["valid_time"].replace(hour=1, minute=0)
+    gsmap = {
+        **template, "slice_id": "gsmap-incomplete", "object_id": "gsmap-object",
+        "valid_time": end, "window_start": end - timedelta(hours=1), "window_end": end,
+        "cell_indices": [13], "values": [3.0],
+    }
+    era5 = {
+        **gsmap, "slice_id": "era5-complete", "object_id": "era5-object",
+        "source_id": "era5_land", "source_product": "era5_land",
+        "variable": "total_precipitation", "unit": "m",
+        "value_kind": "accumulation_since_00_utc", "cell_indices": [12], "values": [0.002],
+    }
+    authority = spark.createDataFrame(
+        [(row["object_id"], "available", "{}", end, end) for row in (gsmap, era5)],
+        sources.schema,
+    )
+    grid = spark.createDataFrame(
+        [(row["source_id"], "grid-v1", "cell", 12) for row in (gsmap, era5)],
+        "source_id string, source_grid_version string, source_grid_id string, cell_index long",
+    )
+    weights = weights.unionByName(weights.withColumn("source_id", f.lit("era5_land")))
+    input_slices = spark.createDataFrame([gsmap, era5], weather.schema)
+
+    def build(slices, *, incremental=False, coverage_repair=False):
+        return spark_job._build_weather_values(
+            spark, slices.withColumn("is_output", f.lit(True)), grid, weights, config,
+            root + "/coverage-checkpoints", "2026-01", source_objects=authority, basins=basins,
+            incremental=incremental, coverage_repair=coverage_repair,
+        )
+
+    with patch("flashflood_data.pipelines.silver_weather.weights.build_grid_basin_weights",
+               return_value=weights):
+        for incremental in (True, False):
+            fallback, fallback_slices, _, gaps = build(input_slices, incremental=incremental)
+            assert [(r.source_slice_id, r.value) for r in fallback.collect()] == [
+                ("era5-complete", 2.0),
+            ]
+            assert [(r.slice_id, r.object_id, r.missing_cell_indices) for r in gaps.collect()] == [
+                ("gsmap-incomplete", "gsmap-object", [12]),
+            ]
+            rejected = spark_job._coverage_gap_quarantine(
+                gaps, target_dataset_id=config.output_table, pipeline_run_id="fixture-run",
+                quality_policy_id=config.quality_policy_id, input_table=config.weather_table,
+                input_snapshot_id=100, parser_version=config.contract_version, rejected_at=end,
+            ).first()
+            assert rejected.input_snapshot_id == 100
+            assert rejected.rule_ids == ["weather_missing_required_cells"]
+            record = json.loads(rejected.record_json)
+            assert (record["slice_id"], record["object_id"], record["missing_cell_indices"]) == (
+                "gsmap-incomplete", "gsmap-object", [12],
+            )
+
+        values, _, _, gaps = build(input_slices.filter("source_id = 'gsmap'"), incremental=True)
+        assert not values.collect()
+        assert gaps.count() == 1
+        table = "fixture.silver.cold_weather"
+        spark.catalog.createTable(table, source="iceberg", schema=values.schema)
+        assert spark.table(f"{table}.snapshots").count() == 0
+        snapshot = spark_job._publish_or_reuse(
+            spark, table, values, ("business_key_hash",), allow_empty_snapshot=True,
+        )
+        assert snapshot.row_count == 0
+        assert snapshot.snapshot_id == spark_job._publish_or_reuse(
+            spark, table, values, ("business_key_hash",), allow_empty_snapshot=True,
+        ).snapshot_id
+        spark_job._publish_weather_values(
+            spark, table, fallback, config, "2026-01", selected_slices=fallback_slices,
+        )
+        assert [(r.source_slice_id, r.value) for r in spark.table(table).collect()] == [
+            ("era5-complete", 2.0),
+        ]
+
+        corrected = {
+            **gsmap, "slice_id": "gsmap-corrected", "cell_indices": [12],
+            "source_revision": 2,
+        }
+        values, selected_slices, _, gaps = build(
+            input_slices.unionByName(spark.createDataFrame([corrected], weather.schema)),
+            incremental=True,
+        )
+        assert gaps is None
+        assert {r.source_slice_id for r in values.collect()} == {"era5-complete", "gsmap-corrected"}
+        spark_job._publish_weather_values(
+            spark, table, values, config, "2026-01", selected_slices=selected_slices,
+        )
+        assert {(r.source_slice_id, r.value) for r in spark.table(table).collect()} == {
+            ("era5-complete", 2.0), ("gsmap-corrected", 3.0),
+        }
+
+        with TestCase().assertRaisesRegex(ValueError, "lacks an eligible logical source slice"):
+            build(input_slices, coverage_repair=True)
+        orphan = {**gsmap, "slice_id": "orphan", "object_id": "missing-meta"}
+        with TestCase().assertRaisesRegex(ValueError, "missing pinned source object metadata"):
+            build(
+                input_slices.unionByName(spark.createDataFrame([orphan], weather.schema)),
+                incremental=True,
+            )
 
 
 def _check_ifs_cycles_and_era5_dependencies(spark, schema, template):
@@ -277,6 +390,13 @@ def test_shifted_now_delta_keeps_unrelated_iceberg_rows_and_replays(tmp_path):
 
     pytest.importorskip("pyspark")
     _run(str(tmp_path))
+
+
+def test_gsmap_coverage_gap_allows_era5_fallback_but_blocks_repair(tmp_path):
+    import pytest
+
+    pytest.importorskip("pyspark")
+    _run(str(tmp_path), check_coverage=True)
 
 
 if __name__ == "__main__":

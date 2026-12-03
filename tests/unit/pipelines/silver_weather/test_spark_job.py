@@ -172,7 +172,7 @@ def test_weather_publish_finishes_replacement_before_cleanup_and_returns_latest_
         events.append("selected")
         return frame
 
-    def publish(spark, table, selected, keys, *, merge_scope):
+    def publish(spark, table, selected, keys, *, merge_scope, allow_empty_snapshot):
         assert selected is frame
         assert keys == ("business_key_hash", "valid_time")
         assert merge_scope.column == "valid_time"
@@ -237,6 +237,7 @@ def test_selection_runs_before_normalization_and_missing_eligible_month_blocks(m
     monkeypatch.setattr(
         spark_job, "select_coverage_revisions", lambda *a: events.append("selected") or Frame()
     )
+    monkeypatch.setattr(spark_job, "gsmap_coverage_gaps", lambda *a: None)
     monkeypatch.setattr(
         spark_job, "normalize_weather_slices", lambda *a, **kw: events.append("normalized")
     )
@@ -311,6 +312,7 @@ def test_predecessor_gate_is_repair_only_and_precedes_aggregation(monkeypatch, r
     monkeypatch.setattr(spark_job, "required_coverage_cells", lambda *args: frame)
     monkeypatch.setattr(spark_job, "select_coverage_revisions", lambda *args: frame)
     monkeypatch.setattr(spark_job, "assert_coverage_groups", lambda *args: None)
+    monkeypatch.setattr(spark_job, "gsmap_coverage_gaps", lambda *args: None)
     monkeypatch.setattr(spark_job, "normalize_weather_slices", lambda *args, **kwargs: frame)
     monkeypatch.setattr(spark_job, "aggregate_weather_slices", lambda *args: events.append("aggregated") or frame)
 

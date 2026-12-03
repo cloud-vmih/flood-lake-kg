@@ -260,16 +260,64 @@ def active_weather_observations(observations, selected_slices):
     )
 
 
-def assert_coverage_groups(weather, selected):
-    """A repaired month cannot certify success while a logical input group is missing."""
+def _with_coverage_group(frame):
     from pyspark.sql import functions as f
 
-    def keys(frame):
-        return frame.select(
-            f.to_json(f.struct(*_REVISION_GROUP), options={"ignoreNullFields": "false"}).alias(
-                "logical_key"
-            )
-        ).distinct()
+    return frame.withColumn(
+        "logical_key", f.to_json(f.struct(*_REVISION_GROUP), options={"ignoreNullFields": "false"})
+    )
 
-    if keys(weather).join(keys(selected), on="logical_key", how="left_anti").limit(1).count():
+
+def missing_coverage_groups(weather, selected):
+    inputs = _with_coverage_group(weather).select("logical_key").distinct()
+    covered = _with_coverage_group(selected).select("logical_key").distinct()
+    return inputs.join(covered, on="logical_key", how="left_anti")
+
+
+def assert_coverage_groups(weather, selected):
+    """A repaired month cannot certify success while a logical input group is missing."""
+    if missing_coverage_groups(weather, selected).limit(1).count():
         raise ValueError("weather coverage repair lacks an eligible logical source slice")
+
+
+def gsmap_coverage_gaps(weather, selected, source_objects, requirements):
+    """Identify unresolved groups explained by active GSMaP slices missing required cells."""
+    from pyspark.sql import functions as f
+
+    missing = missing_coverage_groups(weather, selected).checkpoint(eager=True)
+    if not missing.limit(1).count():
+        return None
+    unresolved = _with_coverage_group(weather).join(missing, "logical_key", "left_semi")
+    if unresolved.join(source_objects.select("object_id"), "object_id", "left_anti").limit(1).count():
+        raise ValueError("unresolved weather slice is missing pinned source object metadata")
+    available = source_objects.filter("status = 'available'")
+    superseded = available.select(
+        f.get_json_object("provider_metadata_json", "$.supersedes_object_id").alias("object_id")
+    ).filter("object_id IS NOT NULL")
+    active = available.filter(
+        f.get_json_object("provider_metadata_json", "$.superseded_by_object_id").isNull()
+    ).select("object_id").join(superseded, "object_id", "left_anti")
+    candidates = (
+        unresolved.filter("source_id = 'gsmap'")
+        .join(active, "object_id", "left_semi")
+    )
+    if candidates.filter(
+        "cell_indices IS NULL OR values IS NULL OR size(cell_indices) <> size(values) "
+        "OR size(cell_indices) = 0 "
+        "OR size(array_distinct(cell_indices)) <> size(cell_indices) "
+        "OR exists(cell_indices, i -> i IS NULL OR i < 0)"
+    ).limit(1).count():
+        raise ValueError("invalid weather arrays in unresolved GSMaP coverage groups")
+    gaps = (
+        candidates.join(requirements, ["source_id", "source_grid_version"])
+        .withColumn("missing_cell_indices", f.array_except("required_indices", "cell_indices"))
+        .filter("size(missing_cell_indices) > 0")
+        .select(
+            "logical_key", "slice_id", "object_id", *_REVISION_GROUP,
+            "cell_selection_digest", "missing_cell_indices",
+        )
+        .checkpoint(eager=True)
+    )
+    if missing.join(gaps.select("logical_key"), "logical_key", "left_anti").limit(1).count():
+        raise ValueError("weather coverage lacks an eligible logical source slice")
+    return gaps.drop("logical_key")

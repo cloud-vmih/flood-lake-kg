@@ -18,6 +18,7 @@ from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.silver_weather.pipeline import (
     ALGORITHM_VERSION,
     JOB_NAME,
+    REPAIR_JOB_NAME,
     WEATHER_INPUTS,
     WEATHER_OUTPUTS,
     WeatherBuildPlan,
@@ -255,6 +256,7 @@ class WeatherSilverRuntime:
             raise ValueError("weather Spark manifest identity mismatch")
         if manifest.get("algorithm_version") != ALGORITHM_VERSION:
             raise ValueError("weather Spark manifest algorithm mismatch")
+        gap_count = 0
         if "silver.basin_weather_value" in expected_outputs:
             evidence = manifest.get("selection_evidence")
             if (not isinstance(evidence, dict)
@@ -262,9 +264,15 @@ class WeatherSilverRuntime:
                     or evidence.get("algorithm_version") != ALGORITHM_VERSION
                     or evidence.get("batch_month") != batch_month):
                 raise ValueError("weather Spark manifest lacks matching selection evidence")
+            gap_count = evidence.get("coverage_gap_count", 0)
+            if type(gap_count) is not int or gap_count < 0:
+                raise ValueError("weather Spark manifest has an invalid coverage gap count")
+            if request.pipeline == REPAIR_JOB_NAME and gap_count:
+                raise ValueError("coverage repair manifest cannot certify coverage gaps")
             for name in ("selected_slices_parts", "requirements_parts"):
                 parts = evidence.get(name)
-                if not isinstance(parts, list) or not parts:
+                allow_empty = name == "selected_slices_parts" and gap_count > 0
+                if not isinstance(parts, list) or (not parts and not allow_empty):
                     raise ValueError("weather Spark manifest lacks selection evidence parts")
                 for part in parts:
                     if (not isinstance(part, dict)
@@ -282,6 +290,8 @@ class WeatherSilverRuntime:
             raise ValueError("weather Spark manifest output evidence mismatch")
         outputs = tuple(row for row in declared if row.table in expected_outputs)
         auxiliary = tuple(row for row in declared if row.table == "quarantine.rejected_rows")
+        if gap_count and not auxiliary:
+            raise ValueError("weather Spark manifest lacks quarantine for coverage gaps")
         if (
             tuple(row.table for row in outputs) != expected_outputs
             or len(declared) != len(outputs) + len(auxiliary)

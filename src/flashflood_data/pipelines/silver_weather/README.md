@@ -20,6 +20,14 @@ và audit, DAG xác nhận manifest và phát snapshot Silver cho bên đọc.
 chạy lịch sử theo các task tháng riêng để nhường lượt ghi cho cập nhật live.
 Hai DAG mới mặc định pause khi tạo. Xem [cách chạy live](../../../../docs/raw_to_bronze_workflow.md#weather-live).
 
+Cả incremental và backfill thường đưa lát GSMaP thiếu các ô bắt buộc vào
+`quarantine.rejected_rows` với rule `weather_missing_required_cells`. Mỗi dòng
+ghi mã lát, object, window và danh sách ô thiếu. Batch vẫn ghi dữ liệu hợp lệ và
+audit warning, kể cả khi mưa ERA5 được dùng cho cùng basin và window. Nếu mọi lát
+trong batch đều bị loại, audit vẫn lưu bằng chứng quarantine. Chế độ
+`coverage_repair` yêu cầu mỗi nhóm dữ liệu có một revision đủ điều kiện.
+Xem [cách kiểm tra và chạy bù](../../../../docs/runbooks/data_quality_and_quarantine.md#gsmap-thiếu-ô-ở-silver).
+
 ```text
 bronze.weather_raster_slice + silver.source_grid + silver.dim_basin
   → pin ba Iceberg snapshot → build signature → build/repair/skip

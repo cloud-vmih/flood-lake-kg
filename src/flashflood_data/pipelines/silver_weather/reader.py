@@ -97,8 +97,16 @@ def read_active_weather_observations(spark, snapshot_manager, output_snapshot,
                for row in result_manifest.get("outputs", ())):
         raise ValueError("weather output snapshot differs from selection manifest")
     parts = evidence.get("selected_slices_parts")
-    if not isinstance(parts, list) or not parts or not evidence.get("build_signature"):
+    if not isinstance(parts, list) or not evidence.get("build_signature"):
         raise ValueError("weather selection evidence is incomplete")
+    if not parts:
+        count = evidence.get("coverage_gap_count", 0)
+        if type(count) is not int or count <= 0 or not any(
+            row.get("table") == "quarantine.rejected_rows"
+            for row in result_manifest.get("outputs", ())
+        ):
+            raise ValueError("weather selection evidence is incomplete")
+        return snapshot_manager.read(spark, output_snapshot).limit(0)
     connection = evidence_connection()
     lines = spark.sparkContext.parallelize(parts, len(parts)).flatMap(
         lambda part: fetch_evidence_part(part, connection)
