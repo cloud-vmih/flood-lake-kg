@@ -117,4 +117,3 @@ def test_identity_changes_when_build_inputs_change(change: str) -> None:
     )
 
     assert first.build_signature != second.build_signature
-

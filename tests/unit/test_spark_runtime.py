@@ -32,6 +32,16 @@ def test_spark_image_pins_compatible_runtime_and_checksums() -> None:
             "bb50f7dc5f36a001efecf15e4d03eff955466f06557261fbacdd7fe0d88113c82"
             "e0b9b2af96cd554cef4a1d4c2348fc950270bc3f51cf6bf1e4526f46ce336a0"
         ),
+        "HADOOP_AWS_VERSION": "3.4.2",
+        "HADOOP_AWS_SHA512": (
+            "c64c5f39a58b2d6b1f33ff5c14f0575b57e29401cddc599899e8b4499bbe6c76"
+            "225998f6a89dfb6711779057c0a638708d190d9cd6c9fc280d38045f9fbd9cbf"
+        ),
+        "AWS_SDK_VERSION": "2.44.4",
+        "AWS_S3_TRANSFER_SHA512": (
+            "aa8d63943074caba1725835e04850c98bc57424b6422c8619ac52b5d579ff840"
+            "1c009e10167049e252086835bfa482f19ee585a683a41c80a10e3299ee9799da"
+        ),
         "SEDONA_VERSION": "1.9.1",
         "SEDONA_SHA512": (
             "893eb5802244a6eb734849bad1279feda276261e1ee6d9ce04a935415886c5555"
@@ -74,11 +84,17 @@ def test_spark_master_and_worker_are_optional_private_and_bounded() -> None:
     assert worker["ports"] == ["127.0.0.1:8082:8081"]
     assert master["mem_limit"] == "768m"
     assert worker["mem_limit"] == "2560m"
-    assert "./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,Z" in worker["volumes"]
+    assert "./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z" in worker["volumes"]
+    assert (
+        "${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,z"
+        in worker["volumes"]
+    )
     assert worker["environment"]["SPARK_WORKER_DIR"] == "/tmp/spark-worker-work"
     assert worker["depends_on"]["spark-master"]["condition"] == "service_healthy"
     assert master["healthcheck"]
     assert worker["healthcheck"]
+    assert worker["environment"]["PYTHONPATH"] == "/opt/flashflood/src:/opt/spark/jobs"
+    assert "./src:/opt/flashflood/src:ro,z" in worker["volumes"]
     assert "spark-master" in master["healthcheck"]["test"][-1]
 
 
@@ -97,14 +113,14 @@ def test_spark_submit_is_one_shot_and_receives_runtime_secrets() -> None:
         "AWS_SECRET_ACCESS_KEY"
     ]
     assert submit["environment"]["PYTHONPATH"] == "/opt/flashflood/src:/opt/spark/jobs"
-    assert "./config:/opt/flashflood/config:ro,Z" in submit["volumes"]
-    assert "./src:/opt/flashflood/src:ro,Z" in submit["volumes"]
-    assert "./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,Z" in submit["volumes"]
+    assert "./config:/opt/flashflood/config:ro,z" in submit["volumes"]
+    assert "./src:/opt/flashflood/src:ro,z" in submit["volumes"]
+    assert "./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z" in submit["volumes"]
 
 
 def test_spark_gateway_driver_can_read_the_exposure_aoi() -> None:
     gateway = spark_services()["spark-submit-gateway"]
-    assert "./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,Z" in gateway["volumes"]
+    assert "./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z" in gateway["volumes"]
 
 
 def test_base_lakehouse_up_does_not_start_spark() -> None:

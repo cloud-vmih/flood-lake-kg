@@ -30,7 +30,9 @@ def redact(value: str, environment: EnvironmentSettings | None = None) -> str:
     redacted = _BEARER.sub(r"\1[REDACTED]", redacted)
     redacted = _URL_USERINFO.sub(r"\1[REDACTED]@", redacted)
     if environment is not None:
-        for secret in (environment.cdse_username, environment.cdse_password):
+        for secret in (
+            environment.cdse_username, environment.cdse_password, environment.earthdata_token
+        ):
             if secret is not None and (plain := secret.get_secret_value()):
                 redacted = redacted.replace(plain, "[REDACTED]")
     return redacted

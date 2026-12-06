@@ -1,0 +1,45 @@
+contract_version: v1
+quality_policy_id: silver_road_routing_profile_v1
+travel_algorithm_version: road-travel-v1
+terrain:
+  algorithm_version: road-terrain-v1
+  measurement_crs: EPSG:32648
+  dem_source_id: cop_dem_glo30_2024_1
+  mountain_source_id: unep_wcmc_mountain_class_2002
+  dem_sample_spacing_m: 45
+  mountain_values: [1, 2, 3, 4, 5, 6, 7]
+  nonmountain_values: [0]
+  partitions: 16
+vehicle_profiles:
+  car:
+    default_allowed_classes:
+      - motorway
+      - motorway_link
+      - trunk
+      - trunk_link
+      - primary
+      - primary_link
+      - secondary
+      - secondary_link
+      - tertiary
+      - tertiary_link
+      - residential
+      - unclassified
+      - living_street
+      - service
+    # Pilot ETA assumptions. Field observations and calibration are pending.
+    speed_kmh_by_class:
+      motorway: {kmh: 80, kind: assumed, source: repository_pilot_assumption_v1}
+      motorway_link: {kmh: 40, kind: assumed, source: repository_pilot_assumption_v1}
+      trunk: {kmh: 60, kind: assumed, source: repository_pilot_assumption_v1}
+      trunk_link: {kmh: 35, kind: assumed, source: repository_pilot_assumption_v1}
+      primary: {kmh: 40, kind: assumed, source: repository_pilot_assumption_v1}
+      primary_link: {kmh: 30, kind: assumed, source: repository_pilot_assumption_v1}
+      secondary: {kmh: 35, kind: assumed, source: repository_pilot_assumption_v1}
+      secondary_link: {kmh: 25, kind: assumed, source: repository_pilot_assumption_v1}
+      tertiary: {kmh: 30, kind: assumed, source: repository_pilot_assumption_v1}
+      tertiary_link: {kmh: 20, kind: assumed, source: repository_pilot_assumption_v1}
+      residential: {kmh: 20, kind: assumed, source: repository_pilot_assumption_v1}
+      unclassified: {kmh: 20, kind: assumed, source: repository_pilot_assumption_v1}
+      living_street: {kmh: 10, kind: assumed, source: repository_pilot_assumption_v1}
+      service: {kmh: 15, kind: assumed, source: repository_pilot_assumption_v1}

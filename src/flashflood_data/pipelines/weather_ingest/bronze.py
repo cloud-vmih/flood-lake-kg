@@ -1,13 +1,18 @@
 """Object-scoped Raw-to-Bronze service for dynamic weather sources."""
 
 import json
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from urllib.parse import urlsplit
 
-from pyiceberg.expressions import EqualTo, In
+from pyiceberg.exceptions import NoSuchTableError
+from pyiceberg.expressions import And, EqualTo, In
 
 from flashflood_data.catalog import sha256_file
 from flashflood_data.pipelines.weather_ingest.parsers import parse_weather_object
@@ -29,6 +34,45 @@ from flashflood_data.shared.quality import (
 )
 
 _SOURCES = frozenset({"gsmap", "era5_land", "ifs_openmeteo"})
+_PHASES = (
+    "inventory_lookup",
+    "source_grid_lookup",
+    "raw_download",
+    "checksum",
+    "parse",
+    "quality",
+    "precommit_audit",
+    "bronze_commit",
+    "postcommit_audit",
+    "audit_snapshot_ref",
+    "audit_quality_results",
+    "audit_lineage_edges",
+    "audit_lifecycle_evidence",
+)
+_LOGGER = logging.getLogger(__name__)
+
+
+@contextmanager
+def _time_phase(timings: dict[str, float], phase: str) -> Iterator[None]:
+    started = perf_counter()
+    try:
+        yield
+    finally:
+        timings[phase] += perf_counter() - started
+
+
+def _timing_metrics(
+    object_count: int, timings: dict[str, float], quality_result_count: int = 0
+) -> str:
+    return json.dumps(
+        {
+            "object_count": object_count,
+            "quality_result_count": quality_result_count,
+            "phase_seconds": {phase: round(timings[phase], 3) for phase in _PHASES},
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
 
 def _raw_key(row: SourceObjectRow, bucket: str) -> tuple[str, str]:
@@ -75,25 +119,74 @@ class WeatherBronzeService:
         self.quality_policy = quality_policy or default_weather_quality_policy()
         self.quarantine = quarantine or QuarantineRepository(writer)
 
-    def _published(self, object_ids: tuple[str, ...], parser_version: str) -> set[str]:
+    def published_object_ids(
+        self, object_ids: tuple[str, ...], parser_version: str,
+        *, snapshot_refs: dict[str, int | None] | None = None,
+    ) -> set[str]:
+        """Read bounded successful-run, lineage and Bronze evidence without creating tables."""
+        return self._published(object_ids, parser_version, snapshot_refs=snapshot_refs)
+
+    def _published(
+        self, object_ids: tuple[str, ...], parser_version: str,
+        *, snapshot_refs: dict[str, int | None] | None = None,
+    ) -> set[str]:
         if not object_ids:
             return set()
         helper = getattr(self.writer, "published_weather_objects", None)
-        if helper is not None:
+        if helper is not None and snapshot_refs is None:
             return set(helper(parser_version)) & set(object_ids)
         dataset_id = f"{self.catalog_name}.{self.bronze_namespace}.weather_raster_slice"
         meta_namespace = getattr(self.meta, "meta_namespace", "meta")
-        lineage_table = self.writer.ensure_table((meta_namespace, "lineage_edges"))
+        # A missing or empty table at preparation time remains empty throughout
+        # that view; do not try to load a table that had no pinned snapshot.
+        if snapshot_refs is not None and any(
+            snapshot_refs[f"{namespace}.{name}"] is None
+            for namespace, name in (
+                (meta_namespace, "lineage_edges"), (meta_namespace, "pipeline_runs"),
+                (self.bronze_namespace, "weather_raster_slice"),
+            )
+        ):
+            return set()
+        catalog = getattr(self.writer, "catalog", None)
+        if catalog is None:
+            return set()
+        try:
+            lineage_table = catalog.load_table((meta_namespace, "lineage_edges"))
+            runs_table = catalog.load_table((meta_namespace, "pipeline_runs"))
+            table = catalog.load_table((self.bronze_namespace, "weather_raster_slice"))
+        except NoSuchTableError:
+            if snapshot_refs is not None and any(snapshot_refs.values()):
+                raise
+            return set()
+        def snapshot_options(evidence_table, namespace, table_name):
+            if snapshot_refs is None:
+                return {}
+            from flashflood_data.storage.iceberg import require_snapshot
+
+            name = f"{namespace}.{table_name}"
+            snapshot_id = snapshot_refs[name]
+            if snapshot_id is None:
+                return None
+            require_snapshot(evidence_table, snapshot_id, name)
+            return {"snapshot_id": snapshot_id}
+
         lineage_table.refresh()
         lineage = (
             lineage_table.scan(
+                **snapshot_options(lineage_table, meta_namespace, "lineage_edges"),
+                row_filter=And(
+                    In("input_object_id", object_ids),
+                    EqualTo("output_table", dataset_id),
+                    EqualTo("mapping_version", parser_version),
+                    EqualTo("input_kind", "raw_object"),
+                ),
                 selected_fields=(
                     "pipeline_run_id",
                     "input_kind",
                     "input_object_id",
                     "output_table",
                     "mapping_version",
-                )
+                ),
             )
             .to_arrow()
             .to_pylist()
@@ -109,7 +202,6 @@ class WeatherBronzeService:
         run_ids = tuple(sorted({run_id for _object_id, run_id in candidates}))
         if not run_ids:
             return set()
-        runs_table = self.writer.ensure_table((meta_namespace, "pipeline_runs"))
         runs_table.refresh()
         run_filter = (
             EqualTo("pipeline_run_id", run_ids[0])
@@ -118,6 +210,7 @@ class WeatherBronzeService:
         )
         runs = (
             runs_table.scan(
+                **snapshot_options(runs_table, meta_namespace, "pipeline_runs"),
                 row_filter=run_filter,
                 selected_fields=("pipeline_run_id", "status", "published_at"),
             )
@@ -135,7 +228,6 @@ class WeatherBronzeService:
         }
         if not candidates_with_published_runs:
             return set()
-        table = self.writer.ensure_table((self.bronze_namespace, "weather_raster_slice"))
         table.refresh()
         bronze_ids = tuple(sorted(candidates_with_published_runs))
         expression = (
@@ -144,7 +236,10 @@ class WeatherBronzeService:
             else In("object_id", bronze_ids)
         )
         rows = (
-            table.scan(row_filter=expression, selected_fields=("object_id", "parser_version"))
+            table.scan(
+                row_filter=expression, selected_fields=("object_id", "parser_version"),
+                **snapshot_options(table, self.bronze_namespace, "weather_raster_slice"),
+            )
             .to_arrow()
             .to_pylist()
         )
@@ -169,6 +264,13 @@ class WeatherBronzeService:
             for row in self.inventory.available_objects(source_id)
             if row.source_type == "dynamic"
         )
+        return self.unparsed_objects(candidates, parser_version, force_reprocess=force_reprocess)
+
+    def unparsed_objects(
+        self, candidates: tuple[str, ...], parser_version: str, *, force_reprocess: bool = False,
+    ) -> tuple[str, ...]:
+        if not candidates:
+            return ()
         expired = set(self.lifecycle.expired_object_ids(candidates))
         candidates = tuple(item for item in candidates if item not in expired)
         if force_reprocess:
@@ -185,68 +287,97 @@ class WeatherBronzeService:
         temporary_root: Path,
         object_index: int,
         grid_cache: dict[tuple[str, str, str], set[int]],
+        timings: dict[str, float],
     ) -> QualityEvaluation:
         """Download one object, then classify deterministic data defects."""
-        selection = json.loads(row.selection_json)
-        source_grid_version = str(selection["source_grid_version"])
-        spatial_scope_id = str(selection["spatial_scope_id"])
-        grid_key = (row.source_id, source_grid_version, spatial_scope_id)
-        allowed_indices = grid_cache.get(grid_key)
-        if allowed_indices is None:
-            helper = getattr(self.writer, "source_grid_indices", None)
-            if helper is not None:
-                allowed_indices = set(helper(*grid_key))
-            else:
-                grid_rows = self.writer.get_keyed_rows(
-                    ("silver", "source_grid"),
-                    {
-                        "source_id": row.source_id,
-                        "source_grid_version": source_grid_version,
-                    },
-                )
-                allowed_indices = {
-                    int(item["cell_index"])
-                    for item in grid_rows
-                    if spatial_scope_id in item["scope_ids"]
-                }
-            if not allowed_indices:
-                raise ValueError("weather source grid has no cells for the registered scope")
-            grid_cache[grid_key] = allowed_indices
+        with _time_phase(timings, "source_grid_lookup"):
+            selection = json.loads(row.selection_json)
+            source_grid_version = str(selection["source_grid_version"])
+            spatial_scope_id = str(selection["spatial_scope_id"])
+            grid_key = (row.source_id, source_grid_version, spatial_scope_id)
+            allowed_indices = grid_cache.get(grid_key)
+            if allowed_indices is None:
+                helper = getattr(self.writer, "source_grid_indices", None)
+                if helper is not None:
+                    allowed_indices = set(helper(*grid_key))
+                else:
+                    grid_rows = self.writer.get_keyed_rows(
+                        ("silver", "source_grid"),
+                        {
+                            "source_id": row.source_id,
+                            "source_grid_version": source_grid_version,
+                        },
+                    )
+                    allowed_indices = {
+                        int(item["cell_index"])
+                        for item in grid_rows
+                        if spatial_scope_id in item["scope_ids"]
+                    }
+                if not allowed_indices:
+                    raise ValueError("weather source grid has no cells for the registered scope")
+                grid_cache[grid_key] = allowed_indices
         key, filename = _raw_key(row, self.raw_bucket)
         object_root = temporary_root / f"object-{object_index:04d}"
         object_root.mkdir()
         local = object_root / filename
-        self.object_store.download(key, local)
-        checksum_valid = (
-            local.stat().st_size == row.size_bytes and sha256_file(local) == row.checksum
-        )
+        with _time_phase(timings, "raw_download"):
+            self.object_store.download(key, local)
+        with _time_phase(timings, "checksum"):
+            checksum_valid = (
+                local.stat().st_size == row.size_bytes and sha256_file(local) == row.checksum
+            )
         current: list[dict[str, object]] = []
         readable = checksum_valid
         parse_error: str | None = None
-        if checksum_valid:
-            try:
-                current = list(
-                    parse_weather_object(
-                        row,
-                        local,
-                        run_id=run_id,
-                        parser_version=parser_version,
+        with _time_phase(timings, "parse"):
+            if checksum_valid:
+                try:
+                    current = list(
+                        parse_weather_object(
+                            row,
+                            local,
+                            run_id=run_id,
+                            parser_version=parser_version,
+                        )
                     )
-                )
-            except (KeyError, TypeError, ValueError) as error:
-                readable = False
-                parse_error = str(error)
-        return evaluate_weather_slices(
-            current,
-            allowed_indices,
-            self.quality_policy,
-            object_context={
-                "object_id": row.object_id,
-                "checksum_valid": checksum_valid,
-                "readable": readable,
-                "error": parse_error,
-            },
-        )
+                except (KeyError, TypeError, ValueError) as error:
+                    readable = False
+                    parse_error = str(error)
+        # Membership can grow after an immutable legacy request was published.
+        # Validate that request against its own observed, declared selection;
+        # current-requirement eligibility is audited separately by coverage repair.
+        if current and selection.get("cell_selection_digest") is None:
+            original = set(current[0]["cell_indices"])
+            if (
+                len(original) == selection.get("cell_count")
+                and original <= allowed_indices
+                and all(set(item["cell_indices"]) == original for item in current)
+            ):
+                allowed_indices = original
+        elif selection.get("cell_indices") is not None:
+            declared = set(map(int, selection["cell_indices"]))
+            if not declared.difference(allowed_indices):
+                allowed_indices = declared
+        object_context = {
+            "object_id": row.object_id,
+            "checksum_valid": checksum_valid,
+            "readable": readable,
+            "error": parse_error,
+            "required_variables": selection.get("variables", ()),
+            "cell_selection_digest": selection.get("cell_selection_digest"),
+            "source_grid_version": source_grid_version,
+        }
+        if row.source_id == "ifs_openmeteo" and selection.get("stream_id") == "hres_live_day":
+            object_context.update(
+                ifs_live_options=selection.get("options"), ifs_live_cycle=row.model_run_time,
+            )
+        with _time_phase(timings, "quality"):
+            return evaluate_weather_slices(
+                current,
+                allowed_indices,
+                self.quality_policy,
+                object_context=object_context,
+            )
 
     def _record_quarantine(
         self,
@@ -316,14 +447,18 @@ class WeatherBronzeService:
             raise ValueError(f"unsupported dynamic weather source: {source_id}")
         if not object_ids or len(set(object_ids)) != len(object_ids):
             raise ValueError("weather Bronze batch object IDs must be non-empty and unique")
-        available = {
-            row.object_id: row
-            for row in self.inventory.available_objects(source_id)
-            if row.source_type == "dynamic"
-        }
-        if any(object_id not in available for object_id in object_ids):
-            raise LookupError("weather Bronze batch contains an unavailable Raw object")
-        source_rows = [available[object_id] for object_id in object_ids]
+        batch_started = perf_counter()
+        timings = {phase: 0.0 for phase in _PHASES}
+        quality_result_count = 0
+        with _time_phase(timings, "inventory_lookup"):
+            available = {
+                row.object_id: row
+                for row in self.inventory.available_objects(source_id, object_ids=object_ids)
+                if row.source_type == "dynamic"
+            }
+            if any(object_id not in available for object_id in object_ids):
+                raise LookupError("weather Bronze batch contains an unavailable Raw object")
+            source_rows = [available[object_id] for object_id in object_ids]
         dataset_id = f"{self.catalog_name}.{self.bronze_namespace}.weather_raster_slice"
         started_at = datetime.now(UTC)
         identity = json.dumps(
@@ -354,7 +489,8 @@ class WeatherBronzeService:
             "metrics_json": json.dumps({"object_count": len(object_ids)}),
             "error_code": None,
         }
-        self.meta.record_run(run_record)
+        with _time_phase(timings, "precommit_audit"):
+            self.meta.record_run(run_record)
         try:
             self.staging_root.mkdir(parents=True, exist_ok=True)
             evaluations: dict[str, QualityEvaluation] = {}
@@ -369,6 +505,7 @@ class WeatherBronzeService:
                         temporary_root=temporary_root,
                         object_index=index,
                         grid_cache=grid_cache,
+                        timings=timings,
                     )
 
             accepted_by_object = {
@@ -382,45 +519,50 @@ class WeatherBronzeService:
                 if evaluation.disposition == "block_object"
             )
             now = datetime.now(UTC)
-            for object_id, evaluation in evaluations.items():
-                self._record_quarantine(
-                    evaluation=evaluation,
-                    pipeline_run_id=pipeline_run_id,
-                    dataset_id=dataset_id,
-                    source_id=source_id,
-                    object_id=object_id,
-                    parser_version=parser_version,
-                    rejected_at=now,
-                )
+            with _time_phase(timings, "precommit_audit"):
+                for object_id, evaluation in evaluations.items():
+                    self._record_quarantine(
+                        evaluation=evaluation,
+                        pipeline_run_id=pipeline_run_id,
+                        dataset_id=dataset_id,
+                        source_id=source_id,
+                        object_id=object_id,
+                        parser_version=parser_version,
+                        rejected_at=now,
+                    )
 
-            if blocked_object_ids:
-                self.meta.record_qualities(
-                    [
-                        row
-                        for object_id in blocked_object_ids
-                        for row in quality_rows(
-                            evaluations[object_id],
-                            QualityAuditContext(
-                                pipeline_run_id=pipeline_run_id,
-                                dataset_id=dataset_id,
-                                check_phase="pre_commit",
-                                checked_at=now,
-                            ),
-                        )
-                    ]
-                )
+                if blocked_object_ids:
+                    self.meta.record_qualities(
+                        [
+                            row
+                            for object_id in blocked_object_ids
+                            for row in quality_rows(
+                                evaluations[object_id],
+                                QualityAuditContext(
+                                    pipeline_run_id=pipeline_run_id,
+                                    dataset_id=dataset_id,
+                                    check_phase="pre_commit",
+                                    checked_at=now,
+                                ),
+                            )
+                        ]
+                    )
             if not accepted_by_object:
-                self.writer.replace_object_partitions(
-                    (self.bronze_namespace, "weather_raster_slice"),
-                    {},
-                    blocked_object_ids,
-                )
+                with _time_phase(timings, "bronze_commit"):
+                    self.writer.replace_object_partitions(
+                        (self.bronze_namespace, "weather_raster_slice"),
+                        {},
+                        blocked_object_ids,
+                    )
                 self.meta.record_run(
                     {
                         **run_record,
                         "finished_at": now,
                         "status": "failed_data_quality",
                         "quality_result_json": '{"status":"blocked"}',
+                        "metrics_json": _timing_metrics(
+                            len(object_ids), timings, quality_result_count
+                        ),
                         "error_code": "data_quality_block",
                     }
                 )
@@ -429,16 +571,15 @@ class WeatherBronzeService:
                     evaluations[blocked_object_ids[0]],
                 )
 
-            snapshot_id = self.writer.replace_object_partitions(
-                (self.bronze_namespace, "weather_raster_slice"),
-                accepted_by_object,
-                blocked_object_ids,
-            )
+            with _time_phase(timings, "bronze_commit"):
+                snapshot_id = self.writer.replace_object_partitions(
+                    (self.bronze_namespace, "weather_raster_slice"),
+                    accepted_by_object,
+                    blocked_object_ids,
+                )
             accepted_object_ids = tuple(accepted_by_object)
             parsed_rows = [
-                row
-                for object_rows in accepted_by_object.values()
-                for row in object_rows
+                row for object_rows in accepted_by_object.values() for row in object_rows
             ]
             rejected_count = sum(len(item.rejected_rows) for item in evaluations.values())
             warning_count = sum(
@@ -451,68 +592,75 @@ class WeatherBronzeService:
                 if blocked_object_ids or rejected_count or warning_count
                 else "succeeded"
             )
-            self.meta.record_snapshot_ref(
-                pipeline_run_id=pipeline_run_id,
-                table_name=dataset_id,
-                iceberg_snapshot_id=snapshot_id,
-                role="output",
-                quality_status="warning" if status == "succeeded_with_warning" else "passed",
-                created_at=now,
-            )
-            self.meta.record_qualities(
-                [
-                    row
-                    for object_id in accepted_object_ids
-                    for row in quality_rows(
-                        evaluations[object_id],
-                        QualityAuditContext(
-                            pipeline_run_id=pipeline_run_id,
-                            dataset_id=dataset_id,
-                            check_phase="post_commit",
-                            checked_at=now,
-                            snapshot_table=dataset_id,
-                            snapshot_id=snapshot_id,
+            with _time_phase(timings, "postcommit_audit"):
+                with _time_phase(timings, "audit_snapshot_ref"):
+                    self.meta.record_snapshot_ref(
+                        pipeline_run_id=pipeline_run_id,
+                        table_name=dataset_id,
+                        iceberg_snapshot_id=snapshot_id,
+                        role="output",
+                        quality_status=(
+                            "warning" if status == "succeeded_with_warning" else "passed"
                         ),
+                        created_at=now,
                     )
-                ]
-            )
-            lineage_edge_ids = self.meta.record_lineages(
-                [
-                    {
-                        "pipeline_run_id": pipeline_run_id,
-                        "input_object_id": object_id,
-                        "output_table": dataset_id,
-                        "output_snapshot_id": snapshot_id,
-                        "transform_role": "source",
-                        "mapping_version": parser_version,
-                        "created_at": now,
-                    }
-                    for object_id in accepted_object_ids
-                ]
-            )
-            self.lifecycle.mark_bronze_evidence_many(
-                [
-                    (
-                        object_id,
-                        snapshot_id,
-                        (
-                            "failed"
-                            if evaluations[object_id].rejected_rows
-                            else "warning"
-                            if any(
-                                row.get("quality_status") == "warning"
-                                for row in evaluations[object_id].accepted_rows
+                with _time_phase(timings, "audit_quality_results"):
+                    quality_audit_rows = [
+                        row
+                        for object_id in accepted_object_ids
+                        for row in quality_rows(
+                            evaluations[object_id],
+                            QualityAuditContext(
+                                pipeline_run_id=pipeline_run_id,
+                                dataset_id=dataset_id,
+                                check_phase="post_commit",
+                                checked_at=now,
+                                snapshot_table=dataset_id,
+                                snapshot_id=snapshot_id,
+                            ),
+                        )
+                    ]
+                    quality_result_count = len(quality_audit_rows)
+                    self.meta.record_qualities(quality_audit_rows)
+                with _time_phase(timings, "audit_lineage_edges"):
+                    lineage_edge_ids = self.meta.record_lineages(
+                        [
+                            {
+                                "pipeline_run_id": pipeline_run_id,
+                                "input_object_id": object_id,
+                                "output_table": dataset_id,
+                                "output_snapshot_id": snapshot_id,
+                                "transform_role": "source",
+                                "mapping_version": parser_version,
+                                "created_at": now,
+                            }
+                            for object_id in accepted_object_ids
+                        ]
+                    )
+                with _time_phase(timings, "audit_lifecycle_evidence"):
+                    self.lifecycle.mark_bronze_evidence_many(
+                        [
+                            (
+                                object_id,
+                                snapshot_id,
+                                (
+                                    "failed"
+                                    if evaluations[object_id].rejected_rows
+                                    else "warning"
+                                    if any(
+                                        row.get("quality_status") == "warning"
+                                        for row in evaluations[object_id].accepted_rows
+                                    )
+                                    else "passed"
+                                ),
+                                lineage_edge_id,
+                                now,
                             )
-                            else "passed"
-                        ),
-                        lineage_edge_id,
-                        now,
+                            for object_id, lineage_edge_id in zip(
+                                accepted_object_ids, lineage_edge_ids, strict=True
+                            )
+                        ]
                     )
-                    for object_id, lineage_edge_id in zip(
-                        accepted_object_ids, lineage_edge_ids, strict=True
-                    )
-                ]
-            )
             self.meta.record_run(
                 {
                     **run_record,
@@ -520,6 +668,7 @@ class WeatherBronzeService:
                     "published_at": now,
                     "status": status,
                     "output_row_count": len(parsed_rows),
+                    "metrics_json": _timing_metrics(len(object_ids), timings, quality_result_count),
                     "quality_result_json": json.dumps(
                         {
                             "status": "warning" if status == "succeeded_with_warning" else "passed",
@@ -552,10 +701,21 @@ class WeatherBronzeService:
                     **run_record,
                     "finished_at": datetime.now(UTC),
                     "status": "failed",
+                    "metrics_json": _timing_metrics(len(object_ids), timings, quality_result_count),
                     "error_code": type(error).__name__,
                 }
             )
             raise
+        finally:
+            _LOGGER.info(
+                "weather_bronze_phase_timings source_id=%s pipeline_run_id=%s "
+                "object_count=%d total_seconds=%.3f metrics_json=%s",
+                source_id,
+                pipeline_run_id,
+                len(object_ids),
+                perf_counter() - batch_started,
+                _timing_metrics(len(object_ids), timings, quality_result_count),
+            )
 
     def process_object(
         self,

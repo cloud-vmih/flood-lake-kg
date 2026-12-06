@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime
+from functools import cached_property
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -11,7 +12,12 @@ from pyiceberg.expressions import EqualTo, In
 
 from flashflood_data.catalog import sha256_file
 from flashflood_data.core.disk_index import DiskUniqueIndex
-from flashflood_data.pipelines.static_bronze.osm import OsmAoi, OsmSelection, iter_osm_batches
+from flashflood_data.pipelines.static_bronze.osm import (
+    OsmAoi,
+    OsmSelection,
+    iter_osm_batches,
+    load_osm_aoi,
+)
 from flashflood_data.pipelines.static_bronze.parsers import (
     iter_vector_batches,
     parse_raster,
@@ -20,6 +26,11 @@ from flashflood_data.pipelines.static_bronze.parsers import (
 from flashflood_data.pipelines.static_bronze.quality import (
     default_static_quality_policy,
     evaluate_static_object,
+)
+from flashflood_data.pipelines.study_area.routing import (
+    ROUTING_OSM_PARSER_VERSION,
+    load_routing_aoi,
+    routing_osm_parser_version,
 )
 from flashflood_data.shared.contracts import SourceObjectRow
 from flashflood_data.shared.metadata.service import MetaRecorder
@@ -53,6 +64,8 @@ _RASTER_SOURCES = frozenset(
         "cop_dem_glo30_2024_1",
         "soilgrids_2_0",
         "esa_worldcover_2021_v200",
+        "hysogs250m",
+        "unep_wcmc_mountain_class_2002",
         "worldpop_vnm_2025",
     }
 )
@@ -68,6 +81,8 @@ _SOURCE_TO_TABLE = {
     "cop_dem_glo30_2024_1": "raster_coverage",
     "soilgrids_2_0": "raster_coverage",
     "esa_worldcover_2021_v200": "raster_coverage",
+    "hysogs250m": "raster_coverage",
+    "unep_wcmc_mountain_class_2002": "raster_coverage",
     "worldpop_vnm_2025": "raster_coverage",
     "geofabrik_vietnam_snapshot": "osm_feature_raw",
 }
@@ -170,6 +185,8 @@ class BronzeService:
         vector_batch_size: int = 5_000,
         osm_selection: OsmSelection | None = None,
         osm_aoi: OsmAoi | None = None,
+        osm_road_aoi: OsmAoi | Path | None = None,
+        osm_routing_aoi_dir: Path | None = None,
         quality_policy: QualityPolicy | None = None,
         quarantine: QuarantineRepository | None = None,
     ) -> None:
@@ -186,8 +203,22 @@ class BronzeService:
         self.vector_batch_size = vector_batch_size
         self.osm_selection = osm_selection
         self.osm_aoi = osm_aoi
+        self._osm_road_aoi = osm_road_aoi
+        self._osm_routing_aoi_dir = osm_routing_aoi_dir
         self.quality_policy = quality_policy or default_static_quality_policy()
         self.quarantine = quarantine or QuarantineRepository(writer)
+
+    @cached_property
+    def osm_road_aoi(self) -> OsmAoi | None:
+        if isinstance(self._osm_road_aoi, Path):
+            return load_osm_aoi(self._osm_road_aoi)
+        return self._osm_road_aoi
+
+    @cached_property
+    def osm_routing_aoi(self):
+        if self._osm_routing_aoi_dir is None:
+            raise ValueError("OSM routing AOI directory is not configured")
+        return load_routing_aoi(self._osm_routing_aoi_dir)
 
     def _record_evaluation_quarantine(
         self,
@@ -294,7 +325,12 @@ class BronzeService:
         if source_id == _OSM_SOURCE:
             if self.osm_selection is None or self.osm_aoi is None:
                 raise ValueError("OSM selection policy and exposure AOI are not configured")
-            return f"{parser_version}|osm:{self.osm_selection.version}|aoi:{self.osm_aoi.version}"
+            version = f"{parser_version}|osm:{self.osm_selection.version}|aoi:{self.osm_aoi.version}"
+            if parser_version == ROUTING_OSM_PARSER_VERSION:
+                version += f"|road_aoi:{self.osm_routing_aoi.version}"
+            elif self.osm_road_aoi is not None:
+                version += f"|road_aoi:{self.osm_road_aoi.version}"
+            return version
         return parser_version
 
     def _published_object_ids(
@@ -749,14 +785,27 @@ class BronzeService:
                     def checked_batches():
                         nonlocal checked_count, accepted_count, final_evaluation
                         if osm:
+                            scope = (
+                                self.osm_routing_aoi
+                                if parser_version == ROUTING_OSM_PARSER_VERSION else None
+                            )
                             batches = iter_osm_batches(
                                 local,
                                 object_id=object_id,
                                 run_id=run_id,
-                                parser_version=parser_version,
+                                parser_version=(
+                                    routing_osm_parser_version(scope.version)
+                                    if scope is not None else parser_version
+                                ),
                                 selection=self.osm_selection,
                                 aoi=self.osm_aoi.geometry,
                                 batch_size=self.vector_batch_size,
+                                road_aoi=(
+                                    self.osm_road_aoi.geometry
+                                    if scope is None and self.osm_road_aoi is not None
+                                    else None
+                                ),
+                                routing_aoi=scope.geometry if scope is not None else None,
                             )
                         else:
                             batches = iter_vector_batches(
@@ -1020,7 +1069,9 @@ class BronzeService:
                 "status": publish_status,
             }
         except DataQualityBlock:
-            if "table" in locals():
+            # A rejected OSM reparse of the same verified PBF must leave the
+            # previously published slice available. The replacement has rolled back.
+            if "table" in locals() and (source_id != _OSM_SOURCE or not checksum_valid):
                 self.writer.replace_object_partitions(
                     (self.bronze_namespace, table), {}, (object_id,)
                 )

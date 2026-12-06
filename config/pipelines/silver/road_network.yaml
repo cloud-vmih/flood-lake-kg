@@ -1,0 +1,33 @@
+pipeline_id: silver_road_network
+source_id: geofabrik_vietnam_snapshot
+input_table: bronze.osm_feature_raw
+source_object_table: meta.source_objects
+basin_table: silver.dim_basin
+network_scope: routing
+target_crs: EPSG:4326
+measurement_crs: EPSG:32648
+highway_classes:
+  - motorway
+  - motorway_link
+  - trunk
+  - trunk_link
+  - primary
+  - primary_link
+  - secondary
+  - secondary_link
+  - tertiary
+  - tertiary_link
+  - residential
+  - unclassified
+  - living_street
+  - service
+local_evidence_classes:
+  - track
+require_osm_node_refs: true
+coordinate_precision: 7
+speed_kmh_by_class: {}
+transform_version: road-tags-v2
+graph_version: road-osm-node-refs-v2
+geometry_processing_version: road-basin-overlay-v1
+contract_version: v1
+quality_policy_path: config/quality/silver_road_network.yaml

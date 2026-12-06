@@ -20,13 +20,17 @@ def test_static_bronze_policy_pins_parser_versions_and_enables_osm() -> None:
     assert config.batch_size("sonla_admin_2025") == 25
     assert config.batch_size("hydrobasins_v1c") == 1
     assert config.status("geofabrik_vietnam_snapshot") == "ready"
-    assert config.parser_version("geofabrik_vietnam_snapshot") == "v1"
+    assert config.parser_version("geofabrik_vietnam_snapshot") == "v3-routing-inputs"
     assert "geofabrik_vietnam_snapshot" in config.ready_source_ids()
     assert "hydrobasins_v1c" in config.ready_source_ids()
     assert "historical_flood_evidence_2020_2026" not in config.ready_source_ids()
     assert config.parser_version("hydrosheds_dir_15s_v11_as") == "hydrosheds-native-dir-v1"
     assert config.target_table("hydrosheds_dir_15s_v11_as") == "raster_coverage"
-    assert len(config.sources) == 11
+    assert config.target_table("hysogs250m") == "raster_coverage"
+    assert "hysogs250m" in config.ready_source_ids()
+    assert config.target_table("unep_wcmc_mountain_class_2002") == "raster_coverage"
+    assert "unep_wcmc_mountain_class_2002" in config.ready_source_ids()
+    assert len(config.sources) == 13
     assert config.rules is not None
     assert "business_key_unique" in config.rules
     assert config.rules["business_key_unique"]["severity"] == "fatal"

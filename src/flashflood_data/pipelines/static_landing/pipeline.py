@@ -317,6 +317,7 @@ class StaticSourceLandingService:
             staging_root=self.staging_root,
             run_id=run_id,
             paths=self.paths,
+            source_spec=spec,
         )
 
     def _restore_missing_remote_assets(self, source_id: str) -> None:

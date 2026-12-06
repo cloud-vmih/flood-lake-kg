@@ -4,7 +4,8 @@ from pathlib import Path
 import pytest
 
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
-from flashflood_data.pipelines.weather_ingest.models import WeatherWindow
+from flashflood_data.pipelines.weather_ingest.models import IngestWatermark, WeatherWindow
+from flashflood_data.pipelines.weather_ingest.planner import operational_start
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -48,7 +49,7 @@ def test_configs_cover_the_approved_dynamic_variables() -> None:
     assert standard.retention_class == "durable"
     assert standard.retention_days is None
     assert standard.task_batch_size == 24
-    assert standard.bronze_task_batch_size == 24
+    assert standard.bronze_task_batch_size == 96
     assert standard.max_objects_per_run == 2160
     assert standard.backfill_max_objects_per_run == 2160
     assert now.schedule == "7,37 * * * *"
@@ -97,7 +98,46 @@ def test_configs_cover_the_approved_dynamic_variables() -> None:
     assert era5.bronze_task_batch_size == 1
     assert ifs.retention_class == "transient_7d"
     assert ifs.retention_days == 7
+    assert ifs.max_objects_per_run == 4
     assert ifs.bronze_task_batch_size == 1
+
+
+def test_era5_config_switches_from_monthly_archive_to_daily_available_data() -> None:
+    era5 = load_weather_config(ROOT / "config/pipelines/weather/era5_land.yaml")
+
+    assert [(stream.stream_id, stream.chunking) for stream in era5.streams] == [
+        ("hourly_reanalysis", "calendar_month"),
+        ("hourly_recent", "calendar_day"),
+    ]
+    assert era5.streams[0].end_at == era5.streams[1].start_at == datetime(
+        2026, 10, 1, tzinfo=UTC
+    )
+    assert all(stream.availability_lag_minutes == 7200 for stream in era5.streams)
+    assert era5.streams[1].chunk_minutes == 1440
+
+
+def test_ifs_start_is_january_2026_even_with_an_older_cursor() -> None:
+    config = load_weather_config(ROOT / "config/pipelines/weather/ifs.yaml")
+    stream = config.streams[0]
+    cutoff = datetime(2026, 1, 1, tzinfo=UTC)
+    previous = IngestWatermark(
+        source_id=config.source_id,
+        product=stream.product,
+        stream_id=stream.stream_id,
+        spatial_scope_id="sonla-l12-h1",
+        cursor_time=datetime(2024, 3, 1, 6, tzinfo=UTC),
+        last_safe_end=cutoff,
+        last_run_id="previous",
+        status="gap",
+        updated_at=cutoff,
+    )
+
+    assert stream.start_at == cutoff
+    assert config.source_version == "ifs-hres-single-runs-v2"
+    assert operational_start(stream, None) == cutoff
+    assert operational_start(stream, previous) == cutoff
+    after_first_batch = previous.model_copy(update={"cursor_time": cutoff + timedelta(days=1)})
+    assert operational_start(stream, after_first_batch) == cutoff + timedelta(hours=12)
 
 
 def test_weather_window_rejects_naive_or_empty_ranges() -> None:

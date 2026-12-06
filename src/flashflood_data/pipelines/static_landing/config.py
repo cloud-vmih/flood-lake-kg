@@ -16,6 +16,7 @@ class LandingSourcePolicy(ImmutableModel):
     mode: Literal["individual", "shapefile_bundle", "hydro_subset_bundle"]
     filename_contains: str | None = None
     output_name: str | None = None
+    manual_only: bool = False
     selection: dict[str, object] = Field(default_factory=dict)
     settings_override: dict[str, object] = Field(default_factory=dict)
 
@@ -53,6 +54,14 @@ class StaticLandingConfig(ImmutableModel):
             if source.source_id == source_id:
                 return source
         raise KeyError(source_id)
+
+    def selected_source_ids(self, requested_source_id: str = "") -> tuple[str, ...]:
+        """Preserve the default source set and allow an explicit one-source run."""
+        if requested_source_id:
+            if requested_source_id not in {source.source_id for source in self.sources}:
+                raise ValueError(f"unknown static landing source: {requested_source_id}")
+            return (requested_source_id,)
+        return tuple(source.source_id for source in self.sources if not source.manual_only)
 
 
 def load_static_landing_config(path: Path) -> StaticLandingConfig:

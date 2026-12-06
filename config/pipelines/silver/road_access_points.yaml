@@ -1,0 +1,26 @@
+metric_crs: EPSG:32648
+max_distance_m: 100.0
+ambiguity_m: 3.0
+vehicle_osm_key: motorcar
+disallowed_access:
+  - "no"
+  - private
+candidate_highway_classes:
+  - motorway_link
+  - trunk_link
+  - primary
+  - primary_link
+  - secondary
+  - secondary_link
+  - tertiary
+  - tertiary_link
+  - residential
+  - unclassified
+  - living_street
+  - service
+  - track
+explicit_entry_highway_classes:
+  - motorway
+  - trunk
+# Optional repository-relative GeoJSON of surveyed gateways and verified facility sites.
+reviewed_points_path: null

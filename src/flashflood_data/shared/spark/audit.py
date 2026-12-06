@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
@@ -39,6 +39,7 @@ class SparkAuditRequest:
     retry_count: int = 0
     code_git_sha: str | None = None
     image_digest: str | None = None
+    build_metadata: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         strings = (
@@ -88,18 +89,14 @@ class SparkAudit:
         metrics: dict[str, object] = {
             "algorithm_version": request.algorithm_version,
             "build_signature": request.build_signature,
-            "output_snapshots": {
-                output.table: output.snapshot_id for output in outputs
-            },
+            "output_snapshots": {output.table: output.snapshot_id for output in outputs},
             "policy_id": request.policy_id,
         }
+        if request.build_metadata:
+            metrics["build_metadata"] = dict(request.build_metadata)
         if outcome_detail is not None:
             metrics["outcome_detail"] = outcome_detail
-        return json.dumps(
-            metrics,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        return json.dumps(metrics, sort_keys=True, separators=(",", ":"))
 
     def _run_row(
         self,
@@ -152,6 +149,7 @@ class SparkAudit:
         *,
         auxiliary_outputs: Sequence[PublishedSnapshot] = (),
         quality_rows: Sequence[Mapping[str, Any]] = (),
+        no_output: bool = False,
     ) -> None:
         published = tuple(outputs)
         auxiliary = tuple(auxiliary_outputs)
@@ -164,7 +162,9 @@ class SparkAudit:
         unexpected = tuple(
             table for table in by_table if table not in request.required_outputs
         )
-        if missing:
+        if no_output and (published or auxiliary or not request.build_metadata.get("outcome")):
+            raise ValueError("an empty Spark result requires an explicit outcome and no snapshots")
+        if missing and not no_output:
             raise ValueError(f"missing required outputs: {missing}")
         if unexpected or len(by_table) != len(published):
             raise ValueError("published output tables must be unique and declared")
@@ -235,7 +235,8 @@ class SparkAudit:
             for object_id in request.input_object_ids
             for output in (*published, *auxiliary)
         )
-        self.meta.record_lineages(snapshot_lineages + object_lineages)
+        if snapshot_lineages or object_lineages:
+            self.meta.record_lineages(snapshot_lineages + object_lineages)
         self.meta.record_run(
             self._run_row(
                 request,

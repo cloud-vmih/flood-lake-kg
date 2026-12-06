@@ -135,10 +135,11 @@ def test_airflow_mounts_code_read_only_and_state_under_dataset() -> None:
 def test_airflow_has_project_data_config_and_staging_mounts() -> None:
     for name in ("airflow-api-server", "airflow-scheduler", "airflow-dag-processor"):
         volumes = services()[name]["volumes"]
-        assert "./dataset:/opt/flashflood/dataset:Z" in volumes
-        assert "./config:/opt/flashflood/config:ro,Z" in volumes
+        assert "./src:/opt/flashflood/src:ro,z" in volumes
+        assert "./dataset:/opt/flashflood/dataset:z" in volumes
+        assert "./config:/opt/flashflood/config:ro,z" in volumes
         assert (
-            "${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:Z"
+            "${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:z"
             in volumes
         )
 

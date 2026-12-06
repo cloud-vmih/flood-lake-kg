@@ -2,6 +2,13 @@
 
 import pyarrow as pa
 
+from flashflood_data.shared.gold_assessment_tables import GOLD_ASSESSMENT_SCHEMAS
+from flashflood_data.shared.road_tables import (
+    ACCESS_SCHEMAS,
+    GOLD_ROAD_SCHEMAS,
+    PROFILE_SCHEMAS,
+    ROAD_STATUS_SCHEMAS,
+)
 from flashflood_data.storage.iceberg import source_objects_arrow_schema
 
 _TYPES = {
@@ -41,6 +48,7 @@ BRONZE_KEYS: dict[str, tuple[str, ...]] = {
     "raster_coverage": ("band_or_layer",),
     "historical_event_raw": ("source_record_id",),
     "news_article_raw": ("article_key",),
+    "road_status_raw": ("source_row_number",),
     "weather_raster_slice": (
         "source_grid_version",
         "spatial_scope_id",
@@ -64,6 +72,11 @@ def _schema(definition: str) -> pa.Schema:
 
 
 _DEFINITIONS = {
+    **GOLD_ASSESSMENT_SCHEMAS,
+    **GOLD_ROAD_SCHEMAS,
+    **ROAD_STATUS_SCHEMAS,
+    **ACCESS_SCHEMAS,
+    **PROFILE_SCHEMAS,
     ("meta", "source_registry"): """
         source_id string !
         source_version string !
@@ -277,6 +290,7 @@ _DEFINITIONS = {
         ingest_run_id string !
         parser_version string !
         quality_status string !
+        osm_node_refs list_long ?
     """,
     ("bronze", "raster_coverage"): """
         object_id string !
@@ -499,6 +513,100 @@ _DEFINITIONS = {
         quality_status string !
         source_object_id string !
     """,
+    ("silver", "dim_river_reach"): """
+        river_reach_id string !
+        river_version string !
+        geometry_wkb binary !
+        crs string !
+        hydrorivers_id string ?
+        osm_way_id string ?
+        river_name string ?
+        stream_order int ?
+        length_km double !
+        upstream_node_id string ?
+        downstream_node_id string ?
+        source_object_id string !
+    """,
+    ("silver", "river_reach_edge"): """
+        river_version string !
+        upstream_reach_id string !
+        downstream_reach_id string ?
+        topology_version string !
+        length_km double ?
+        elevation_drop_m double ?
+        channel_slope_m_m double ?
+        quality_status string !
+        dem_path_length_m double ?
+        hydraulic_method string ?
+        hydraulic_quality_status string ?
+        hydraulic_reason_code string ?
+        hydrology_artifact_id string ?
+    """,
+    ("silver", "river_basin"): """
+        river_reach_id string !
+        river_version string !
+        basin_id string !
+        basin_version string !
+        geometry_processing_version string !
+        length_inside_km double !
+        intersection_ratio double !
+        spatial_relation string !
+        quality_status string !
+    """,
+    ("silver", "dim_road_node"): """
+        road_node_id string !
+        road_version string !
+        osm_node_id long ?
+        geometry_wkb binary !
+        crs string !
+        elevation_m double ?
+        node_type string !
+        source_object_id string !
+    """,
+    ("silver", "dim_road_edge"): """
+        road_edge_id string !
+        road_version string !
+        from_node_id string !
+        to_node_id string !
+        osm_way_id long ?
+        geometry_wkb binary !
+        crs string !
+        length_m double !
+        base_travel_time_s double ?
+        oneway boolean !
+        highway_class string ?
+        surface string ?
+        bridge boolean ?
+        tunnel boolean ?
+        ford boolean ?
+        osm_layer string ?
+        source_object_id string !
+    """,
+    ("silver", "road_basin"): """
+        road_edge_id string !
+        road_version string !
+        basin_id string !
+        basin_version string !
+        geometry_processing_version string !
+        length_inside_m double !
+        intersection_ratio double !
+        quality_status string !
+    """,
+    ("silver", "river_crossing"): """
+        crossing_id string !
+        road_edge_id string !
+        road_version string !
+        river_reach_id string ?
+        river_version string !
+        crossing_type string !
+        geometry_wkb binary !
+        crs string !
+        deck_height_m double ?
+        geometry_processing_version string !
+        quality_status string !
+        waterway_osm_id string ?
+        waterway_object_id string ?
+    """,
     ("meta", "derived_objects"): """
         object_id string !
         object_uri string !
@@ -512,6 +620,25 @@ _DEFINITIONS = {
         role string !
         input_object_ids_json string !
         pipeline_run_id string !
+    """,
+    ("silver", "basin_curve_number"): """
+        basin_id string !
+        basin_version string !
+        cn_build_version string !
+        build_scope string !
+        cn_i double ?
+        cn_ii double ?
+        cn_iii double ?
+        basin_area_km2 double !
+        mapped_area_km2 double !
+        coverage_fraction double !
+        composition_json json !
+        lookup_version string !
+        method_version string !
+        hsg_object_id string !
+        worldcover_object_ids list_string !
+        pipeline_run_id string !
+        quality_status string !
     """,
     ("silver", "basin_static_feature"): """
         basin_id string !
@@ -646,6 +773,41 @@ _DEFINITIONS = {
         resolution_y double !
         crs string !
         scope_ids list_string !
+    """,
+    ("silver", "grid_basin_weight"): """
+        source_id string !
+        source_grid_version string !
+        source_grid_id string !
+        basin_id string !
+        basin_version string !
+        geometry_processing_version string !
+        intersection_area_m2 double !
+        weight_by_basin double !
+        weight_by_grid double !
+        quality_status string !
+    """,
+    ("silver", "basin_weather_value"): """
+        business_key_hash string !
+        basin_id string !
+        basin_version string !
+        source_id string !
+        source_product string !
+        source_grid_version string !
+        source_slice_id string !
+        source_cycle_id string !
+        model_run_time timestamp ?
+        valid_time timestamp !
+        window_start timestamp !
+        window_end timestamp !
+        variable string !
+        vertical_level string !
+        value double ?
+        unit string !
+        value_kind string !
+        source_revision int !
+        available_at timestamp !
+        valid_coverage_fraction double !
+        quality_flags_json json !
     """,
 }
 

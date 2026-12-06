@@ -7,6 +7,7 @@ import os
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -32,6 +33,7 @@ from flashflood_data.storage.http.errors import (
     DownloadFailed,
     ExistingAssetConflict,
     PayloadMismatch,
+    UnexpectedPayload,
 )
 from flashflood_data.storage.http.errors import (
     RangeBodyMismatch as _RangeBodyMismatch,
@@ -85,11 +87,20 @@ class HttpFetcher(ResumeMixin, TransferMixin, QuarantineMixin):
         self.environment = environment
         self.logger = logger or logging.getLogger(__name__)
         self.logger.addFilter(SecretRedactionFilter(environment))
+        http_logger = logging.getLogger("httpx")
+        if not any(isinstance(item, SecretRedactionFilter) for item in http_logger.filters):
+            http_logger.addFilter(SecretRedactionFilter())
 
     def fetch(
-        self, remote: RemoteAsset, run_id: str, *, headers: dict[str, str] | None = None
+        self,
+        remote: RemoteAsset,
+        run_id: str,
+        *,
+        headers: dict[str, str] | None = None,
+        validate_payload: Callable[[Path], bool] | None = None,
+        minimum_free_bytes: int | None = None,
     ) -> AssetRecord:
-        """Fetch *remote* into its immutable dataset-relative target."""
+        """Fetch an immutable asset and optionally validate it before publication."""
         final_path = self._target_path(remote)
         size_bound = (
             remote.expected_size
@@ -98,7 +109,10 @@ class HttpFetcher(ResumeMixin, TransferMixin, QuarantineMixin):
         )
         if size_bound is None:
             raise BudgetRejected("missing_download_size_bound")
-        decision = self.budget.preflight(
+        budget = self.budget
+        if minimum_free_bytes is not None:
+            budget = replace(budget, minimum_free_bytes=minimum_free_bytes)
+        decision = budget.preflight(
             new_bytes=size_bound,
             temporary_bytes=size_bound,
         )
@@ -106,39 +120,48 @@ class HttpFetcher(ResumeMixin, TransferMixin, QuarantineMixin):
             raise BudgetRejected(decision.reason)
 
         with self._target_lock(remote):
-            return self._fetch_locked(remote, run_id, final_path, size_bound, headers or {})
+            return self._fetch_locked(
+                remote, run_id, final_path, size_bound, headers or {}, validate_payload
+            )
 
     def adopt_local(
         self,
         remote: RemoteAsset,
         run_id: str,
         validator: Callable[[Path], ValidationResult],
+        *,
+        recover_failed: bool = False,
     ) -> AssetRecord | None:
-        """Catalogue an uncatalogued expected-path payload after adapter validation."""
+        """Catalogue a verified local payload, optionally recovering a failed acquisition."""
         lexical_path = self.paths.dataset / remote.target_relative_path
         final_path = self._target_path(remote)
         if not final_path.is_file() or lexical_path.is_symlink():
             return None
         with self._target_lock(remote):
             try:
-                self.catalog.get(remote.asset_id)
+                current = self.catalog.get(remote.asset_id)
             except KeyError:
-                actual_size = final_path.stat().st_size
-                if remote.expected_size is not None:
-                    if actual_size != remote.expected_size:
-                        return None
-                elif (
-                    remote.budget_size_bytes is None
-                    or actual_size > remote.budget_size_bytes
-                ):
+                current = None
+            if current is not None and (
+                not recover_failed
+                or current.status not in {AssetStatus.FAILED, AssetStatus.STALE}
+                or not self._catalog_identity_matches(current, remote, final_path)
+            ):
+                return None
+            actual_size = final_path.stat().st_size
+            if remote.expected_size is not None:
+                if actual_size != remote.expected_size:
                     return None
-                if not validator(final_path).passed:
-                    return None
-                actual_checksum = sha256_file(final_path)
-                if remote.expected_checksum is not None and not hmac.compare_digest(
-                    actual_checksum, remote.expected_checksum.lower()
-                ):
-                    return None
+            elif remote.budget_size_bytes is None or actual_size > remote.budget_size_bytes:
+                return None
+            if not validator(final_path).passed:
+                return None
+            actual_checksum = sha256_file(final_path)
+            if remote.expected_checksum is not None and not hmac.compare_digest(
+                actual_checksum, remote.expected_checksum.lower()
+            ):
+                return None
+            if current is None:
                 discovered = self._record(
                     remote,
                     final_path,
@@ -148,10 +171,11 @@ class HttpFetcher(ResumeMixin, TransferMixin, QuarantineMixin):
                     checksum=actual_checksum,
                 )
                 self.catalog.upsert(discovered)
-                self.catalog.transition(remote.asset_id, AssetStatus.FETCHING)
-                self.catalog.transition(remote.asset_id, AssetStatus.FETCHED)
-                return self.catalog.transition(remote.asset_id, AssetStatus.VALIDATED)
-            return None
+            self.catalog.transition(remote.asset_id, AssetStatus.FETCHING)
+            self._finish_catalog(
+                remote, final_path, run_id, _VerifiedPayload(actual_size, actual_checksum)
+            )
+            return self.catalog.transition(remote.asset_id, AssetStatus.VALIDATED)
 
     def _fetch_locked(
         self,
@@ -160,6 +184,7 @@ class HttpFetcher(ResumeMixin, TransferMixin, QuarantineMixin):
         final_path: Path,
         size_bound: int,
         headers: dict[str, str],
+        validate_payload: Callable[[Path], bool] | None,
     ) -> AssetRecord:
         self._read_resume_state(self._resume_state_path(remote))
         existing = self._existing_record(remote, final_path, run_id)
@@ -175,12 +200,16 @@ class HttpFetcher(ResumeMixin, TransferMixin, QuarantineMixin):
                 retry_after = self._download_attempt(remote, partial, size_bound, headers)
                 if retry_after is not None:
                     raise _RetryableStatus(retry_after[0], retry_after[1])
+                if validate_payload is not None and not validate_payload(partial):
+                    raise UnexpectedPayload(f"unexpected payload: {remote.asset_id}")
                 verified = self._verify_or_quarantine(partial, remote, run_id)
                 self._write_verified_state(remote, verified)
                 self._publish_without_overwrite(partial, final_path)
                 published = True
                 record = self._finish_catalog(remote, final_path, run_id, verified)
                 self._cleanup_success(remote, partial)
+                if validate_payload is not None:
+                    record = self.catalog.transition(remote.asset_id, AssetStatus.VALIDATED)
                 return record
             except (httpx.TimeoutException, httpx.NetworkError, _RetryableStatus) as exc:
                 if attempt == self.max_attempts:
@@ -205,6 +234,9 @@ class HttpFetcher(ResumeMixin, TransferMixin, QuarantineMixin):
                 raise DownloadFailed(f"download failed: {remote.asset_id}") from exc
             except PayloadMismatch:
                 raise
+            except UnexpectedPayload:
+                self._discard_and_mark_failed(remote, partial, "unexpected_payload")
+                raise
             except _BoundExceeded:
                 self._quarantine(partial, remote, run_id, "budget_size_exceeded")
                 raise AssertionError("unreachable")
@@ -225,13 +257,6 @@ class HttpFetcher(ResumeMixin, TransferMixin, QuarantineMixin):
                 self._discard_and_mark_failed(remote, partial, "download_error")
                 raise DownloadFailed(f"download failed: {remote.asset_id}") from exc
         raise AssertionError("unreachable")
-
-
-
-
-
-
-
 
     def _existing_record(
         self, remote: RemoteAsset, final_path: Path, run_id: str
@@ -381,29 +406,6 @@ class HttpFetcher(ResumeMixin, TransferMixin, QuarantineMixin):
             and record.source_valid_time == remote.source_valid_time
             and record.kind is AssetKind.RAW
         )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     def _finish_catalog(
         self,

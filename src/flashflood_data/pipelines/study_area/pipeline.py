@@ -21,7 +21,10 @@ from flashflood_data.pipelines.static_landing.adapters.registry import (
 )
 from flashflood_data.pipelines.static_landing.config import load_static_landing_config
 from flashflood_data.pipelines.study_area.aoi import build_study_areas, write_study_areas
-from flashflood_data.pipelines.study_area.hydro import select_basins_with_upstream
+from flashflood_data.pipelines.study_area.hydro import (
+    merge_required_basins,
+    select_basins_with_upstream,
+)
 from flashflood_data.shared.storage_budget import StorageBudget
 from flashflood_data.storage.http import HttpFetcher
 
@@ -82,14 +85,9 @@ class StudyAreaPipeline:
         for source_id in _ADMIN_SOURCES:
             policy = landing_config.source(source_id)
             base_spec = source_specs[source_id]
-            records = acquire_validated_assets(
-                policy, base_spec, context, self.fetcher
-            )
+            records = acquire_validated_assets(policy, base_spec, context, self.fetcher)
             spec = base_spec.model_copy(
-                update={
-                    "settings": dict(base_spec.settings)
-                    | dict(policy.settings_override)
-                }
+                update={"settings": dict(base_spec.settings) | dict(policy.settings_override)}
             )
             build_adapter(spec).harmonize(context, list(records))
 
@@ -106,9 +104,7 @@ class StudyAreaPipeline:
         try:
             self._ensure_admin_inputs(run_id)
             core_path = self.paths.harmonized / "aoi" / "core_aoi.geoparquet"
-            vietnam_path = (
-                self.paths.harmonized / "admin" / "vietnam_boundary.geoparquet"
-            )
+            vietnam_path = self.paths.harmonized / "admin" / "vietnam_boundary.geoparquet"
             core_layer = gpd.read_parquet(core_path)
             vietnam_layer = gpd.read_parquet(vietnam_path).to_crs(core_layer.crs)
             if core_layer.empty or vietnam_layer.empty or core_layer.crs is None:
@@ -117,25 +113,22 @@ class StudyAreaPipeline:
             vietnam = vietnam_layer.geometry.union_all()
             level = self.study_area.hydrobasins_level
             basin_path = (
-                self.paths.dataset
-                / "hybas_as_lev01-12_v1c"
-                / f"hybas_as_lev{level:02d}_v1c.shp"
+                self.paths.dataset / "hybas_as_lev01-12_v1c" / f"hybas_as_lev{level:02d}_v1c.shp"
             )
             basins = gpd.read_file(basin_path)
-            selected = select_basins_with_upstream(
-                basins, core, hops=self.study_area.upstream_hops
-            )
+            selected = select_basins_with_upstream(basins, core, hops=self.study_area.upstream_hops)
             vietnam_selected = select_basins_with_upstream(
                 basins, vietnam, hops=self.study_area.upstream_hops
             )
-            areas = build_study_areas(
-                core, selected, vietnam, vietnam_selected, self.study_area
-            )
+            vietnam_selected = merge_required_basins(vietnam_selected, selected)
+            areas = build_study_areas(core, selected, vietnam, vietnam_selected, self.study_area)
             outputs = write_study_areas(
                 areas,
                 self.paths.harmonized / "aoi",
                 self.study_area.storage_crs,
                 include_core=False,
+                local_basin_ids=tuple(int(value) for value in selected.HYBAS_ID),
+                national_basin_ids=tuple(int(value) for value in vietnam_selected.HYBAS_ID),
             )
         except Exception:
             self.catalog.end_run(run_id, "failed", datetime.now(UTC))

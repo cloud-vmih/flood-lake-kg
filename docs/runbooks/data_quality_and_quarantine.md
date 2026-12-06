@@ -2,6 +2,8 @@
 
 Tài liệu này dùng khi Landing, Bronze hoặc migration báo `failed_data_quality`,
 `succeeded_with_warning`, có row trong `quarantine.*`, hoặc cần kiểm tra dữ liệu Bronze cũ.
+Xem [bảng DQ theo nguồn](../data_quality_by_source.vi.md) để tra rule, ngưỡng và
+cách xử lý cụ thể ở Bronze và Silver.
 
 ## 1. Ý nghĩa trạng thái
 
@@ -117,6 +119,37 @@ chỉ lưu structured evidence; payload staging lớn không được sao chép 
   xóa slice Bronze cũ theo policy và được ghi quarantine.
 - Khi coordinator dừng sau target commit nhưng trước Meta, chạy lại cùng identity để repair Meta;
   writer so sánh nội dung và không tạo business key trùng.
+
+### GSMaP thiếu ô ở Silver
+
+Backfill thường và incremental ghi từng lát GSMaP bị loại vào
+`quarantine.rejected_rows`. Lịch sử từ các run đã ghi vẫn có thể dùng để tra cứu.
+
+```sql
+SELECT q.rejected_at,
+       q.input_snapshot_id,
+       json_extract_scalar(q.record_json, '$.slice_id') AS slice_id,
+       json_extract_scalar(q.record_json, '$.object_id') AS object_id,
+       json_extract_scalar(q.record_json, '$.source_product') AS source_product,
+       json_extract_scalar(q.record_json, '$.window_start') AS window_start_utc,
+       json_extract_scalar(q.record_json, '$.window_end') AS window_end_utc,
+       json_extract(q.record_json, '$.missing_cell_indices') AS missing_cell_indices
+FROM lakehouse.quarantine.rejected_rows q
+WHERE q.layer = 'silver'
+  AND q.target_dataset_id = 'silver.basin_weather_value'
+  AND contains(q.rule_ids, 'weather_missing_required_cells')
+ORDER BY q.rejected_at DESC
+LIMIT 100;
+```
+
+Đối chiếu phạm vi thiếu với [runbook repair AOI](aoi_coverage_repair.md).
+Dùng campaign GSMaP đang có nếu phạm vi đó đã nằm trong campaign. Bật
+`WEATHER_INCREMENTAL_ENABLED=true` trước khi chạy batch repair để Bronze phát
+manifest khi ghi revision đủ ô. DAG `silver_weather_incremental` dùng manifest
+đó để xử lý các window thay đổi. Nếu batch repair không phát manifest, dùng mục
+[Repair Silver theo tháng](aoi_coverage_repair.md#7-repair-silver-theo-tháng) với
+plan đã xác minh. Dòng quarantine cũ là bằng chứng về snapshot đã bị lỗi. Kiểm
+tra revision mới trong Bronze và manifest Silver để xác nhận window đã được bù.
 
 ## 6. Smoke test
 

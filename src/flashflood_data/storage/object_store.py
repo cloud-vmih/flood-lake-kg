@@ -81,6 +81,13 @@ class PyArrowS3ObjectStore:
     def exists(self, key: str) -> bool:
         return self.filesystem.get_file_info(key).type is fs.FileType.File
 
+    def list_files(self, prefix: str) -> tuple[str, ...]:
+        selector = fs.FileSelector(_validated_key(prefix), allow_not_found=True)
+        return tuple(sorted(
+            info.path for info in self.filesystem.get_file_info(selector)
+            if info.type is fs.FileType.File
+        ))
+
     def size(self, key: str) -> int:
         info = self.filesystem.get_file_info(key)
         if info.type is not fs.FileType.File:

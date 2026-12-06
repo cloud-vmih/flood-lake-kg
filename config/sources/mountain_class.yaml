@@ -1,0 +1,19 @@
+sources:
+  - source_id: unep_wcmc_mountain_class_2002
+    adapter: mountain_class
+    version: "2002"
+    license_id: UNEP-WCMC-General-Data-License
+    settings:
+      source_url: https://resources.unep-wcmc.org/products/9613e454c5b54b2b85627ca6c8a658d5
+      # Stage the official 2002 class layer as a GeoTIFF and pin its SHA-256 in
+      # MountainClasses.tif.sha256. Preserve native codes, grid and missing-data semantics.
+      staged_relative_path: raw/_cache/unep_wcmc_mountain_class_2002/MountainClasses.tif
+      class_codes:
+        0: outside_mountains
+        1: elevation_at_least_4500m
+        2: elevation_3500_to_4500m
+        3: elevation_2500_to_3500m
+        4: elevation_1500_to_2500m_with_slope
+        5: elevation_1000_to_1500m_with_slope_or_relief
+        6: elevation_300_to_1000m_with_relief
+        7: inner_mountain_area

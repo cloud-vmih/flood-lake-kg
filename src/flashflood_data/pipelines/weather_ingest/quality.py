@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 
+from flashflood_data.pipelines.weather_ingest.ifs_live import (
+    ifs_day_bounds,
+    ifs_day_contains,
+    ifs_forecast_hour,
+    ifs_requested_day_hours,
+)
 from flashflood_data.shared.quality import (
     QualityEvaluation,
     QualityFinding,
@@ -28,6 +35,7 @@ def default_weather_quality_policy() -> QualityPolicy:
     severities = {
         "object_checksum": "fatal",
         "object_readable": "fatal",
+        "object_required_variables": "fatal",
         "nonempty_weather_parse": "fatal",
         "parallel_array_lengths": "fatal",
         "source_grid_complete": "fatal",
@@ -148,6 +156,62 @@ def evaluate_weather_slices(
             accepted_rows=(), rejected_rows=(), findings=findings, input_row_count=0
         )
 
+    required_variables = set(map(str, context.get("required_variables", ())))
+    if required_variables:
+        variables_by_time = defaultdict(set)
+        for row in rows:
+            variables_by_time[row.get("valid_time")].add(str(row.get("variable")))
+        observed: dict[str, object] = {
+            "variables": sorted({str(row.get("variable")) for row in rows}),
+        }
+        expected: dict[str, object] = {"variables": sorted(required_variables)}
+        live_options = context.get("ifs_live_options")
+        if isinstance(live_options, Mapping):
+            bounds = ifs_day_bounds(live_options)
+            if bounds is None:
+                raise ValueError("IFS live quality requires target day bounds")
+            cycle = ifs_forecast_hour(context.get("ifs_live_cycle"))
+            required_by_time = {}
+            for hour in ifs_requested_day_hours(live_options, bounds, cycle):
+                variables = {
+                    variable for variable in required_variables
+                    if ifs_day_contains(variable, hour, bounds, cycle)
+                }
+                if variables:
+                    required_by_time[hour] = variables
+            passed = required_by_time == variables_by_time
+            observed["hour_count"] = len(variables_by_time)
+            expected["hour_count"] = len(required_by_time)
+        else:
+            passed = all(required_variables <= present for present in variables_by_time.values())
+        findings.append(
+            _finding(
+                policy,
+                "object_required_variables",
+                passed=passed,
+                scope_key=object_id,
+                observed=observed,
+                expected=expected,
+                default_severity="fatal",
+            )
+        )
+    digest = context.get("cell_selection_digest")
+    if digest is not None:
+        from flashflood_data.pipelines.weather_ingest.grids import cell_selection_digest
+
+        actual = cell_selection_digest(str(context.get("source_grid_version")), allowed_indices)
+        findings.append(
+            _finding(
+                policy,
+                "source_grid_complete",
+                passed=digest == actual,
+                scope_key=object_id,
+                observed={"cell_selection_digest": actual},
+                expected={"cell_selection_digest": digest},
+                default_severity="fatal",
+            )
+        )
+
     tolerance = float(policy.defaults.get("negative_flux_tolerance", 1.0e-6))
     maximum_null_ratio = float(policy.defaults.get("maximum_null_cell_ratio", 0.05))
     for source_row in rows:
@@ -170,9 +234,7 @@ def evaluate_weather_slices(
             )
         )
         grid_complete = (
-            arrays_aligned
-            and len(indices) == len(set(indices))
-            and set(indices) == allowed_indices
+            arrays_aligned and len(indices) == len(set(indices)) and set(indices) == allowed_indices
         )
         row_findings.append(
             _finding(

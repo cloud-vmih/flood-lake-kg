@@ -84,4 +84,3 @@ def build_execution_plan(
         snapshots=pinned,
         batches=batches,
     )
-    

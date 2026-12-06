@@ -1,0 +1,254 @@
+"""Prepare bounded Silver inputs and score retrospective 3-hour Gold windows."""
+
+import json
+import os
+import traceback
+from datetime import datetime, timedelta, timezone
+from functools import partial
+from hashlib import sha256
+from itertools import groupby
+from pathlib import Path
+
+from flashflood_data.pipelines.gold_basin_flood_assessment.config import AssessmentConfig
+from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
+    BASIN,
+    CURVE_NUMBER,
+    INPUTS,
+    JOB,
+    STAGING_NAMESPACE,
+    WEATHER,
+    AssessmentRequest,
+)
+from flashflood_data.shared.spark.manifest import put_json_manifest
+from flashflood_data.shared.spark.models import SparkApplicationResult, load_spark_runtime_config
+from flashflood_data.shared.spark.parquet_staging import (
+    CHECKPOINT_ROOT,
+    read_dataset,
+    write_dataset,
+)
+from flashflood_data.shared.spark.session import build_spark_session
+from flashflood_data.shared.spark.snapshots import SparkSnapshotManager
+
+STAGE_INPUTS = "stage_weather_windows"
+STAGE_COMPUTE = "compute_assessment"
+_RUNTIME_CONFIG = Path("/opt/flashflood/config/spark/local.yaml")
+_UTC = timezone.utc  # noqa: UP017 - Spark workers use Python 3.10.
+_EPOCH = datetime(1970, 1, 1, tzinfo=_UTC)
+_BASIN_KEYS = ("basin_id", "basin_version")
+_CN_FIELDS = ("cn_ii", "cn_build_version", "cn_coverage_fraction", "cn_quality_status")
+_WEATHER_TIME_FIELDS = (
+    "window_start", "window_end", "valid_time", "available_at", "model_run_time",
+)
+
+
+def _plan_from_request(request):
+    if request.pipeline != JOB or len(request.arguments) != 2:
+        raise ValueError("invalid Gold assessment Spark request")
+    stage, payload = request.arguments
+    if stage not in (STAGE_INPUTS, STAGE_COMPUTE):
+        raise ValueError(f"unknown Gold assessment Spark stage: {stage}")
+    plan = json.loads(payload)
+    pins = {pin.table: pin for pin in request.snapshots}
+    if (
+        len(request.snapshots) != len(INPUTS)
+        or set(pins) != set(INPUTS)
+        or plan["pins"] != {name: pin.snapshot_id for name, pin in pins.items()}
+    ):
+        raise ValueError("Gold assessment Spark plan snapshot pins do not match its request")
+    basins = plan["basin_ids"]
+    if not basins or len(set(basins)) != len(basins):
+        raise ValueError("Gold assessment Spark plan needs unique basin IDs")
+    previous = plan.get("previous")
+    if stage == STAGE_COMPUTE:
+        if (
+            not isinstance(previous, dict)
+            or previous.get("stage") != STAGE_INPUTS
+            or set(previous.get("datasets", {})) != {"basins", "weather"}
+        ):
+            raise ValueError("Gold compute requires a completed weather staging receipt")
+    elif previous is not None:
+        raise ValueError("Gold weather staging does not consume a previous stage")
+    return (
+        stage,
+        plan,
+        pins,
+        AssessmentRequest.model_validate(plan["request"]),
+        AssessmentConfig.model_validate(plan["config"]),
+    )
+
+
+def _stage_frames(spark, manager, pins, plan, request, config):
+    from pyspark.sql import functions as F
+
+    from flashflood_data.pipelines.gold_basin_flood_assessment.inputs import (
+        select_weather_intervals,
+    )
+
+    allowed_ids = tuple(plan["basin_ids"])
+    basin_version = plan["basin_version"]
+    basins = (
+        manager.read(spark, pins[BASIN])
+        .where(
+            (F.col("basin_version") == basin_version)
+            & (F.col("hydrobasins_level") == 12)
+            & F.col("basin_id").isin(*allowed_ids)
+        )
+        .select(*_BASIN_KEYS)
+    )
+    cn = manager.read(spark, pins[CURVE_NUMBER]).where(
+        (F.col("basin_version") == basin_version)
+        & (F.col("cn_build_version") == plan["cn_build_version"])
+        & F.col("basin_id").isin(*allowed_ids)
+    )
+    usable_cn = (
+        F.col("coverage_fraction").between(config.minimum_cn_coverage, 1.0)
+        & (F.col("cn_ii") > 0)
+        & (F.col("cn_ii") <= 100.0)
+        & F.col("quality_status").isin("passed", "warning")
+    )
+    cn = cn.select(
+        *_BASIN_KEYS,
+        "cn_build_version",
+        F.when(usable_cn, F.col("cn_ii")).alias("cn_ii"),
+        F.col("coverage_fraction").alias("cn_coverage_fraction"),
+        F.col("quality_status").alias("cn_quality_status"),
+    )
+    basin_inputs = basins.join(cn, list(_BASIN_KEYS), "left")
+    counts = basin_inputs.agg(
+        F.count("*").alias("rows"), F.countDistinct("basin_id").alias("ids"),
+    ).first()
+    if counts.rows != len(allowed_ids) or counts.ids != len(allowed_ids):
+        raise ValueError("pinned Gold Basin and CN snapshots do not contain the planned grain")
+
+    weather = manager.read(spark, pins[WEATHER]).where(
+        (F.col("basin_version") == basin_version) & F.col("basin_id").isin(*allowed_ids)
+    )
+    weather = select_weather_intervals(
+        weather,
+        warmup_start=request.warmup_start,
+        end=request.end,
+        as_of_time=request.as_of_time,
+        min_valid_coverage_fraction=config.minimum_weather_coverage,
+        allow_era5_precipitation_fallback=config.allow_era5_precipitation_fallback,
+    )
+    return {"basins": basin_inputs, "weather": weather}
+
+
+def _json_datetime(value: object) -> str:
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Gold assessment output timestamps must be timezone aware")
+        return value.astimezone(_UTC).isoformat()
+    raise TypeError(f"cannot encode Gold assessment value of type {type(value).__name__}")
+
+
+def _score_partition(items, *, targets, dry_gap_hours, initial_abstraction_ratio):
+    from flashflood_data.pipelines.gold_basin_flood_assessment.scoring import score_basin
+
+    for _, chunk in groupby(items, key=lambda row: row.basin_id):
+        weather = []
+        for item in chunk:
+            row = item.asDict(recursive=True)
+            basin = {field: row.pop(field) for field in _CN_FIELDS}
+            basin.update({field: row[field] for field in _BASIN_KEYS})
+            if row["variable"] is not None:
+                for field in _WEATHER_TIME_FIELDS:
+                    instant = row[field]
+                    row[field] = None if instant is None else _EPOCH + timedelta(microseconds=instant)
+                weather.append(row)
+        outputs = score_basin(
+            basin,
+            weather,
+            targets,
+            dry_gap_hours=dry_gap_hours,
+            initial_abstraction_ratio=initial_abstraction_ratio,
+        )
+        for row in outputs:
+            yield (json.dumps(row, default=_json_datetime, sort_keys=True, allow_nan=False),)
+
+
+def _compute_frame(spark, basins, weather, request, config):
+    from pyspark.sql import functions as F
+
+    # Spark's Python timestamp converter uses the worker process timezone.
+    # Carry UTC epoch microseconds across that boundary instead.
+    weather = weather.withColumns({field: F.unix_micros(field) for field in _WEATHER_TIME_FIELDS})
+    ordered = (
+        basins.join(weather, list(_BASIN_KEYS), "left")
+        .repartition("basin_id")
+        .sortWithinPartitions("basin_id", "window_start", "variable", "source_slice_id")
+    )
+    payloads = ordered.rdd.mapPartitions(
+        partial(
+            _score_partition,
+            targets=request.targets,
+            dry_gap_hours=config.dry_gap_hours,
+            initial_abstraction_ratio=config.initial_abstraction_ratio,
+        )
+    )
+    return spark.createDataFrame(payloads, "payload_json string")
+
+
+def execute_stage(spark, manager, request, *, checkpoint_root=CHECKPOINT_ROOT):
+    stage, plan, pins, assessment_request, config = _plan_from_request(request)
+    if stage == STAGE_INPUTS:
+        frames = _stage_frames(spark, manager, pins, plan, assessment_request, config)
+    else:
+        inputs = {
+            name: read_dataset(
+                spark, checkpoint_root, request.build_signature, STAGE_INPUTS, name, receipt,
+                namespace=STAGING_NAMESPACE,
+            )
+            for name, receipt in plan["previous"]["datasets"].items()
+        }
+        frames = {
+            "assessments": _compute_frame(
+                spark, inputs["basins"], inputs["weather"], assessment_request, config,
+            ),
+        }
+    receipts = {
+        name: write_dataset(
+            frame, checkpoint_root, request.build_signature, stage, name, namespace=STAGING_NAMESPACE,
+        )
+        for name, frame in frames.items()
+    }
+    return {
+        "request_checksum": sha256(request.to_json().encode()).hexdigest(),
+        "stage": stage,
+        "datasets": receipts,
+    }
+
+
+def run(request) -> SparkApplicationResult:
+    spark = None
+    try:
+        runtime = load_spark_runtime_config(_RUNTIME_CONFIG)
+        spark = build_spark_session(
+            request.application_id,
+            config=runtime,
+            pipeline=request.pipeline,
+            pipeline_run_id=request.pipeline_run_id,
+            build_signature=request.build_signature,
+        )
+        receipt = execute_stage(spark, SparkSnapshotManager(runtime.catalog_name), request)
+        put_json_manifest(
+            request.output_manifest_uri,
+            json.dumps(receipt, sort_keys=True, separators=(",", ":"), allow_nan=False),
+            now=datetime.now(_UTC),
+            endpoint=os.environ["MINIO_ENDPOINT"],
+            access_key=os.environ.get("MINIO_ROOT_USER") or os.environ["AWS_ACCESS_KEY_ID"],
+            secret_key=os.environ.get("MINIO_ROOT_PASSWORD") or os.environ["AWS_SECRET_ACCESS_KEY"],
+            region=os.environ.get("AWS_REGION", "us-east-1"),
+        )
+        return SparkApplicationResult(request.application_id, "succeeded", request.output_manifest_uri)
+    except Exception as error:  # noqa: BLE001 - Spark gateway translates domain failures.
+        traceback.print_exc()
+        return SparkApplicationResult(
+            request.application_id,
+            "failed",
+            None,
+            error_code="gold_basin_flood_assessment_" + type(error).__name__.lower(),
+        )
+    finally:
+        if spark is not None:
+            spark.stop()

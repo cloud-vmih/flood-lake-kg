@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Định tuyến Sơn La | FloodLakeKG</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <p class="brand">FloodLakeKG · Sơn La</p>
+  <h1>Định tuyến và tiếp cận</h1>
+  <form id="route">
+    <label>Kịch bản<select id="scenario" required></select></label>
+    <label>Điểm đi<select id="origin" required></select></label>
+    <label>Điểm đến<select id="destination" required></select></label>
+    <button id="compare" disabled>So sánh tuyến</button>
+  </form>
+  <p id="status" role="status"></p>
+  <div class="panels">
+    <section class="panel">
+      <h2>Tuyến đường</h2>
+      <canvas id="map" role="img" aria-label="Hình học các tuyến trong kịch bản"></canvas>
+      <div id="summary" class="summary"></div>
+    </section>
+    <section class="panel">
+      <h2>Cao độ dọc tuyến xét nguy cơ</h2>
+      <canvas id="elevation" role="img" aria-label="Biểu đồ cao độ theo chiều dài tuyến"></canvas>
+      <p id="terrain"></p>
+      <p id="mountain-source" hidden>Phân loại vùng núi theo
+        <a href="https://resources.unep-wcmc.org/products/9613e454c5b54b2b85627ca6c8a658d5">UNEP-WCMC, Mountains of the World (2002)</a>.
+      </p>
+      <h2>Khả năng tiếp cận từ điểm đi</h2>
+      <ul id="access"></ul>
+    </section>
+  </div>
+</main>
+</body>
+</html>

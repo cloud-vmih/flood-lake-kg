@@ -125,4 +125,3 @@ def _extract_dem(path, destination):
         with archive.open(members[0]) as raw, destination.open("wb") as target:
             shutil.copyfileobj(raw, target)
     return destination
-

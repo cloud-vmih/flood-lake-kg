@@ -1,0 +1,102 @@
+"""Track hourly SCS–CN event state after an observed dry gap."""
+
+from __future__ import annotations
+
+import json
+from collections import deque
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from hashlib import sha256
+from math import isfinite
+
+HOUR = timedelta(hours=1)
+
+
+@dataclass(frozen=True)
+class StormHour:
+    excess_mm: float | None
+    initialized: bool
+    rain_event_id: str | None
+    state_ref: str | None
+    observation_cutoff: datetime | None
+
+
+def _digest(value) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return sha256(payload.encode()).hexdigest()
+
+
+def _excess(rain_mm: float, retention_mm: float, abstraction_mm: float) -> float:
+    net_rain_mm = rain_mm - abstraction_mm
+    if net_rain_mm <= 0:
+        return 0.0
+    return net_rain_mm * (net_rain_mm / (net_rain_mm + retention_mm))
+
+
+def trace_storm(
+    hours: Iterable[datetime],
+    rain_by_end: dict[datetime, dict],
+    *,
+    basin_id: str,
+    basin_version: str,
+    cn_evidence: dict,
+    dry_gap_hours: int,
+    initial_abstraction_ratio: float,
+) -> dict[datetime, StormHour]:
+    """Trace consecutive hours. A missing rain observation clears the event state."""
+    if isinstance(dry_gap_hours, bool) or not isinstance(dry_gap_hours, int) or dry_gap_hours < 1:
+        raise ValueError("dry_gap_hours must be a positive integer")
+    if not isfinite(initial_abstraction_ratio) or not 0 <= initial_abstraction_ratio <= 1:
+        raise ValueError("initial_abstraction_ratio must be between zero and one")
+    cn = cn_evidence["cn_ii"]
+    if cn is not None and (not isfinite(cn) or not 0 < cn <= 100):
+        raise ValueError("cn_ii must be between zero and 100, or null")
+    retention = 25400.0 / cn - 254.0 if cn is not None else None
+    abstraction = initial_abstraction_ratio * retention if retention is not None else None
+    scope = (basin_id, basin_version, dry_gap_hours)
+    policy = _digest((scope, cn_evidence, initial_abstraction_ratio))
+
+    results = {}
+    dry_refs = deque(maxlen=dry_gap_hours)
+    event_id = state_ref = observation_cutoff = None
+    accumulated_rain = 0.0
+    for end in hours:
+        row = rain_by_end.get(end)
+        if row is None:
+            dry_refs.clear()
+            event_id = state_ref = None
+            accumulated_rain = 0.0
+            results[end] = StormHour(None, False, None, None, observation_cutoff)
+            continue
+        if row["source_id"] == "gsmap":
+            observation_cutoff = end
+
+        rain = row["value"]
+        delta = None
+        if rain == 0:
+            dry_refs.append(row)
+            if len(dry_refs) == dry_gap_hours:
+                event_id = None
+                accumulated_rain = 0.0
+                state_ref = _digest((policy, "dry_gap", list(dry_refs)))
+            elif state_ref is not None:
+                state_ref = _digest((state_ref, row))
+            if state_ref is not None and retention is not None:
+                delta = 0.0
+        else:
+            dry_refs.clear()
+            if state_ref is not None:
+                if event_id is None:
+                    event_id = f"rain-event-{_digest((scope, (end - HOUR).isoformat()))}"
+                previous_rain = accumulated_rain
+                accumulated_rain += rain
+                state_ref = _digest((state_ref, row))
+                if retention is not None and abstraction is not None:
+                    previous = _excess(previous_rain, retention, abstraction)
+                    delta = max(0.0, _excess(accumulated_rain, retention, abstraction) - previous)
+
+        results[end] = StormHour(
+            delta, state_ref is not None, event_id, state_ref, observation_cutoff
+        )
+    return results

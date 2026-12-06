@@ -94,3 +94,23 @@ def test_soft_null_ratio_keeps_slice_with_warning() -> None:
         finding.rule_id == "null_cell_ratio" and finding.status == "failed"
         for finding in evaluation.findings
     )
+
+
+def test_missing_declared_variable_blocks_even_when_cells_are_complete():
+    evaluation = evaluate_weather_slices(
+        [_slice("total_precipitation", [1.0, 2.0, 3.0])],
+        {1, 2, 3},
+        POLICY,
+        object_context={"required_variables": ["total_precipitation", "surface_runoff"]},
+    )
+    assert evaluation.disposition == "block_object"
+
+
+def test_selection_digest_mismatch_blocks_before_bronze_publish():
+    evaluation = evaluate_weather_slices(
+        [_slice("total_precipitation", [1.0, 2.0, 3.0])],
+        {1, 2, 3},
+        POLICY,
+        object_context={"source_grid_version": "grid-v1", "cell_selection_digest": "wrong"},
+    )
+    assert evaluation.disposition == "block_object"

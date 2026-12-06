@@ -27,6 +27,9 @@ certifi==2026.7.22
     #   pyogrio
     #   pyproj
     #   rasterio
+    #   requests
+charset-normalizer==3.5.1
+    # via requests
 click==8.4.2
     # via
     #   click-plugins
@@ -58,6 +61,7 @@ idna==3.19
     # via
     #   anyio
     #   httpx
+    #   requests
 iniconfig==2.3.0
     # via pytest
 jinja2==3.1.6
@@ -78,6 +82,8 @@ numpy==2.4.6
     #   rasterstats
     #   shapely
 openpyxl==3.1.5
+    # via flashflood-data (pyproject.toml)
+osmium==4.3.2
     # via flashflood-data (pyproject.toml)
 packaging==26.3
     # via
@@ -147,6 +153,8 @@ rasterio==1.4.4
     #   rasterstats
 rasterstats==0.21.0
     # via flashflood-data (pyproject.toml)
+requests==2.34.2
+    # via osmium
 respx==0.23.1
     # via flashflood-data (pyproject.toml)
 rich==14.3.4
@@ -180,6 +188,8 @@ typing-inspection==0.4.4
     #   pydantic-settings
 tzdata==2026.3
     # via pandas
+urllib3==2.7.0
+    # via requests
 wheel==0.48.0
     # via pip-tools
 

@@ -3,6 +3,9 @@ hydrobasins_level: 12
 upstream_hops: 1
 raster_buffer_km: 10
 exposure_buffer_km: 10
+routing_buffer_km: 25
+# Optional repository-relative vector layers of approved destinations and detour corridors.
+routing_aoi_layers: []
 processing_crs: "EPSG:32648"
 storage_crs: "EPSG:4326"
 new_raw_soft_cap_gib: 8

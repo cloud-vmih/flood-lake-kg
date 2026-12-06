@@ -12,6 +12,14 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
+from flashflood_data.pipelines.weather_ingest.ifs_live import (
+    IFS_HOURLY_TOTALS,
+    ifs_day_bounds,
+    ifs_day_contains,
+    ifs_forecast_hour,
+    ifs_requested_day_hours,
+    validate_ifs_cycle,
+)
 from flashflood_data.pipelines.weather_ingest.models import WeatherRasterSlice
 from flashflood_data.shared.contracts import SourceObjectRow
 
@@ -67,7 +75,7 @@ def _value_kind(source_id: str, variable: str) -> str:
         return "rate"
     if variable.startswith(("soil_moisture", "volumetric_soil_water")):
         return "instantaneous"
-    if source_id == "ifs_openmeteo" and variable in {"precipitation", "runoff"}:
+    if source_id == "ifs_openmeteo" and variable in IFS_HOURLY_TOTALS:
         return "preceding_hour_sum"
     if source_id == "era5_land" and variable in {
         "total_precipitation",
@@ -170,6 +178,16 @@ def _openmeteo_slices(
     if not isinstance(responses, list):
         raise TypeError("Open-Meteo Raw object has no responses list")
     variables = tuple(map(str, selection.get("variables", ())))
+    options = selection.get("options")
+    day_bounds = ifs_day_bounds(options) if isinstance(options, Mapping) else None
+    cycle = _time(row.model_run_time) if row.model_run_time else None
+    if selection.get("stream_id") == "hres_live_day" and day_bounds is None:
+        raise ValueError("IFS live Raw object requires target day bounds")
+    if day_bounds is not None:
+        if cycle is None:
+            raise ValueError("IFS live Raw object requires a model cycle")
+        validate_ifs_cycle(document, str(selection["source_cycle_id"]), cycle)
+        ifs_requested_day_hours(options, day_bounds, cycle)
     grouped: dict[
         tuple[str, datetime, datetime, datetime, str, str], list[tuple[int, float | None]]
     ] = defaultdict(list)
@@ -180,6 +198,7 @@ def _openmeteo_slices(
         hourly = response.get("hourly", {})
         units = response.get("hourly_units", {})
         times = hourly.get("time", [])
+        hours = tuple(map(ifs_forecast_hour if day_bounds is not None else _time, times))
         for variable in variables:
             source_values = hourly.get(variable)
             if source_values is None:
@@ -188,8 +207,11 @@ def _openmeteo_slices(
                 raise ValueError(f"Open-Meteo length mismatch for {variable}")
             kind = _value_kind(row.source_id, variable)
             unit = str(units.get(variable, "unknown"))
-            for time_value, value in zip(times, source_values, strict=True):
-                valid = _time(time_value)
+            for valid, value in zip(hours, source_values, strict=True):
+                if day_bounds is not None and not ifs_day_contains(
+                    variable, valid, day_bounds, cycle
+                ):
+                    continue
                 start, end = _interval(row.source_id, variable, valid)
                 grouped[(variable, valid, start, end, unit, kind)].append(
                     (cell_index, _number(value))

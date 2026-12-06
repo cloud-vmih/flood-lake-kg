@@ -12,6 +12,9 @@ rules:
   - rule_id: object_readable
     rule_version: v1
     severity: fatal
+  - rule_id: object_required_variables
+    rule_version: v1
+    severity: fatal
   - rule_id: nonempty_weather_parse
     rule_version: v1
     severity: fatal

@@ -1,0 +1,28 @@
+pipeline_id: silver_river_network
+source_id: hydrorivers_v10
+input_table: bronze.river_reach_raw
+basin_table: silver.dim_basin
+source_object_table: meta.source_objects
+dem_table: bronze.raster_coverage
+dem_source_id: cop_dem_glo30_2024_1
+dem_band: 1
+dem_sampling_partitions: 2
+dem_sampling_version: river-dem-endpoints-v1
+output_tables:
+  reach: silver.dim_river_reach
+  edge: silver.river_reach_edge
+  basin: silver.river_basin
+target_crs: EPSG:4326
+measurement_crs: EPSG:32648
+transform_version: river-normalize-v2
+topology_version: river-topology-provider-v1
+geometry_processing_version: river-overlay-v1
+revision_policy_version: river-revision-v1
+contract_version: v1
+quality_policy_path: config/quality/silver_river_network.yaml
+snap_tolerance_m: 30.0
+field_map:
+  river_reach_id: HYRIV_ID
+  next_down_id: NEXT_DOWN
+  stream_order: ORD_STRA
+  length_km: LENGTH_KM

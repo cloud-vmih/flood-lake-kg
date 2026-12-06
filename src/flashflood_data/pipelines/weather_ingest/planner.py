@@ -47,8 +47,10 @@ def operational_start(stream: WeatherStreamConfig, watermark: IngestWatermark | 
     if watermark is None:
         return stream.start_at
     replay = watermark.cursor_time - timedelta(minutes=stream.step_minutes * stream.overlap_steps)
-    if stream.chunking == "calendar_month":
-        replay = replay.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if stream.chunking in {"calendar_day", "calendar_month"}:
+        replay = replay.replace(hour=0, minute=0, second=0, microsecond=0)
+        if stream.chunking == "calendar_month":
+            replay = replay.replace(day=1)
     return max(stream.start_at, replay)
 
 
@@ -60,8 +62,12 @@ def provider_safe_end(now: datetime, stream: WeatherStreamConfig) -> datetime:
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
     steps = int((candidate - epoch).total_seconds() // (stream.step_minutes * 60))
     safe_end = epoch + timedelta(minutes=steps * stream.step_minutes)
-    if stream.chunking == "calendar_month":
-        return safe_end.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if stream.chunking in {"calendar_day", "calendar_month"}:
+        safe_end = safe_end.replace(hour=0, minute=0, second=0, microsecond=0)
+        if stream.chunking == "calendar_month":
+            safe_end = safe_end.replace(day=1)
+    if stream.end_at is not None:
+        safe_end = min(safe_end, stream.end_at)
     return safe_end
 
 
@@ -74,14 +80,26 @@ def plan_expected_objects(
     start: datetime,
     end: datetime,
     request_options: Mapping[str, object] | None = None,
+    source_grid_version: str | None = None,
+    cell_indices: tuple[int, ...] = (),
 ) -> tuple[PlannedWeatherObject, ...]:
     """Enumerate every expected provider object in a half-open interval."""
     if start.tzinfo is None or end.tzinfo is None:
         raise ValueError("planning bounds must be timezone-aware")
     start = start.astimezone(UTC)
     end = end.astimezone(UTC)
+    if stream.chunking == "calendar_day" and any(
+        (value.hour, value.minute, value.second, value.microsecond) != (0, 0, 0, 0)
+        for value in (start, end)
+    ):
+        raise ValueError("calendar_day planning bounds must be midnight UTC")
     if end <= start:
         return ()
+    from flashflood_data.pipelines.weather_ingest.grids import cell_selection_digest
+
+    selection_digest = (
+        cell_selection_digest(source_grid_version, cell_indices) if source_grid_version else None
+    )
     chunk = timedelta(minutes=stream.chunk_minutes)
     options = dict(stream.options if request_options is None else request_options)
     objects: list[PlannedWeatherObject] = []
@@ -98,6 +116,8 @@ def plan_expected_objects(
                 microsecond=0,
             )
             window_end = min(window_end, end)
+        elif stream.chunking == "calendar_day":
+            window_end = min(cursor + timedelta(days=1), end)
         else:
             window_end = cursor + chunk
             if window_end > end:
@@ -114,10 +134,14 @@ def plan_expected_objects(
             "variables": list(stream.variables),
             "options": options,
         }
+        if selection_digest:
+            identity["cell_selection_digest"] = selection_digest
+            identity["selection_version"] = "cell-selection-v1"
         canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"))
         fingerprint = sha256(canonical.encode("utf-8")).hexdigest()
         cycle = cursor.strftime("%Y%m%dT%H%MZ")
-        scope_token = sha256(spatial_scope_id.encode()).hexdigest()[:12]
+        scope_identity = spatial_scope_id + (":" + selection_digest if selection_digest else "")
+        scope_token = sha256(scope_identity.encode()).hexdigest()[:12]
         objects.append(
             PlannedWeatherObject(
                 source_id=source_id,
@@ -132,11 +156,15 @@ def plan_expected_objects(
                 source_cycle_id=cycle,
                 model_run_time=cursor if source_id == "ifs_openmeteo" else None,
                 options=options,
+                source_grid_version=source_grid_version,
+                cell_selection_digest=selection_digest,
+                required_cell_count=len(cell_indices) if selection_digest else None,
+                cell_indices=tuple(sorted(cell_indices)),
             )
         )
         cursor = (
             window_end
-            if stream.chunking == "calendar_month"
+            if stream.chunking in {"calendar_day", "calendar_month"}
             else cursor + timedelta(minutes=stream.step_minutes)
         )
     return tuple(objects)

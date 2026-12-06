@@ -1,0 +1,15 @@
+policy_name: silver_curve_number
+policy_version: v1
+layer: silver
+defaults:
+  published_quality_status: [passed, warning]
+rules:
+  - rule_id: curve_number_identity
+    rule_version: v1
+    severity: fatal
+  - rule_id: curve_number_values_valid
+    rule_version: v1
+    severity: reject
+  - rule_id: curve_number_coverage
+    rule_version: v1
+    severity: warning

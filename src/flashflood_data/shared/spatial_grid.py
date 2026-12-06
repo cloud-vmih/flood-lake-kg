@@ -77,6 +77,8 @@ def build_grid_rows(definition: GridDefinition, geometry: BaseGeometry,
     """Build intersecting regular-grid cells while retaining global indices."""
     if geometry.is_empty:
         raise ValueError("grid scope geometry cannot be empty")
+    if not geometry.is_valid:
+        raise ValueError("grid scope geometry must be valid")
     west, south, east, north = geometry.bounds
     columns = _candidate_range(west, east, definition.west,
                                definition.resolution_x, definition.width)

@@ -1,0 +1,21 @@
+policy_name: silver_river_network
+policy_version: v2
+layer: silver
+defaults:
+  published_quality_status: [passed, warning]
+rules:
+  - {rule_id: river_business_key_unique, rule_version: v1, severity: fatal}
+  - {rule_id: river_geometry_valid, rule_version: v1, severity: fatal}
+  - {rule_id: river_length_positive, rule_version: v1, severity: fatal}
+  - {rule_id: river_source_id_present, rule_version: v1, severity: reject}
+  - {rule_id: river_geometry_usable, rule_version: v1, severity: reject}
+  - {rule_id: river_topology_acyclic, rule_version: v1, severity: fatal}
+  - {rule_id: river_internal_target_exists, rule_version: v1, severity: fatal}
+  - {rule_id: river_edge_key_unique, rule_version: v1, severity: fatal}
+  - {rule_id: river_dem_metrics_consistent, rule_version: v2, severity: fatal}
+  - {rule_id: river_dem_samples_available, rule_version: v1, severity: warning}
+  - {rule_id: river_endpoint_dangling, rule_version: v1, severity: warning}
+  - {rule_id: river_basin_key_unique, rule_version: v1, severity: fatal}
+  - {rule_id: river_basin_nonempty, rule_version: v1, severity: fatal}
+  - {rule_id: river_basin_ratio_range, rule_version: v1, severity: fatal}
+  - {rule_id: river_basin_zero_length_touch, rule_version: v1, severity: warning}

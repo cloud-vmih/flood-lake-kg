@@ -112,7 +112,7 @@ def test_facilities_are_filtered_normalized_and_linked_to_all_intersecting_basin
         ],
         "basin_id STRING, basin_version STRING, geometry_wkb BINARY, bbox_wgs84 ARRAY<DOUBLE>",
     )
-    relations = link_facilities(facilities, basins, config).collect()
+    relations = link_facilities(quality.accepted, basins, config).collect()
     hospital_relations = [row for row in relations if row.facility_id == hospital.facility_id]
     assert {row.basin_id for row in hospital_relations} == {"b-west", "b-east"}
     assert all(row.spatial_relation == "intersects" for row in hospital_relations)

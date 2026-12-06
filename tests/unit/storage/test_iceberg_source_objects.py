@@ -192,3 +192,45 @@ def test_available_objects_can_limit_scan_to_registered_object_ids() -> None:
     assert inventory.available_objects("fixture-source", object_ids=("object-1",)) == (
         SourceObjectRow.model_validate(available),
     )
+
+
+def test_available_objects_combines_exact_candidates_and_new_window_revisions():
+    available = _row().model_dump(mode="python")
+    calls = []
+
+    class Table(FakeTable):
+        def snapshot_by_id(self, snapshot_id):
+            return SimpleNamespace(snapshot_id=snapshot_id) if snapshot_id == 42 else None
+
+        def scan(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(to_arrow=lambda: pa.Table.from_pylist([available]))
+
+    inventory = SourceObjectInventory(FakeCatalog(Table([])))
+    inventory.available_objects(
+        "fixture-source", object_ids=("old",), valid_times=("2020-01-01T00:00:00Z",),
+        snapshot_id=42,
+    )
+    assert calls[0]["snapshot_id"] == 42
+    expression = str(calls[0]["row_filter"])
+    assert "Or(" in expression and "object_id" in expression and "valid_time" in expression
+    with pytest.raises(ValueError, match="snapshot.*99"):
+        inventory.available_objects("fixture-source", snapshot_id=99)
+    assert len(calls) == 1
+
+
+def test_inventory_stream_decodes_bounded_batches_without_materializing_table():
+    available = _row().model_dump(mode="python")
+    class Scan:
+        def to_arrow(self):
+            pytest.fail("streaming inventory materialized full table")
+
+        def to_arrow_batch_reader(self):
+            return iter(pa.Table.from_pylist([available]).to_batches())
+
+    class Table(FakeTable):
+        def scan(self, **kwargs):
+            return Scan()
+
+    inventory = SourceObjectInventory(FakeCatalog(Table([])))
+    assert tuple(inventory.iter_available_objects("fixture-source")) == (_row(),)

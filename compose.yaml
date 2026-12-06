@@ -37,6 +37,11 @@ x-airflow-common: &airflow-common
     AWS_REGION: us-east-1
     GSMAP_STANDARD_URL_TEMPLATE: ${GSMAP_STANDARD_URL_TEMPLATE:-}
     GSMAP_NOW_URL_TEMPLATE: ${GSMAP_NOW_URL_TEMPLATE:-}
+    GSMAP_NOW_LATEST_URL: ${GSMAP_NOW_LATEST_URL:-}
+    GSMAP_NOW_LIVE_ENABLED: ${GSMAP_NOW_LIVE_ENABLED:-false}
+    IFS_LIVE_ENABLED: ${IFS_LIVE_ENABLED:-false}
+    IFS_METADATA_URL: ${IFS_METADATA_URL:-https://api.open-meteo.com/data/ecmwf_ifs/static/meta.json}
+    WEATHER_INCREMENTAL_ENABLED: ${WEATHER_INCREMENTAL_ENABLED:-false}
     GSMAP_USERNAME: ${GSMAP_USERNAME:-}
     GSMAP_PASSWORD: ${GSMAP_PASSWORD:-}
     CDSAPI_URL: ${CDSAPI_URL:-https://cds.climate.copernicus.eu/api}
@@ -45,14 +50,15 @@ x-airflow-common: &airflow-common
     FLASHFLOOD_SPARK_GATEWAY_URL: http://spark-submit-gateway:8090
     FLASHFLOOD_CDSE_USERNAME: ${FLASHFLOOD_CDSE_USERNAME:-}
     FLASHFLOOD_CDSE_PASSWORD: ${FLASHFLOOD_CDSE_PASSWORD:-}
+    FLASHFLOOD_EARTHDATA_TOKEN: ${FLASHFLOOD_EARTHDATA_TOKEN:-}
   volumes:
     - ./airflow/dags:/opt/airflow/dags:ro,Z
     - ./airflow/plugins:/opt/airflow/plugins:ro,Z
-    - ./src:/opt/flashflood/src:ro,Z
+    - ./src:/opt/flashflood/src:ro,z
     - ./tools:/opt/flashflood/tools:ro,Z
-    - ./dataset:/opt/flashflood/dataset:Z
-    - ./config:/opt/flashflood/config:ro,Z
-    - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:Z
+    - ./dataset:/opt/flashflood/dataset:z
+    - ./config:/opt/flashflood/config:ro,z
+    - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:z
     - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/airflow/logs:/opt/airflow/logs:Z
   networks: [lakehouse]
 
@@ -246,6 +252,7 @@ services:
         airflow pools set weather_raw_writer 1 "Serializes dynamic Raw and Meta Iceberg writers"
         airflow pools set weather_bronze_writer 1 "Serializes dynamic Bronze Iceberg writers"
         airflow pools set silver_writer 1 "Serializes Silver Spark applications"
+        airflow pools set gold_writer 1 "Serializes Gold Iceberg publication"
     restart: "no"
 
   airflow-api-server:
@@ -393,16 +400,17 @@ services:
       - "8081"
       - spark://spark-master:7077
     environment:
+      PYTHONPATH: /opt/flashflood/src:/opt/spark/jobs
+      SPARK_WORKER_DIR: /tmp/spark-worker-work
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?run make lakehouse-init}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
       AWS_REGION: us-east-1
-      PYTHONPATH: /opt/flashflood/src:/opt/spark/jobs
-      SPARK_WORKER_DIR: /tmp/spark-worker-work
     volumes:
-      - ./src:/opt/flashflood/src:ro,Z
-      - ./spark/jobs:/opt/spark/jobs:ro,Z
-      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,Z
-      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,Z
+      - ./src:/opt/flashflood/src:ro,z
+      - ./spark/jobs:/opt/spark/jobs:ro,z
+      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,z
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/spark-checkpoints:/opt/flashflood/spark-checkpoints:z
     ports:
       - "127.0.0.1:8082:8081"
     healthcheck:
@@ -434,10 +442,10 @@ services:
       AWS_REGION: us-east-1
       PYTHONPATH: /opt/flashflood/src:/opt/spark/jobs
     volumes:
-      - ./config:/opt/flashflood/config:ro,Z
-      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,Z
-      - ./spark/jobs:/opt/spark/jobs:ro,Z
-      - ./src:/opt/flashflood/src:ro,Z
+      - ./config:/opt/flashflood/config:ro,z
+      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z
+      - ./spark/jobs:/opt/spark/jobs:ro,z
+      - ./src:/opt/flashflood/src:ro,z
     restart: "no"
     networks: [lakehouse]
 
@@ -461,11 +469,12 @@ services:
       SPARK_MASTER_URL: spark://spark-master:7077
       SPARK_APPLICATION_TIMEOUT_SECONDS: "3600"
     volumes:
-      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,Z
-      - ./config:/opt/flashflood/config:ro,Z
-      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,Z
-      - ./spark/jobs:/opt/spark/jobs:ro,Z
-      - ./src:/opt/flashflood/src:ro,Z
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,z
+      - ./config:/opt/flashflood/config:ro,z
+      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z
+      - ./spark/jobs:/opt/spark/jobs:ro,z
+      - ./src:/opt/flashflood/src:ro,z
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/spark-checkpoints:/opt/flashflood/spark-checkpoints:z
     depends_on:
       spark-master:
         condition: service_healthy
