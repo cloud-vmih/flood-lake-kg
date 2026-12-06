@@ -27,6 +27,7 @@ from flashflood_data.pipelines.silver_crossings.staging import (
     write_dataset,
 )
 from flashflood_data.pipelines.silver_crossings.transform import detect_crossings
+from flashflood_data.pipelines.study_area.routing import load_routing_aoi
 from flashflood_data.shared.quality.policy import load_quality_policy
 from flashflood_data.shared.spark.manifest import put_json_manifest
 from flashflood_data.shared.spark.models import SparkApplicationResult, load_spark_runtime_config
@@ -38,7 +39,10 @@ ROOT = Path("/opt/flashflood")
 UTC = timezone.utc  # noqa: UP017 - Spark runs Python 3.10.
 
 
-def execute_stage(spark, catalog, request, config, policy, *, checkpoint_root=CHECKPOINT_ROOT):
+def execute_stage(
+    spark, catalog, request, config, policy, *,
+    checkpoint_root=CHECKPOINT_ROOT, aoi_dir=ROOT / "dataset/harmonized/aoi",
+):
     plan, stage, dependencies = parse_stage_request(request)
     started = monotonic()
     checked_at = datetime.now(UTC)
@@ -69,6 +73,10 @@ def execute_stage(spark, catalog, request, config, policy, *, checkpoint_root=CH
     def write(name, frame):
         datasets[name] = write_dataset(frame, checkpoint_root, plan.build_signature, stage, name)
 
+    routing_aoi_wkb = None
+    if stage in {"detect", "validate"} and plan.bundle.routing_aoi_version is not None:
+        routing_aoi_wkb = load_routing_aoi(aoi_dir, version=plan.bundle.routing_aoi_version).geometry.wkb
+
     if stage == "detect":
         inputs = read_crossing_inputs(spark, plan, catalog)
         record_phase("read_pinned_inputs")
@@ -77,6 +85,7 @@ def execute_stage(spark, catalog, request, config, policy, *, checkpoint_root=CH
             config,
             osm_waterways=inputs[3] if len(inputs) == 4 else None,
             river_version=plan.bundle.river_version,
+            routing_aoi_wkb=routing_aoi_wkb,
         )
         record_phase("spatial_join_and_counts")
         write("candidates", detected.candidates)
@@ -100,6 +109,7 @@ def execute_stage(spark, catalog, request, config, policy, *, checkpoint_root=CH
                 plan.bundle.river_version,
                 plan.bundle.basin_version,
             ),
+            routing_aoi_wkb=routing_aoi_wkb,
         )
         record_phase("run_dq")
         write("accepted", dq.accepted.select(*OUTPUT_COLUMNS))

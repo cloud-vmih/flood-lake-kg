@@ -278,11 +278,12 @@ def iter_osm_batches(
     selection: OsmSelection,
     aoi: BaseGeometry,
     road_aoi: BaseGeometry | None = None,
+    routing_aoi: BaseGeometry | None = None,
     batch_size: int = 5_000,
 ) -> Iterator[list[dict[str, object]]]:
     """Stream selected OSM features and attach PBF node IDs to matching road vertices.
 
-    The optional road AOI extends selection for linear highway ways.
+    The routing AOI covers highway and stream connectors and settlement nodes.
     """
     if batch_size < 1:
         raise ValueError("OSM batch_size must be positive")
@@ -296,12 +297,11 @@ def iter_osm_batches(
     crossing_rules = tuple(
         (key, rules[key]) for key in ("bridge", "ford", "tunnel") if key in rules
     )
-    bbox = aoi.bounds
-    if road_aoi is not None and road_aoi.is_empty:
-        road_aoi = None
-    if road_aoi is not None:
-        west, south, east, north = road_aoi.bounds
-        bbox = (min(bbox[0], west), min(bbox[1], south), max(bbox[2], east), max(bbox[3], north))
+    extent = aoi
+    for scope in (road_aoi, routing_aoi):
+        if scope is not None:
+            extent = extent.envelope.union(scope.envelope)
+    bbox = extent.bounds
     output: list[dict[str, object]] = []
     with (
         TemporaryDirectory(prefix="flashflood-osm-", dir=path.parent) as temporary,
@@ -321,6 +321,7 @@ def iter_osm_batches(
         with _GDAL_CONFIG_LOCK:
             exposure_scope = prep(aoi)
             road_scope = prep(road_aoi) if road_aoi is not None else None
+            routing_scope = prep(routing_aoi) if routing_aoi is not None else None
             previous_config = _ogr.get_gdal_config_option("OSM_CONFIG_FILE")
             previous_tmp = _ogr.get_gdal_config_option("CPL_TMPDIR")
             pyogrio.set_gdal_config_options(
@@ -351,11 +352,14 @@ def iter_osm_batches(
                                     continue
                                 road_line = layer == "lines" and isinstance(geometry, LineString)
                                 in_exposure = exposure_scope.intersects(geometry)
-                                if not in_exposure and (
-                                    not road_line
-                                    or road_scope is None
-                                    or not road_scope.intersects(geometry)
-                                ):
+                                in_roads = (
+                                    road_line and road_scope is not None
+                                    and road_scope.intersects(geometry)
+                                )
+                                in_routing = (
+                                    routing_scope is not None and routing_scope.intersects(geometry)
+                                )
+                                if not (in_exposure or in_roads or in_routing):
                                     continue
                                 tags = json.loads(str(record["all_tags"]))
                                 matching_groups = selection.matching_groups(tags)
@@ -376,9 +380,15 @@ def iter_osm_batches(
                                     )
                                     and geometry.is_valid
                                 )
-                                if not is_road and (
-                                    not in_exposure or matching_groups == ("local_road",)
-                                ):
+                                legacy_feature = in_exposure and any(
+                                    group not in {"settlement", "local_road"}
+                                    for group in matching_groups
+                                )
+                                routing_feature = in_routing and (
+                                    layer == "points" and "settlement" in matching_groups
+                                    or road_line and tags.get("waterway") in {"river", "stream"}
+                                )
+                                if not (is_road or legacy_feature or routing_feature):
                                     continue
                                 if is_road and crs == "EPSG:4326":
                                     roads.execute(

@@ -15,6 +15,8 @@ class StudyAreaConfig(BaseModel):
     upstream_hops: int = Field(default=1, ge=0, le=3)
     raster_buffer_km: float = Field(default=10, gt=0)
     exposure_buffer_km: float = Field(default=10, gt=0)
+    routing_buffer_km: float = Field(default=25, gt=0, allow_inf_nan=False)
+    routing_aoi_layers: list[Path] = Field(default_factory=list)
     processing_crs: str = "EPSG:32648"
     storage_crs: str = "EPSG:4326"
     new_raw_soft_cap_gib: float = 8

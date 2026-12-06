@@ -21,6 +21,7 @@ from flashflood_data.cli.commands.weather_repair import (
 from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.static_landing.runtime import build_static_landing_service
 from flashflood_data.pipelines.study_area.pipeline import build_study_area_pipeline
+from flashflood_data.pipelines.study_area.routing import build_routing_aoi
 
 app = typer.Typer(no_args_is_help=True)
 app.add_typer(bronze_app, name="bronze")
@@ -44,6 +45,7 @@ STATIC_LANDING_SOURCE_IDS = (
     "esa_worldcover_2021_v200",
     "hysogs250m",
 )
+MANUAL_STATIC_LANDING_SOURCE_IDS = ("unep_wcmc_mountain_class_2002",)
 
 
 def _audit_aoi_report(root: Path | None) -> dict[str, object]:
@@ -140,6 +142,26 @@ def build_aoi(
     typer.echo(json.dumps(result.to_document(), sort_keys=True))
 
 
+@app.command(name="build-routing-aoi")
+def build_road_routing_aoi(root: RootOption = None) -> None:
+    """Build the versioned routing AOI from existing administrative boundaries."""
+    try:
+        version = build_routing_aoi(root)
+    except (OSError, ValueError) as exc:
+        typer.echo(
+            json.dumps(
+                {
+                    "status": "failed",
+                    "error_code": "routing_aoi_build_failed",
+                    "message": str(exc),
+                }
+            ),
+            err=True,
+        )
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps({"status": "completed", "routing_aoi_version": version}))
+
+
 @app.command(name="land-static")
 def land_static(
     root: RootOption = None,
@@ -150,7 +172,7 @@ def land_static(
     """Land validated static source objects in MinIO and register their Iceberg inventory."""
     del json_summary
     requested = source or list(STATIC_LANDING_SOURCE_IDS)
-    unknown = sorted(set(requested) - set(STATIC_LANDING_SOURCE_IDS))
+    unknown = sorted(set(requested) - {*STATIC_LANDING_SOURCE_IDS, *MANUAL_STATIC_LANDING_SOURCE_IDS})
     if unknown:
         raise typer.BadParameter(
             f"unknown static landing source: {', '.join(unknown)}", param_hint="--source"

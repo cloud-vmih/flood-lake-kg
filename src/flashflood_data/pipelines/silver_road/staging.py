@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from functools import partial
 
-from flashflood_data.pipelines.silver_road.pipeline import INPUTS
+from flashflood_data.pipelines.silver_road.pipeline import INPUTS, parse_stage_request
 from flashflood_data.shared.spark import parquet_staging
 from flashflood_data.shared.spark.models import PinnedSnapshot, PublishedSnapshot
 
@@ -43,7 +43,10 @@ def validate_receipt(document, request, stage, outputs):
     status = document["status"]
     if status not in {"succeeded", "failed"} or (status == "failed" and stage != "publish"):
         raise ValueError("Road receipt has an invalid stage status")
-    if set(document["datasets"]) != set(DATASETS[stage]):
+    expected_datasets = set(DATASETS[stage])
+    if stage == "graph" and parse_stage_request(request)[0].routing_aoi_version:
+        expected_datasets.add("gateway_nodes")
+    if set(document["datasets"]) != expected_datasets:
         raise ValueError("Road receipt lists unexpected datasets")
     published = tuple(PublishedSnapshot(**row) for row in document["outputs"])
     names = [out.table for out in published]

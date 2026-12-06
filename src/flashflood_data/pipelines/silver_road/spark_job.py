@@ -30,7 +30,11 @@ from flashflood_data.pipelines.silver_road.pipeline import (
     stage_request,
 )
 from flashflood_data.pipelines.silver_road.quality import evaluate_road_bundle
-from flashflood_data.pipelines.silver_road.reader import read_basins, read_road_inputs
+from flashflood_data.pipelines.silver_road.reader import (
+    read_basins,
+    read_road_inputs,
+    read_routing_wkb,
+)
 from flashflood_data.pipelines.silver_road.staging import (
     CHECKPOINT_ROOT,
     QUARANTINE,
@@ -62,15 +66,46 @@ def _quality_rows(findings, plan, now):
     ]
 
 
-def scoped_graph(nodes, edges, basins, config):
-    relations = link_roads_to_basins(edges, basins, config).cache()
-    edges = edges.join(
-        relations.select(*EDGE_KEYS).distinct(), list(EDGE_KEYS), "left_semi"
-    ).cache()
+def scope_graph_edges(edges, aoi_wkb):
+    """Keep complete OSM graph edges whose intersection has positive length."""
+    from pyspark.sql import functions as F
+
+    return (
+        edges.withColumn("_edge_geom", F.expr("ST_GeomFromWKB(geometry_wkb)"))
+        .withColumn("_routing_aoi", F.call_function("ST_GeomFromWKB", F.lit(aoi_wkb)))
+        .filter(F.expr(
+            "ST_Intersects(_edge_geom, _routing_aoi) "
+            "AND ST_Length(ST_Intersection(_edge_geom, _routing_aoi)) > 0"
+        ))
+        .drop("_edge_geom", "_routing_aoi")
+    )
+
+
+def _graph_nodes(nodes, edges):
     endpoints = edges.selectExpr("from_node_id AS road_node_id", "road_version").union(
         edges.selectExpr("to_node_id AS road_node_id", "road_version")
     )
-    nodes = nodes.join(endpoints.distinct(), list(NODE_KEYS), "left_semi").cache()
+    return nodes.join(endpoints.distinct(), list(NODE_KEYS), "left_semi")
+
+
+def external_gateway_nodes(nodes, edges, aoi_wkb):
+    """Report real graph endpoints on or beyond the declared scope boundary."""
+    from pyspark.sql import functions as F
+
+    return (
+        _graph_nodes(nodes, edges)
+        .withColumn("_routing_aoi", F.call_function("ST_GeomFromWKB", F.lit(aoi_wkb)))
+        .filter(F.expr("NOT ST_Contains(_routing_aoi, ST_GeomFromWKB(geometry_wkb))"))
+        .select(*NODE_KEYS, "geometry_wkb")
+    )
+
+
+def scoped_graph(nodes, edges, basins, config, *, routing=False):
+    relations = link_roads_to_basins(edges, basins, config).cache()
+    if not routing:
+        edges = edges.join(relations.select(*EDGE_KEYS).distinct(), list(EDGE_KEYS), "left_semi")
+    edges = edges.cache()
+    nodes = _graph_nodes(nodes, edges).cache()
     return nodes, edges, relations
 
 
@@ -81,7 +116,9 @@ def publish_bundle(
 
     now = datetime.now(UTC)
     outputs = []
-    nodes, edges, relations = scoped_graph(nodes, edges, basins, config)
+    nodes, edges, relations = scoped_graph(
+        nodes, edges, basins, config, routing=plan.routing_aoi_version is not None
+    )
     try:
         outcome = evaluate_road_bundle(
             nodes,
@@ -158,7 +195,10 @@ def publish_bundle(
             frame.unpersist()
 
 
-def execute_stage(spark, catalog, request, config, policy, *, checkpoint_root=CHECKPOINT_ROOT):
+def execute_stage(
+    spark, catalog, request, config, policy, *,
+    checkpoint_root=CHECKPOINT_ROOT, aoi_dir=ROOT / "dataset/harmonized/aoi",
+):
     plan, stage, previous = parse_stage_request(request)
     started = monotonic()
     for index, receipt in enumerate(previous):
@@ -188,11 +228,17 @@ def execute_stage(spark, catalog, request, config, policy, *, checkpoint_root=CH
     frames = {}
     if stage == "normalize":
         osm, basins = read_road_inputs(spark, request, config, plan, catalog=catalog)
-        normalized = normalize_roads(osm, basins, config)
+        aoi_wkb = read_routing_wkb(aoi_dir, plan.routing_aoi_version)
+        normalized = normalize_roads(osm, basins, config, routing_aoi_wkb=aoi_wkb)
         frames = {"accepted": normalized.accepted, "rejected": normalized.rejected}
     elif stage == "graph":
         nodes, edges = build_road_graph(read(0, "accepted"), config, road_version=plan.road_version)
-        frames = {"nodes": nodes, "edges": edges}
+        aoi_wkb = read_routing_wkb(aoi_dir, plan.routing_aoi_version)
+        if aoi_wkb is not None:
+            edges = scope_graph_edges(edges, aoi_wkb)
+            frames["gateway_nodes"] = external_gateway_nodes(nodes, edges, aoi_wkb)
+            nodes = _graph_nodes(nodes, edges)
+        frames.update(nodes=nodes, edges=edges)
     else:
         basins = read_basins(spark, request.snapshots, config, plan.basin_version, catalog=catalog)
         status, outputs, quality = publish_bundle(

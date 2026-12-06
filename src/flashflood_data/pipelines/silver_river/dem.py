@@ -24,7 +24,13 @@ class DemTile:
 
 
 def select_dem_tiles(
-    coverage_rows, source_objects, *, source_id="cop_dem_glo30_2024_1", band=1, object_ids=None
+    coverage_rows,
+    source_objects,
+    *,
+    source_id="cop_dem_glo30_2024_1",
+    band=1,
+    object_ids=None,
+    property_name="elevation",
 ):
     """Bind newest parsed revision of each provider asset to immutable Raw metadata."""
     coverage = {}
@@ -76,8 +82,8 @@ def select_dem_tiles(
             valid = not parsed.scheme and Path(uri).is_absolute()
         if not valid:
             raise ValueError("DEM URI must identify an immutable S3 object or local fixture")
-        if raster.get("property") != "elevation":
-            raise ValueError("DEM property must be elevation")
+        if raster.get("property") != property_name:
+            raise ValueError(f"raster property must be {property_name}")
         if raster["checksum"] != obj["checksum"]:
             raise ValueError("DEM checksum differs from Raw metadata")
         if raster["object_uri"] != obj["object_uri"]:

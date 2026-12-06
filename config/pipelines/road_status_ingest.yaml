@@ -1,0 +1,11 @@
+source_id: road_status_operational_reports
+source_version: v1
+provider: Operational road reports
+# URI and SHA-256 are supplied in the DAG run config after delivery to this prefix.
+inbox_uri_prefix: s3://staging/road-status/inbox/
+max_file_bytes: 20000000
+metric_crs: EPSG:32648
+max_distance_m: 50.0
+ambiguity_m: 5.0
+vehicle_profile_ids:
+  - car

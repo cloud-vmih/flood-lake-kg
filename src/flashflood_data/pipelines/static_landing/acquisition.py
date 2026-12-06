@@ -13,6 +13,9 @@ from flashflood_data.catalog.models import AssetRecord, AssetStatus, RemoteAsset
 from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.static_landing.adapters.base import SourceAdapter, SourceContext
 from flashflood_data.pipelines.static_landing.adapters.hydro_subset import build_hydro_subset
+from flashflood_data.pipelines.static_landing.adapters.mountain_class import (
+    SOURCE_ID as MOUNTAIN_SOURCE_ID,
+)
 from flashflood_data.pipelines.static_landing.adapters.registry import build_adapter
 from flashflood_data.pipelines.static_landing.bundle import (
     build_deterministic_zip,
@@ -21,6 +24,7 @@ from flashflood_data.pipelines.static_landing.bundle import (
 from flashflood_data.pipelines.static_landing.config import LandingSourcePolicy
 from flashflood_data.pipelines.static_landing.models import PreparedObject
 from flashflood_data.pipelines.study_area.diagnostics import validate_aoi_bundle
+from flashflood_data.pipelines.study_area.routing import load_routing_aoi
 from flashflood_data.shared.quality import DataQualityBlock, QualityEvaluation, QualityFinding
 from flashflood_data.storage.http import PayloadMismatch
 from flashflood_data.storage.http.fetcher import HttpFetcher
@@ -251,7 +255,8 @@ def acquire_validated_assets(
                 and target.is_file()
             ):
                 adoption_options = (
-                    {"recover_failed": True} if spec.source_id == "hysogs250m" else {}
+                    {"recover_failed": True}
+                    if spec.source_id in {"hysogs250m", MOUNTAIN_SOURCE_ID} else {}
                 )
                 adopted = adopt_local(
                     remote,
@@ -299,7 +304,7 @@ def acquire_validated_assets(
         selected_ids.update(
             record.asset_id for record in available if record.asset_id.endswith("-capabilities")
         )
-    elif spec.source_id == "hysogs250m":
+    elif spec.source_id in {"hysogs250m", MOUNTAIN_SOURCE_ID}:
         selected_ids = {remote.asset_id for remote in remotes}
     return tuple(
         record
@@ -616,6 +621,39 @@ def prepare_source_objects(
         if paths is None or source_spec is None:
             raise ValueError("HYSOGs crop requires project paths and a source specification")
         return _prepare_hysogs(policy, records, staging_root, run_id, paths, source_spec, bundle)
+    if policy.source_id == MOUNTAIN_SOURCE_ID:
+        if paths is None or source_spec is None:
+            raise ValueError("mountain class crop requires project paths and a source specification")
+        from flashflood_data.pipelines.static_landing.adapters.mountain_class import (
+            MountainClassAdapter,
+        )
+
+        record = _selected_record(policy, records)
+        scope = load_routing_aoi(paths.harmonized / "aoi")
+        output = staging_root / run_id / policy.source_id / str(policy.output_name)
+        adapter = MountainClassAdapter(source_spec.model_copy(
+            update={"settings": dict(source_spec.settings) | dict(policy.settings_override)}
+        ))
+        staged = Path(record.storage_path)
+        metadata = adapter.crop(staged, scope.geometry, output)
+        if sha256_file(staged) != record.checksum:
+            raise SourcePreconditionError("mountain_class_staged_geotiff_changed")
+        return (PreparedObject(
+            source_id=record.source_id,
+            source_version=record.source_version,
+            asset_id=record.asset_id,
+            path=output,
+            filename=output.name,
+            media_type="image/tiff",
+            source_uri=record.source_uri,
+            license_id=record.license_id,
+            retrieved_at=record.retrieved_at,
+            source_valid_time=record.source_valid_time,
+            selection={**policy.selection, "routing_aoi_version": scope.version},
+            source_archive_checksum=record.checksum,
+            source_archive_size_bytes=record.size_bytes,
+            provider_metadata=metadata,
+        ),)
     selected = [
         record
         for record in records

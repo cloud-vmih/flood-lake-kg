@@ -31,6 +31,7 @@ def test_static_landing_config_is_l12_and_has_exact_soil_scope() -> None:
         "soilgrids_2_0",
         "esa_worldcover_2021_v200",
         "hysogs250m",
+        "unep_wcmc_mountain_class_2002",
     ]
     assert {source.source_id: source.mode for source in config.sources} == {
         "hydrosheds_dir_15s_v11_as": "individual",
@@ -45,6 +46,7 @@ def test_static_landing_config_is_l12_and_has_exact_soil_scope() -> None:
         "soilgrids_2_0": "individual",
         "esa_worldcover_2021_v200": "individual",
         "hysogs250m": "individual",
+        "unep_wcmc_mountain_class_2002": "individual",
     }
     assert all(
         source.source_id != "historical_flood_evidence_2020_2026" for source in config.sources
@@ -70,6 +72,16 @@ def test_static_landing_config_rejects_duplicate_sources_and_non_l12() -> None:
         StaticLandingConfig(basin_level=10, sources=(source,))
     with pytest.raises(ValidationError):
         StaticLandingConfig(basin_level=12, sources=(source, source))
+
+
+def test_mountain_source_is_opt_in_without_disabling_the_existing_landing_set():
+    config = load_static_landing_config(ROOT / "config/pipelines/static_landing.yaml")
+    mountain = "unep_wcmc_mountain_class_2002"
+    assert mountain not in config.selected_source_ids()
+    assert "geofabrik_vietnam_snapshot" in config.selected_source_ids()
+    assert config.selected_source_ids(mountain) == (mountain,)
+    with pytest.raises(ValueError, match="unknown static landing source"):
+        config.selected_source_ids("invalid")
 
 
 def test_hydro_subset_policy_requires_bundle_selection_fields() -> None:

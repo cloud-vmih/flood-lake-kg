@@ -28,9 +28,12 @@ def digest(value: Any) -> str:
 
 
 def configuration_hash(config: CrossingsConfig, policy_bytes: bytes) -> str:
+    values = config.model_dump(mode="json")
+    if values.get("network_scope") == "basin":
+        values.pop("network_scope")
     return digest(
         {
-            "config": config.model_dump(mode="json"),
+            "config": values,
             "policy_hash": hashlib.sha256(policy_bytes).hexdigest(),
         }
     )
@@ -53,6 +56,7 @@ def _build_signature(
                 bundle.basin_version,
                 bundle.road_run_id,
                 bundle.river_run_id,
+                *((bundle.routing_aoi_version,) if bundle.routing_aoi_version else ()),
             )
         ),
         policy_id=policy_id,
@@ -89,7 +93,10 @@ class CrossingsBuildPlan:
             raise ValueError("crossing build signature or run ID does not match its inputs")
 
     def to_document(self) -> dict[str, Any]:
-        return asdict(self)
+        document = asdict(self)
+        if self.bundle.routing_aoi_version is None:
+            document["bundle"].pop("routing_aoi_version")
+        return document
 
     @classmethod
     def from_document(cls, document: Mapping[str, Any]) -> CrossingsBuildPlan:

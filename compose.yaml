@@ -252,6 +252,7 @@ services:
         airflow pools set weather_raw_writer 1 "Serializes dynamic Raw and Meta Iceberg writers"
         airflow pools set weather_bronze_writer 1 "Serializes dynamic Bronze Iceberg writers"
         airflow pools set silver_writer 1 "Serializes Silver Spark applications"
+        airflow pools set gold_writer 1 "Serializes Gold Iceberg publication"
     restart: "no"
 
   airflow-api-server:

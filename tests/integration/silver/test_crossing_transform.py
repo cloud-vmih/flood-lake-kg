@@ -107,6 +107,31 @@ def _waterways(spark, *ways):
     )
 
 
+def test_routing_scope_includes_crossings_on_a_detour_outside_the_basin(spark):
+    inputs = _inputs(
+        spark,
+        _road("detour-bridge", "LINESTRING (104.98 21.13, 105.02 21.13)", bridge=True),
+        _road("detour-unknown", "LINESTRING (104.98 21.14, 105.02 21.14)"),
+        _road("outside", "LINESTRING (104.98 21.15, 105.02 21.15)", bridge=True),
+    )
+    scope = box(104.99, 20.99, 105.01, 21.145).wkb
+    config = _config()
+    detection = detect_crossings(*inputs, config, routing_aoi_wkb=scope)
+    policy = load_quality_policy(ROOT / "config/quality/silver_river_crossings.yaml")
+    result = evaluate_crossings(
+        detection.candidates.localCheckpoint(eager=True),
+        detection.rejected.localCheckpoint(eager=True),
+        inputs,
+        config,
+        policy,
+        pipeline_run_id="routing-test",
+        routing_aoi_wkb=scope,
+    )
+    assert {(row.road_edge_id, row.crossing_type) for row in result.accepted.collect()} == {
+        ("detour-bridge", "bridge"), ("detour-unknown", "unknown"),
+    }
+
+
 def test_preserves_point_components_and_road_tag_evidence(spark):
     bridge = _road("bridge", "LINESTRING (104.98 21, 105.02 21)", bridge=True)
     inputs = _inputs(

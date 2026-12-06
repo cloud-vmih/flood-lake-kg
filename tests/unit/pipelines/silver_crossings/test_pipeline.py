@@ -122,6 +122,7 @@ def _road(
     include_overlap=True,
     basin_valid_to=None,
     osm=None,
+    routing_aoi_version=None,
 ):
     basin = _append(
         catalog,
@@ -150,7 +151,11 @@ def _road(
         basin=basin,
         osm=osm,
         hour=hour,
-        versions={"road_version": "road-current", "basin_version": "basin-current"},
+        versions={
+            "road_version": "road-current",
+            "basin_version": "basin-current",
+            **({"routing_aoi_version": routing_aoi_version} if routing_aoi_version else {}),
+        },
     )
     return outputs[ROAD], basin
 
@@ -179,14 +184,27 @@ def _river(
     return outputs[RIVER]
 
 
-def _discover(catalog, *, legacy=(), include_osm_waterways=None):
+def _discover(catalog, *, legacy=(), include_osm_waterways=None, **kwargs):
     from flashflood_data.pipelines.silver_crossings.config import CrossingsConfig
     from flashflood_data.pipelines.silver_crossings.discovery import discover_crossing_inputs
 
-    config = {"legacy_river_versions": legacy}
+    config = {"legacy_river_versions": legacy, **kwargs}
     if include_osm_waterways is not None:
         config["include_osm_waterways"] = include_osm_waterways
     return discover_crossing_inputs(catalog, CrossingsConfig.model_validate(config))
+
+
+def test_routing_crossings_reuses_exact_scope_from_audited_road(history):
+    version = "routing-" + "1" * 64
+    _road(history)
+    _river(history)
+    with pytest.raises(ValueError, match="routing AOI"):
+        _discover(history, network_scope="routing")
+    road_pin, _ = _road(history, run_id="routing-road-audit", hour=1, routing_aoi_version=version)
+    bundle = _discover(history, network_scope="routing")
+    assert bundle.routing_aoi_version == version
+    assert bundle.road_run_id == "routing-road-audit"
+    assert bundle.snapshots[0] == PinnedSnapshot(ROAD, road_pin)
 
 
 def test_build_identity_binds_all_three_versions_pins_and_policy():
@@ -255,7 +273,8 @@ def test_load_checked_crossing_config():
     assert config.tolerance_m == 0.25
     assert config.include_osm_waterways is True
     assert config.osm_duplicate_tolerance_m == 15.0
-    assert config.geometry_processing_version == "crossing-v2"
+    assert config.geometry_processing_version == "crossing-v3-routing"
+    assert config.network_scope == "routing"
     assert config.contract_version == "v2"
     assert config.legacy_river_versions[0].pipeline_run_id == "river-39db9e82aab20a1851730a79"
     assert config.legacy_river_versions[0].river_version == "river-908118d2908038a2"

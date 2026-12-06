@@ -31,6 +31,7 @@ _RASTER_PROPERTIES = {
     "cop_dem_glo30_2024_1": "elevation",
     "esa_worldcover_2021_v200": "landcover",
     "hysogs250m": "hydrologic_soil_group",
+    "unep_wcmc_mountain_class_2002": "mountain_class",
     "worldpop_vnm_2025": "population",
 }
 _SOIL_PROPERTIES = ("clay", "sand", "silt", "bdod", "cfvo", "soc", "wv0033", "wv1500")

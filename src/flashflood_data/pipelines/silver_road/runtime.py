@@ -33,6 +33,11 @@ from flashflood_data.pipelines.silver_road.staging import (
     check_dataset,
     validate_receipt,
 )
+from flashflood_data.pipelines.study_area.routing import (
+    ROUTING_OSM_PARSER_VERSION,
+    load_routing_aoi,
+    routing_osm_parser_version,
+)
 from flashflood_data.shared.metadata.registry import load_dataset_registry
 from flashflood_data.shared.metadata.service import MetaRecorder
 from flashflood_data.shared.quality.policy import load_quality_policy
@@ -64,7 +69,8 @@ def _has_osm_node_refs(table, snapshot_id, object_id):
 
 class RoadRuntime:
     def __init__(
-        self, catalog, store, submitter, config, policy, config_hash, registry, checkpoint
+        self, catalog, store, submitter, config, policy, config_hash, registry, checkpoint,
+        *, aoi_dir=None,
     ):
         self.catalog = catalog
         self.store = store
@@ -74,6 +80,7 @@ class RoadRuntime:
         self.config_hash = config_hash
         self.registry = registry
         self.checkpoint = checkpoint
+        self.aoi_dir = aoi_dir
         self.tables = IcebergTableStore(catalog)
 
     def _table(self, name):
@@ -139,7 +146,48 @@ class RoadRuntime:
             and (signature := json.loads(row["metrics_json"] or "{}").get("build_signature"))
         )
 
+    def _audited_routing_osm_pin(self, source_object_id, scope):
+        table = INPUTS[0]
+        qualified = f"{self.catalog.name}.{table}"
+        runs, refs = self._runs("bronze_parse:geofabrik_vietnam_snapshot")
+        succeeded = {
+            row["pipeline_run_id"]: row["published_at"]
+            for row in runs
+            if row["status"] in SUCCESS and row["published_at"] is not None
+        }
+        proven = {
+            (row["pipeline_run_id"], row["iceberg_snapshot_id"])
+            for row in refs
+            if row["table_name"] == qualified and row["pipeline_run_id"] in succeeded
+        }
+        candidates = []
+        if proven:
+            lineage = self._scan(
+                "meta.lineage_edges",
+                ("pipeline_run_id", "output_snapshot_id", "mapping_version"),
+                row_filter=And(
+                    EqualTo("input_object_id", source_object_id), EqualTo("output_table", qualified),
+                ),
+            ).to_arrow().to_pylist()
+            for row in lineage:
+                run_id, snap = row["pipeline_run_id"], row["output_snapshot_id"]
+                version = row["mapping_version"] or ""
+                if (
+                    (run_id, snap) in proven
+                    and version.startswith(f"{ROUTING_OSM_PARSER_VERSION}|")
+                    and version.endswith(f"|road_aoi:{scope}")
+                ):
+                    candidates.append((succeeded[run_id], run_id, snap))
+        for _, _, snap in sorted(candidates, reverse=True):
+            if self._snapshot_exists(table, snap):
+                return PinnedSnapshot(table, snap)
+        raise ValueError(f"No audited Bronze OSM snapshot for object {source_object_id} and {scope}")
+
     def plan(self):
+        scope = (
+            load_routing_aoi(self.aoi_dir).version
+            if self.config.network_scope == "routing" else None
+        )
         pins = {name: self._pin(name) for name in INPUTS}
         source_rows = (
             self._scan(
@@ -157,20 +205,31 @@ class RoadRuntime:
         if not candidate_ids:
             raise ValueError("No available Raw Geofabrik revision")
         parsed = set()
+        parsed_filter = And(
+            In("object_id", candidate_ids),
+            And(
+                EqualTo("osm_type", "way"),
+                In("quality_status", ("passed", "warning")),
+            ),
+        )
+        if scope is not None:
+            parsed_filter = And(
+                parsed_filter, EqualTo("parser_version", routing_osm_parser_version(scope))
+            )
         for batch in self._scan(
             INPUTS[0],
             ("object_id",),
             snapshot_id=pins[INPUTS[0]].snapshot_id,
-            row_filter=And(
-                In("object_id", candidate_ids),
-                And(
-                    EqualTo("osm_type", "way"),
-                    In("quality_status", ("passed", "warning")),
-                ),
-            ),
+            row_filter=parsed_filter,
         ).to_arrow_batch_reader():
             parsed.update(batch.column("object_id").unique().to_pylist())
+        if scope is not None and not parsed:
+            raise ValueError(
+                f"No Bronze OSM object was parsed for {scope}. Reparse Geofabrik from Raw first."
+            )
         source_object = select_current_source_object(parsed, source_rows, self.config.source_id)
+        if scope is not None:
+            pins[INPUTS[0]] = self._audited_routing_osm_pin(source_object, scope)
         if self.config.require_osm_node_refs and not _has_osm_node_refs(
             self._table(INPUTS[0]), pins[INPUTS[0]].snapshot_id, source_object
         ):
@@ -200,6 +259,7 @@ class RoadRuntime:
             policy_id=self.policy.policy_id,
             contract_version=self.config.contract_version,
             history=self._history(),
+            routing_aoi_version=scope,
         )
 
     def _check_outputs(self, outputs):
@@ -286,7 +346,17 @@ class RoadRuntime:
             input_object_ids=(plan.source_object_id,),
             required_outputs=OUTPUTS,
             started_at=datetime.now(UTC),
-            build_metadata={"road_version": plan.road_version, "basin_version": plan.basin_version},
+            build_metadata={
+                "road_version": plan.road_version,
+                "basin_version": plan.basin_version,
+                **(
+                    {
+                        "routing_aoi_version": plan.routing_aoi_version,
+                        "routing_gateway_nodes": dependencies[1]["datasets"]["gateway_nodes"],
+                    }
+                    if plan.routing_aoi_version else {}
+                ),
+            },
         )
         audit.start(audit_request)
         try:
@@ -388,4 +458,5 @@ def build_road_runtime(root=None):
         configuration_hash(config, policy_path.read_bytes()),
         registry,
         settings.staging_root / "spark-checkpoints",
+        aoi_dir=paths.harmonized / "aoi",
     )

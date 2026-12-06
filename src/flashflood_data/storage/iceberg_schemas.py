@@ -2,6 +2,13 @@
 
 import pyarrow as pa
 
+from flashflood_data.shared.gold_assessment_tables import GOLD_ASSESSMENT_SCHEMAS
+from flashflood_data.shared.road_tables import (
+    ACCESS_SCHEMAS,
+    GOLD_ROAD_SCHEMAS,
+    PROFILE_SCHEMAS,
+    ROAD_STATUS_SCHEMAS,
+)
 from flashflood_data.storage.iceberg import source_objects_arrow_schema
 
 _TYPES = {
@@ -41,6 +48,7 @@ BRONZE_KEYS: dict[str, tuple[str, ...]] = {
     "raster_coverage": ("band_or_layer",),
     "historical_event_raw": ("source_record_id",),
     "news_article_raw": ("article_key",),
+    "road_status_raw": ("source_row_number",),
     "weather_raster_slice": (
         "source_grid_version",
         "spatial_scope_id",
@@ -64,6 +72,11 @@ def _schema(definition: str) -> pa.Schema:
 
 
 _DEFINITIONS = {
+    **GOLD_ASSESSMENT_SCHEMAS,
+    **GOLD_ROAD_SCHEMAS,
+    **ROAD_STATUS_SCHEMAS,
+    **ACCESS_SCHEMAS,
+    **PROFILE_SCHEMAS,
     ("meta", "source_registry"): """
         source_id string !
         source_version string !

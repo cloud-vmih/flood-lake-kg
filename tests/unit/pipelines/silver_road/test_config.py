@@ -17,6 +17,7 @@ def test_checked_in_config_identifies_road_scope_and_validates_speed_policy():
     assert config.measurement_crs == "EPSG:32648"
     assert config.speed_kmh_by_class == {}
     assert config.require_osm_node_refs is True
+    assert config.network_scope == "routing"
     assert {"residential", "unclassified", "living_street", "service"} <= set(
         config.highway_classes
     )

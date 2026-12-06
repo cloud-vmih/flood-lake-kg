@@ -17,6 +17,7 @@ from flashflood_data.pipelines.silver_crossings.pipeline import (
 from flashflood_data.pipelines.silver_crossings.quality import evaluate_crossings
 from flashflood_data.pipelines.silver_crossings.reader import read_crossing_inputs
 from flashflood_data.pipelines.silver_crossings.transform import detect_crossings
+from flashflood_data.pipelines.study_area.routing import load_routing_aoi
 from flashflood_data.shared.quality.policy import load_quality_policy
 from flashflood_data.shared.spark.models import load_spark_runtime_config
 from flashflood_data.shared.spark.session import build_spark_session
@@ -44,11 +45,18 @@ def main():
     try:
         started = monotonic()
         inputs = read_crossing_inputs(spark, plan, runtime.catalog_name)
+        routing_aoi_wkb = None
+        if plan.bundle.routing_aoi_version is not None:
+            scope = load_routing_aoi(
+                ROOT / "dataset/harmonized/aoi", version=plan.bundle.routing_aoi_version
+            )
+            routing_aoi_wkb = scope.geometry.wkb
         detected = detect_crossings(
             *inputs[:3],
             config,
             osm_waterways=inputs[3] if len(inputs) == 4 else None,
             river_version=plan.bundle.river_version,
+            routing_aoi_wkb=routing_aoi_wkb,
         )
         # The DAG uses Parquet to separate detect from validation. Bound the
         # preview's Spark plan across that same boundary in a single process.
@@ -67,6 +75,7 @@ def main():
                 plan.bundle.river_version,
                 plan.bundle.basin_version,
             ),
+            routing_aoi_wkb=routing_aoi_wkb,
         )
         accepted = dq.accepted.withColumn(
             "crossing_source",
@@ -154,6 +163,7 @@ def main():
             "build_signature": plan.build_signature,
             "road_version": plan.bundle.road_version,
             "river_version": plan.bundle.river_version,
+            "routing_aoi_version": plan.bundle.routing_aoi_version,
             "blocked": dq.blocked,
             "counts": {
                 row.crossing_type: row["count"]

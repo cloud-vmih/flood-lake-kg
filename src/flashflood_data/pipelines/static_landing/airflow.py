@@ -45,6 +45,7 @@ EXPECTED_SOURCE_IDS = (
     "soilgrids_2_0",
     "esa_worldcover_2021_v200",
     "hysogs250m",
+    "unep_wcmc_mountain_class_2002",
 )
 CONFIG_PATH = ProjectPaths.discover().root / "config" / "pipelines" / "static_landing.yaml"
 LOGGER = logging.getLogger(__name__)
@@ -116,8 +117,13 @@ def register_meta_registry() -> dict[str, int]:
 
 
 @task(retries=2)
-def publish_source(source_id: str, landing_run_id: str) -> dict[str, object]:
+def publish_source(
+    source_id: str, landing_run_id: str, requested_source_id: str = "",
+) -> dict[str, object] | None:
     """Publish one source or return a sanitized failure envelope."""
+    config = load_static_landing_config(CONFIG_PATH)
+    if source_id not in config.selected_source_ids(requested_source_id):
+        return None
     try:
         service = build_static_landing_service()
         batch = service.publish_source(source_id, landing_run_id)
@@ -128,8 +134,10 @@ def publish_source(source_id: str, landing_run_id: str) -> dict[str, object]:
 
 
 @task(retries=2)
-def register_batch(envelope_json: dict[str, object]) -> dict[str, object]:
+def register_batch(envelope_json: dict[str, object] | None) -> dict[str, object] | None:
     """Register a published source batch or pass its failure through."""
+    if envelope_json is None:
+        return None
     source_id = str(envelope_json.get("source_id", "unknown_source"))
     try:
         envelope = LandingTaskEnvelope.model_validate(envelope_json)
@@ -149,8 +157,12 @@ def register_batch(envelope_json: dict[str, object]) -> dict[str, object]:
 
 
 @task(retries=2)
-def cleanup_batch(envelope_json: dict[str, object], landing_run_id: str) -> dict[str, object]:
+def cleanup_batch(
+    envelope_json: dict[str, object] | None, landing_run_id: str,
+) -> dict[str, object] | None:
     """Remove committed run staging or pass a prior failure through."""
+    if envelope_json is None:
+        return None
     source_id = str(envelope_json.get("source_id", "unknown_source"))
     try:
         envelope = LandingTaskEnvelope.model_validate(envelope_json)
@@ -174,8 +186,10 @@ def cleanup_batch(envelope_json: dict[str, object], landing_run_id: str) -> dict
 
 
 @task(retries=2)
-def audit_registered_meta(envelope_json: dict[str, object]) -> dict[str, object]:
+def audit_registered_meta(envelope_json: dict[str, object] | None) -> dict[str, object] | None:
     """Audit the source-object snapshot in the existing raw landing DAG."""
+    if envelope_json is None:
+        return None
     source_id = str(envelope_json.get("source_id", "unknown_source"))
     try:
         envelope = LandingTaskEnvelope.model_validate(envelope_json)
@@ -215,9 +229,11 @@ def audit_registered_meta(envelope_json: dict[str, object]) -> dict[str, object]
 
 
 @task_group
-def source_landing_group(source_id: str, landing_run_id: str):
+def source_landing_group(source_id: str, landing_run_id: str, requested_source_id: str):
     """Create the three metadata-only boundaries for one source."""
-    published = publish_source.override(pool="source_landing_writer")(source_id, landing_run_id)
+    published = publish_source.override(pool="source_landing_writer")(
+        source_id, landing_run_id, requested_source_id
+    )
     registered = register_batch.override(pool="source_landing_writer")(published)
     cleaned = cleanup_batch.override(pool="source_landing_writer")(registered, landing_run_id)
     audited = audit_registered_meta(cleaned)
@@ -229,10 +245,14 @@ def publish_run_summary(
     landing_run_id: str,
     source_ids: tuple[str, ...],
     envelope_documents: list[dict[str, object] | None],
+    requested_source_id: str = "",
 ) -> dict[str, object]:
     """Emit a combined result and make an incomplete landing run visible."""
     envelopes = []
+    selected = load_static_landing_config(CONFIG_PATH).selected_source_ids(requested_source_id)
     for source_id, document in zip(source_ids, envelope_documents, strict=True):
+        if source_id not in selected:
+            continue
         try:
             envelopes.append(LandingTaskEnvelope.model_validate(document))
         except (TypeError, ValueError):
@@ -279,20 +299,21 @@ def publish_run_summary(
 def static_source_landing_dag():
     """Build fixed, independent task groups from the approved landing policy."""
     landing_run_id = "{{ run_id }}"
+    requested_source_id = "{{ dag_run.conf.get('source_id', '') if dag_run else '' }}"
     registry_ready = register_meta_registry()
     source_ids = _configured_source_ids()
     results = []
     previous_cleanup = None
     for source_id in source_ids:
         published, cleaned = source_landing_group.override(group_id=source_id)(
-            source_id, landing_run_id
+            source_id, landing_run_id, requested_source_id
         )
         registry_ready >> published
         if previous_cleanup is not None:
             previous_cleanup >> published
         results.append(cleaned)
         previous_cleanup = cleaned
-    publish_run_summary(landing_run_id, source_ids, results)
+    publish_run_summary(landing_run_id, source_ids, results, requested_source_id)
 
 
 static_source_landing = static_source_landing_dag()

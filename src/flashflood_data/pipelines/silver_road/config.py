@@ -24,6 +24,7 @@ class RoadNetworkConfig(BaseModel):
     input_table: Literal["bronze.osm_feature_raw"] = "bronze.osm_feature_raw"
     source_object_table: Literal["meta.source_objects"] = "meta.source_objects"
     basin_table: Literal["silver.dim_basin"] = "silver.dim_basin"
+    network_scope: Literal["basin", "routing"] = "basin"
     output_tables: RoadOutputTables = Field(default_factory=RoadOutputTables)
     target_crs: Literal["EPSG:4326"] = "EPSG:4326"
     measurement_crs: Literal["EPSG:32648"] = "EPSG:32648"

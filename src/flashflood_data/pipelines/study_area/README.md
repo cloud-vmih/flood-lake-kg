@@ -6,3 +6,7 @@ thượng nguồn.
 
 Đọc theo thứ tự: `pipeline.py` → `aoi.py` → `hydro.py`. Entrypoint là
 `flashflood-data build-aoi --root .` hoặc `make lakehouse-aoi`.
+
+Dựng riêng AOI routing bằng `make lakehouse-routing-aoi`. Lệnh đọc
+`core_aoi.geoparquet` và `admin/vietnam_boundary.geoparquet` đã có trong
+Dataset Harmonized, rồi ghi phiên bản routing và cập nhật `routing_aoi_current`.

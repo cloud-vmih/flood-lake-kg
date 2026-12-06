@@ -1,4 +1,4 @@
-"""Detect road–waterway intersections within the pinned basin area."""
+"""Detect road–waterway intersections within the Road network's pinned area."""
 
 from __future__ import annotations
 
@@ -91,9 +91,13 @@ def source_geometry(frame: Any, name: str) -> Any:
     )
 
 
-def basin_area(basins: Any) -> Any:
+def basin_area(basins: Any, routing_aoi_wkb: bytes | None = None) -> Any:
     from pyspark.sql import functions as F
 
+    if routing_aoi_wkb is not None:
+        return basins.agg(F.min("basin_version").alias("basin_version")).withColumn(
+            "_aoi", F.call_function("ST_GeomFromWKB", F.lit(routing_aoi_wkb))
+        )
     return source_geometry(basins, "_basin_geometry").agg(
         F.expr("ST_Union_Agg(_basin_geometry)").alias("_aoi"),
         F.min("basin_version").alias("basin_version"),
@@ -233,7 +237,7 @@ def _suppressed_osm_points(hydro: Any, osm: Any, config: CrossingsConfig) -> Any
     # Distinct points can share a rounded key. Keep their exact geometry through
     # reciprocal matching so ambiguity is preserved for quality validation.
     point_key = F.struct(*POINT_KEYS)
-    hydro_locations = hydro.filter(F.col("crossing_type").isin("bridge", "ford")).select(
+    hydro_locations = hydro.select(
         *match_keys, point_key.alias("hydro_key"), F.expr(projection).alias("hydro_point")
     )
     osm_locations = osm.select(
@@ -262,6 +266,8 @@ def _osm_candidates(
     aoi: Any,
     river_version: str | None,
     config: CrossingsConfig,
+    *,
+    include_unknown: bool,
 ) -> tuple[Any, Any, dict[str, int]]:
     from pyspark.sql import Window
     from pyspark.sql import functions as F
@@ -269,8 +275,11 @@ def _osm_candidates(
     osm_lines = _in_aoi_envelope(source_geometry(osm_source, "_river_geom"), "_river_geom", aoi)
     osm_lines = osm_lines.select(*OSM_KEYS, "_river_geom").persist()
     crossing_type, _ = tag_classification(*(F.col(tag) for tag in ROAD_EVIDENCE[:3]))
+    road_candidates = road_lines if include_unknown else road_lines.filter(
+        crossing_type.isin("bridge", "ford")
+    )
     pairs = (
-        road_lines.filter(crossing_type.isin("bridge", "ford"))
+        road_candidates
         .join(
             osm_lines,
             (F.col("source_object_id") == F.col("waterway_object_id"))
@@ -325,6 +334,7 @@ def detect_crossings(
     *,
     osm_waterways: Any = None,
     river_version: str | None = None,
+    routing_aoi_wkb: bytes | None = None,
 ) -> CrossingDetection:
     """Return crossing candidates, source and overlap evidence, and branch counts."""
     from pyspark.sql import functions as F
@@ -334,7 +344,7 @@ def detect_crossings(
         for frame, keys in zip((roads, rivers, basins), INPUT_KEYS, strict=True)
     )
     road_source, river_source, basin_source = sources
-    aoi = basin_area(basin_source).persist()
+    aoi = basin_area(basin_source, routing_aoi_wkb).persist()
     road_lines = _in_aoi_envelope(source_geometry(road_source, "_road_geom"), "_road_geom", aoi)
     river_lines = _in_aoi_envelope(source_geometry(river_source, "_river_geom"), "_river_geom", aoi)
     road_lines = road_lines.select(*PAIR_KEYS[:2], *ROAD_EVIDENCE, "_road_geom").persist()
@@ -358,7 +368,8 @@ def detect_crossings(
         input_keys = (*input_keys, OSM_INPUT_KEYS)
         hydro = hydro.persist()
         osm_points, osm_rejected, osm_metrics = _osm_candidates(
-            road_lines, osm_source, hydro, aoi, river_version, config
+            road_lines, osm_source, hydro, aoi, river_version, config,
+            include_unknown=routing_aoi_wkb is not None,
         )
         candidates = hydro.unionByName(osm_points)
         rejected = rejected.unionByName(osm_rejected)

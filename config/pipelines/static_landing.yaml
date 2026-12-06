@@ -48,3 +48,9 @@ sources:
     filename_contains: Global_Hydrologic_Soil_Group_1566.zip
     output_name: HYSOGs250m_environmental_aoi.tif
     selection: {coverage: environmental_aoi, native_grid: true}
+  - source_id: unep_wcmc_mountain_class_2002
+    mode: individual
+    manual_only: true
+    filename_contains: MountainClasses.tif
+    output_name: MountainClasses_routing_aoi.tif
+    selection: {coverage: routing_aoi, native_grid: true, property: mountain_class}

@@ -1,0 +1,49 @@
+"""Physical Gold assessment table fields, shared by storage readers and writers."""
+
+GOLD_ASSESSMENT_SCHEMAS = {
+    ("gold", "basin_flood_assessment"): """
+        assessment_id string !
+        assessment_set_id string !
+        basin_id string !
+        basin_version string !
+        spatial_scope_id string !
+        assessment_type string !
+        run_mode string !
+        as_of_time timestamp !
+        target_time timestamp !
+        window_start timestamp !
+        window_end timestamp !
+        window_hours int !
+        forecast_lead_minutes int ?
+        observation_cutoff timestamp ?
+        configuration_id string !
+        threshold_version string ?
+        revision_id string !
+        supersedes_id string ?
+        rain_event_id string ?
+        storm_state_ref string ?
+        arc_class string ?
+        cn_base double ?
+        cn_selected double ?
+        soil_moisture_at_event_start double ?
+        cn_fallback boolean !
+        rainfall_mm double ?
+        excess_rainfall_mm double ?
+        runoff_mm double ?
+        excess_threshold_mm double ?
+        runoff_threshold_mm double ?
+        excess_ratio double ?
+        runoff_ratio double ?
+        ranking_ratio double ?
+        priority_level string ?
+        priority_rank int ?
+        reason_codes list_string !
+        source_refs json !
+        coverage_by_signal json !
+        data_status string !
+        quality_status string !
+        calibration_status string !
+        pipeline_run_id string !
+        published_at timestamp !
+    """,
+}

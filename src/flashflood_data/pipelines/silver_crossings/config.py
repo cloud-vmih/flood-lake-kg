@@ -20,6 +20,7 @@ class CrossingsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
     pipeline_id: Literal["silver_river_crossings"] = "silver_river_crossings"
+    network_scope: Literal["basin", "routing"] = "basin"
     target_crs: Literal["EPSG:4326"] = "EPSG:4326"
     measurement_crs: Literal["EPSG:32648"] = "EPSG:32648"
     coordinate_precision: int = Field(default=7, ge=0, le=12, strict=True)

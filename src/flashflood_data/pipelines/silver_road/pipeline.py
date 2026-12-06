@@ -31,8 +31,11 @@ def digest(value):
 
 
 def configuration_hash(config, policy_bytes):
+    values = config.model_dump(mode="json")
+    if values.get("network_scope") == "basin":
+        values.pop("network_scope")
     return hashlib.sha256(
-        canonical(config.model_dump(mode="json")).encode() + policy_bytes
+        canonical(values).encode() + policy_bytes
     ).hexdigest()
 
 
@@ -51,6 +54,7 @@ class RoadBuildPlan:
     contract_version: str
     missing_outputs: tuple[str, ...]
     completed_outputs: tuple[str, ...]
+    routing_aoi_version: str | None = None
 
     def __post_init__(self):
         if len(self.snapshots) != len(INPUTS) or {s.table for s in self.snapshots} != set(INPUTS):
@@ -68,6 +72,10 @@ class RoadBuildPlan:
             raise ValueError("incomplete road build identity")
         if not _HASH.fullmatch(self.config_hash) or not _HASH.fullmatch(self.build_signature):
             raise ValueError("invalid road configuration or build signature")
+        if self.routing_aoi_version is not None and not re.fullmatch(
+            r"routing-[0-9a-f]{64}", self.routing_aoi_version
+        ):
+            raise ValueError("invalid Road routing AOI version")
         by_stage = (*self.missing_outputs, *self.completed_outputs)
         if len(by_stage) != len(OUTPUTS) or set(by_stage) != set(OUTPUTS):
             raise ValueError("road plan must cover the three outputs exactly once")
@@ -78,7 +86,10 @@ class RoadBuildPlan:
             raise ValueError("invalid road plan state or run ID")
 
     def to_document(self):
-        return asdict(self)
+        document = asdict(self)
+        if self.routing_aoi_version is None:
+            document.pop("routing_aoi_version")
+        return document
 
     @classmethod
     def from_document(cls, value):
@@ -102,9 +113,11 @@ def plan_road_build(
     policy_id,
     contract_version,
     history=(),
+    routing_aoi_version=None,
 ):
     snapshots = tuple(sorted(snapshots))
     by_name = {s.table: s.snapshot_id for s in snapshots}
+    routing = {"routing_aoi_version": routing_aoi_version} if routing_aoi_version else {}
     # Third-party ingestion advances meta.source_objects. The selected immutable
     # object, not an unrelated Meta commit, determines the Road input revision.
     road_version = (
@@ -116,6 +129,7 @@ def plan_road_build(
                 "basin_version": basin_version,
                 "config_hash": config_hash,
                 "algorithm_version": algorithm_version,
+                **routing,
             }
         )[:20]
     )
@@ -142,6 +156,7 @@ def plan_road_build(
         contract_version=contract_version,
         missing_outputs=incremental.missing_outputs,
         completed_outputs=incremental.completed_outputs,
+        routing_aoi_version=routing_aoi_version,
     )
 
 

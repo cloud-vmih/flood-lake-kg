@@ -34,6 +34,11 @@ lakehouse-aoi:
 	.venv/bin/flashflood-data build-aoi --root . --json-summary
 
 
+.PHONY: lakehouse-routing-aoi
+lakehouse-routing-aoi:
+	.venv/bin/flashflood-data build-routing-aoi --root .
+
+
 lakehouse-python-setup:
 	tools/bootstrap/setup_python_runtime.sh
 

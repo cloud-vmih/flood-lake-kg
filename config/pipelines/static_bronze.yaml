@@ -7,11 +7,12 @@ sources:
   basinatlas_v10: {target_table: basin_polygon_raw, parser_version: v2-vietnam-l12-h1, status: ready}
   hydrorivers_v10: {target_table: river_reach_raw, parser_version: v2-vietnam-l12-h1, status: ready}
   worldpop_vnm_2025: {target_table: raster_coverage, parser_version: v1, status: ready}
-  geofabrik_vietnam_snapshot: {target_table: osm_feature_raw, parser_version: v2-road-node-refs, status: ready}
+  geofabrik_vietnam_snapshot: {target_table: osm_feature_raw, parser_version: v3-routing-inputs, status: ready}
   cop_dem_glo30_2024_1: {target_table: raster_coverage, parser_version: v1, status: ready}
   soilgrids_2_0: {target_table: raster_coverage, parser_version: v2-selection-labels, batch_size: 16, status: ready}
   esa_worldcover_2021_v200: {target_table: raster_coverage, parser_version: v1, status: ready}
   hysogs250m: {target_table: raster_coverage, parser_version: v1, status: ready}
+  unep_wcmc_mountain_class_2002: {target_table: raster_coverage, parser_version: mountain-class-v1, status: ready}
 rules:
   raw_object_available: {severity: fatal, description: "Raw object is available in source_objects and MinIO"}
   zip_membership_valid: {severity: fatal, description: "Source ZIP archive contains required shapefile members"}

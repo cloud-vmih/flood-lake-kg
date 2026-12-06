@@ -7,6 +7,7 @@ policies:
   retention:
     manual-review: "No automatic retention or purge is configured for these datasets."
 sources:
+  unep_wcmc_mountain_class_2002: {provider: UNEP-WCMC, dataset: Mountains of the World (2002)}
   hysogs250m: {provider: ORNL DAAC, dataset: Global Hydrologic Soil Groups (HYSOGs250m)}
   hydrosheds_dir_15s_v11_as: {provider: HydroSHEDS, dataset: Native flow direction Asia 15s v1.1}
   sonla_admin_2025: {provider: Son La provincial government, dataset: Son La 2025 administration}
@@ -40,6 +41,9 @@ datasets:
   bronze.news_article_raw:
     description: "Source-faithful full-text news revisions linked to immutable Raw responses"
     quality_policy_id: bronze_flood_news-v1
+  bronze.road_status_raw:
+    description: "Original time-stamped operational road reports"
+    quality_policy_id: road-status-evidence-v1
   silver.dim_basin:
     description: "Canonical versioned L12 basin geometry, identity and Atlas metrics"
     quality_policy_id: silver_basin_topology-v1
@@ -64,6 +68,18 @@ datasets:
   silver.road_basin:
     description: "Positive metric overlap of road edges with versioned hydrological basins"
     quality_policy_id: silver_road_network-v1
+  silver.road_edge_terrain:
+    description: "Versioned DEM profiles and mountain coverage by road edge"
+    quality_policy_id: silver_road_routing_profile_v1
+  silver.road_edge_travel_profile:
+    description: "Directional access and travel costs for a versioned vehicle profile"
+    quality_policy_id: silver_road_routing_profile_v1
+  silver.road_access_point:
+    description: "Settlement, facility and gateway positions on a versioned road graph"
+    quality_policy_id: road-access-snap-v1
+  silver.road_status_evidence:
+    description: "Road passability reports matched to directed road edges over time"
+    quality_policy_id: road-status-evidence-v1
   silver.river_crossing:
     contract_version: v2
     description: "Point intersections of versioned road edges with HydroRIVERS or OSM waterways"
@@ -119,3 +135,18 @@ datasets:
   quarantine.rejected_rows:
     description: "Row-level rejects retained with rule evidence for repair and replay"
     quality_policy_id: quarantine-row-rejection-v1
+  gold.basin_flood_assessment:
+    description: "Versioned basin rainfall, SCS-CN excess and runoff for a consistent assessment set"
+    quality_policy_id: gold-basin-flood-assessment-v1
+  gold.road_scenario:
+    description: "Audited graph, profile, time and evidence context for a road scenario"
+    quality_policy_id: road-accessibility-v1
+  gold.road_disruption_scenario:
+    description: "Directional road disruption evidence and costs in a scenario"
+    quality_policy_id: road-accessibility-v1
+  gold.settlement_accessibility:
+    description: "Directed access to service destinations before and during a scenario"
+    quality_policy_id: road-accessibility-v1
+  gold.evacuation_route:
+    description: "Auditable route selected from a versioned scenario"
+    quality_policy_id: road-accessibility-v1

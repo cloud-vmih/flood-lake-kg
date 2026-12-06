@@ -21,8 +21,8 @@ from flashflood_data.pipelines.silver_road.pipeline import (
     stage_request,
 )
 from flashflood_data.pipelines.silver_road.quality import evaluate_road_bundle
-from flashflood_data.pipelines.silver_road.reader import read_road_inputs
-from flashflood_data.pipelines.silver_road.spark_job import scoped_graph
+from flashflood_data.pipelines.silver_road.reader import read_road_inputs, read_routing_wkb
+from flashflood_data.pipelines.silver_road.spark_job import scope_graph_edges, scoped_graph
 from flashflood_data.pipelines.silver_road.topology import build_road_graph
 from flashflood_data.shared.quality.policy import load_quality_policy
 from flashflood_data.shared.spark.models import load_spark_runtime_config
@@ -66,6 +66,7 @@ def preview(spark, runtime, plan, config, policy):
     preview_plan = replace(plan, action="build", missing_outputs=OUTPUTS, completed_outputs=())
     request = stage_request(preview_plan, "normalize")
     osm, basins = read_road_inputs(spark, request, config, plan, catalog=runtime.catalog_name)
+    routing_aoi_wkb = read_routing_wkb(ROOT / "dataset/harmonized/aoi", plan.routing_aoi_version)
     counts = Counter()
     tags = F.from_json("tags_json", "map<string,string>")
     for row in (
@@ -77,7 +78,7 @@ def preview(spark, runtime, plan, config, policy):
         .collect()
     ):
         counts[row.highway] = row["count"]
-    normalized = normalize_roads(osm, basins, config)
+    normalized = normalize_roads(osm, basins, config, routing_aoi_wkb=routing_aoi_wkb)
     accepted = normalized.accepted.cache()
     accepted_by_class = {
         row.highway_class: row.ways
@@ -97,7 +98,9 @@ def preview(spark, runtime, plan, config, policy):
     all_edges = all_edges.cache()
     all_edge_count = all_edges.count()
     graphed_at = monotonic()
-    nodes, edges, relations = scoped_graph(nodes, all_edges, basins, config)
+    routing = routing_aoi_wkb is not None
+    graph_edges = scope_graph_edges(all_edges, routing_aoi_wkb) if routing else all_edges
+    nodes, edges, relations = scoped_graph(nodes, graph_edges, basins, config, routing=routing)
     edges_by_class = {
         row.highway_class: row["count"] for row in edges.groupBy("highway_class").count().collect()
     }
@@ -134,6 +137,7 @@ def preview(spark, runtime, plan, config, policy):
         "road_version": plan.road_version,
         "source_object_id": plan.source_object_id,
         "basin_version": plan.basin_version,
+        "routing_aoi_version": plan.routing_aoi_version,
         "basins": basins.count(),
         "basins_with_road": relations.select("basin_id").distinct().count(),
         "relations": relations.count(),

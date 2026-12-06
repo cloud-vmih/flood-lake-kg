@@ -91,7 +91,8 @@ def test_landing_service_uses_project_root_environment(monkeypatch, tmp_path: Pa
         LANDING_RUNTIME.build_static_landing_service()
 
 
-def test_land_static_routes_sources_and_run_id(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("source_id", ["hydrobasins_v1c", "unep_wcmc_mountain_class_2002"])
+def test_land_static_routes_sources_and_run_id(monkeypatch, tmp_path: Path, source_id: str) -> None:
     RecordingLandingService.calls = []
     monkeypatch.setattr(
         CLI_MODULE,
@@ -105,7 +106,7 @@ def test_land_static_routes_sources_and_run_id(monkeypatch, tmp_path: Path) -> N
             "--root",
             str(tmp_path),
             "--source",
-            "hydrobasins_v1c",
+            source_id,
             "--run-id",
             "manual-1",
             "--json-summary",
@@ -113,7 +114,7 @@ def test_land_static_routes_sources_and_run_id(monkeypatch, tmp_path: Path) -> N
     )
 
     assert result.exit_code == 0, result.output
-    assert RecordingLandingService.calls == [(["hydrobasins_v1c"], "manual-1")]
+    assert RecordingLandingService.calls == [([source_id], "manual-1")]
     assert json.loads(result.stdout)["status"] == "completed"
 
 

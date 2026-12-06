@@ -1,0 +1,8 @@
+contract_version: v1
+algorithm_version: scs-cn-fixed-retrospective-v1
+policy_id: gold-basin-flood-assessment-v1
+dry_gap_hours: 6
+initial_abstraction_ratio: 0.2
+minimum_weather_coverage: 0.8
+minimum_cn_coverage: 0.95
+allow_era5_precipitation_fallback: true

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -82,6 +83,7 @@ class CrossingInputBundle:
     basin_version: str
     road_run_id: str
     river_run_id: str
+    routing_aoi_version: str | None = None
 
     def __post_init__(self) -> None:
         by_name = {pin.table: pin for pin in self.snapshots}
@@ -103,6 +105,11 @@ class CrossingInputBundle:
             for value in identifiers
         ):
             raise ValueError("crossing input versions and audit run IDs must be nonempty strings")
+        if self.routing_aoi_version is not None and (
+            not isinstance(self.routing_aoi_version, str)
+            or not re.fullmatch(r"routing-[0-9a-f]{64}", self.routing_aoi_version)
+        ):
+            raise ValueError("invalid audited Road routing AOI version")
         object.__setattr__(self, "snapshots", tuple(by_name[name] for name in expected))
 
     @classmethod

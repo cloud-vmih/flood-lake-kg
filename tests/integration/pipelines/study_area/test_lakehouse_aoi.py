@@ -4,10 +4,13 @@ from pathlib import Path
 
 import geopandas as gpd
 from shapely.geometry import box
+from typer.testing import CliRunner
 
 from flashflood_data.catalog import AssetCatalog
+from flashflood_data.cli import app
 from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.study_area import StudyAreaPipeline
+from flashflood_data.pipelines.study_area.routing import load_routing_aoi
 
 
 def test_lakehouse_aoi_reads_l12_without_l10(project_paths: ProjectPaths) -> None:
@@ -41,6 +44,26 @@ def test_lakehouse_aoi_reads_l12_without_l10(project_paths: ProjectPaths) -> Non
     assert (aoi_dir / "environmental_aoi.geoparquet").is_file()
     assert (aoi_dir / "hydrological_aoi.geoparquet").is_file()
     assert (aoi_dir / "vietnam_hydrological_aoi.geoparquet").is_file()
+    assert not (aoi_dir / "routing_aoi_current").exists()
+    original_aoi = {
+        path.name: (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
+        for path in aoi_dir.iterdir()
+        if path.is_file()
+    }
+    basin_dir.rename(basin_dir.with_name("unavailable-hydrobasins"))
+
+    result = CliRunner().invoke(app, ["build-routing-aoi", "--root", str(root)])
+
+    assert result.exit_code == 0, result.output
+    assert load_routing_aoi(aoi_dir).geometry.covers(box(103.01, 20.01, 103.09, 20.09))
+    assert {
+        name: (
+            (aoi_dir / name).read_bytes(),
+            (aoi_dir / name).stat().st_ino,
+            (aoi_dir / name).stat().st_mtime_ns,
+        )
+        for name in original_aoi
+    } == original_aoi
 
 
 def test_make_has_only_l12_aoi_target() -> None:
@@ -48,6 +71,8 @@ def test_make_has_only_l12_aoi_target() -> None:
     makefile = (root / "Makefile").read_text()
     assert "lakehouse-aoi:" in makefile
     assert "flashflood-data build-aoi --root ." in makefile
+    assert "lakehouse-routing-aoi:" in makefile
+    assert "flashflood-data build-routing-aoi --root ." in makefile
     assert "preflight-aoi:" not in makefile
     assert "--aoi-level" not in makefile
     assert "hydrobasins_level: 12" in (root / "config/study_area.yaml").read_text()

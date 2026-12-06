@@ -3,6 +3,7 @@ source_id: geofabrik_vietnam_snapshot
 input_table: bronze.osm_feature_raw
 source_object_table: meta.source_objects
 basin_table: silver.dim_basin
+network_scope: routing
 target_crs: EPSG:4326
 measurement_crs: EPSG:32648
 highway_classes:

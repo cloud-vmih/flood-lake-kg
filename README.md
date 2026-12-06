@@ -114,6 +114,10 @@ Nếu phạm vi basin Sơn La thay đổi, kiểm tra `basin_version` trước k
 các DAG Silver. Trình tự kiểm tra và repair ở
 [runbook AOI và coverage](docs/runbooks/aoi_coverage_repair.md).
 
+Trước khi parse OSM cho mạng đường, dựng thêm AOI routing với
+`make lakehouse-routing-aoi`. Máy đã có ranh hành chính chỉ cần chạy lệnh này
+khi tạo hoặc đổi phạm vi routing.
+
 ## 3. Chạy DAG
 
 Mở Airflow tại <http://127.0.0.1:8080/>, unpause DAG cần dùng và chọn
@@ -129,11 +133,12 @@ trigger DAG phụ thuộc. Các DAG static, Silver và flood event chạy thủ 
    object đã đăng ký, kiểm tra dữ liệu và ghi các bảng Bronze. Raster được lập
    chỉ mục trong `bronze.raster_coverage`, còn pixel nằm ở Raw.
 
-Landing cấu hình 12 nguồn gồm địa giới Sơn La và GADM, HydroBASINS, BasinATLAS,
+Landing có 12 nguồn mặc định gồm địa giới Sơn La và GADM, HydroBASINS, BasinATLAS,
 HydroRIVERS, HydroSHEDS flow direction, Copernicus DEM, SoilGrids, WorldCover, HYSOGs250m,
 Geofabrik OSM và WorldPop. Raw vector lớn có các subset
 `hydrobasins_l12_vietnam_h1.zip`, `basinatlas_l12_vietnam_h1.zip` và
 `hydrorivers_vietnam_h1.zip`.
+Nguồn phân loại địa hình núi UNEP-WCMC chạy riêng khi đã chuẩn bị GeoTIFF và checksum.
 
 Khi chạy lại, Landing tái sử dụng object phù hợp. Bronze kiểm tra `object_id`,
 phiên bản parser và bằng chứng publish trước khi parse. Có thể chạy riêng một
@@ -195,6 +200,23 @@ tra chất lượng và ghi lại snapshot đầu ra, audit và lineage.
 | [`silver_river_crossings`](airflow/dags/silver_river_crossings.py) | Kết quả Road và River Silver, OSM waterway | `river_crossing` |
 | [`silver_facilities`](airflow/dags/silver_facilities.py) | OSM Bronze, Exposure AOI và basin | `dim_facility`, `facility_basin` |
 | [`silver_population`](airflow/dags/silver_population.py) | WorldPop, basin và hai bộ ranh xã đã harmonize | `source_grid`, `population_grid`, `population_by_admin`, `population_by_basin` |
+| [`silver_road_routing_profile`](airflow/dags/silver_road_routing_profile.py) | Road đã audit, tile DEM và lớp phân loại núi | `road_edge_terrain`, `road_edge_travel_profile` |
+| [`silver_road_access_points`](airflow/dags/silver_road_access_points.py) | Road, OSM place và Facilities | `road_access_point` |
+
+### Định tuyến và khả năng tiếp cận
+
+[Runbook định tuyến](docs/runbooks/road_routing_accessibility.md) hướng dẫn chuẩn
+bị AOI routing bằng `make lakehouse-routing-aoi`, chạy Road/Crossings và hai DAG
+Silver, nạp báo cáo đường qua
+`road_status_ingest`, mô phỏng cô lập bằng `gold_road_accessibility` và mở
+panel tại localhost.
+
+### Gold đánh giá lưu vực
+
+[`gold_basin_flood_assessment`](airflow/dags/gold_basin_flood_assessment.py)
+đọc Weather và Curve Number Silver theo snapshot đã audit để tính mưa,
+mưa dư SCS–CN và runoff hồi cứu theo cửa sổ 3 giờ. Xem cấu hình trigger,
+cách đọc kết quả và thứ tự file trong [hướng dẫn DAG Gold](src/flashflood_data/pipelines/gold_basin_flood_assessment/README.md).
 
 Chi tiết cách chạy và đọc code ở [các package pipeline](#7-cấu-trúc-repository)
 và [kiến trúc Spark Silver](docs/spark_bronze_to_silver_architecture.md).

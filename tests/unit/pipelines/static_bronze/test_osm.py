@@ -298,3 +298,40 @@ def test_production_osm_policy_selects_required_facilities_and_flood_features() 
     assert selection.matching_groups({"amenity": "hospital"}) == ("critical_facility",)
     assert selection.matching_groups({"power": "substation"}) == ("critical_facility",)
     assert selection.matching_groups({"amenity": "cafe"}) == ()
+
+
+def test_routing_osm_retains_settlement_tags_and_full_connector(tmp_path):
+    path = tmp_path / "routing.osm.pbf"
+    road_tags = {
+        "highway": "tertiary", "access": "yes", "vehicle": "destination",
+        "motor_vehicle": "yes", "motorcar": "yes", "maxspeed": "50",
+        "maxspeed:backward": "40", "motorcar:forward": "no", "surface": "gravel",
+        "smoothness": "bad",
+    }
+    with osmium.SimpleWriter(path) as writer:
+        for node_id, x, tags in (
+            (1, 105.03, {"place": "hamlet"}),
+            (2, 105.07, {"place": "city"}),
+            (3, 105.02, {"place": "suburb"}),
+        ):
+            writer.add_node(osmium.osm.mutable.Node(id=node_id, location=(x, 21.0), tags=tags))
+        writer.add_way(osmium.osm.mutable.Way(id=101, tags=road_tags, nodes=[1, 2]))
+        writer.add_way(osmium.osm.mutable.Way(id=102, tags={"waterway": "river"}, nodes=[1, 2]))
+
+    rows = {
+        (row["osm_type"], row["osm_id"]): row
+        for batch in iter_osm_batches(
+            path,
+            object_id="osm",
+            run_id="parse",
+            parser_version="v3-routing-inputs",
+            selection=load_osm_selection(ROOT / "config/pipelines/static_bronze_osm.yaml"),
+            aoi=box(104.98, 20.98, 105.0, 21.02),
+            routing_aoi=box(105.01, 20.98, 105.05, 21.02),
+        )
+        for row in batch
+    }
+    assert set(rows) == {("node", "1"), ("way", "101"), ("way", "102")}
+    road = rows["way", "101"]
+    assert road["osm_node_refs"] == [1, 2]
+    assert json.loads(road["tags_json"]) == road_tags

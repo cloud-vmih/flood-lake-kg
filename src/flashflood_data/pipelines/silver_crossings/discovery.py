@@ -239,6 +239,9 @@ def discover_crossing_inputs(catalog: Catalog, config: CrossingsConfig) -> Cross
     road_metadata = _metadata(road_run, road_metrics)
     road_version = _version(road_run, road_metadata, "road_version")
     basin_version = _version(road_run, road_metadata, "basin_version")
+    routing_aoi_version = road_metadata.get("routing_aoi_version")
+    if config.network_scope == "routing" and routing_aoi_version is None:
+        raise ValueError("Latest published Road run has no pinned routing AOI")
     road_inputs = (BASIN_INPUT, OSM_INPUT) if config.include_osm_waterways else (BASIN_INPUT,)
     road_refs = _refs(catalog, road_run, road_metrics, ROAD_OUTPUTS, road_inputs)
     road_pin, road = road_refs[ROAD_INPUT]
@@ -269,4 +272,5 @@ def discover_crossing_inputs(catalog: Catalog, config: CrossingsConfig) -> Cross
         basin_version,
         road_run.run_id,
         river_run.run_id,
+        routing_aoi_version,
     )

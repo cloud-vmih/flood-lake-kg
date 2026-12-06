@@ -1,6 +1,6 @@
 # Static Landing pipeline
 
-Đưa 10 nguồn tĩnh vào MinIO Raw, đăng ký `meta.source_objects`, rồi ghi audit, quality và lineage. Pipeline chỉ acquire, validate, scope và publish object; việc parse row thuộc `static_bronze`.
+Đưa nguồn tĩnh vào MinIO Raw, đăng ký `meta.source_objects`, rồi ghi audit, quality và lineage. Pipeline chỉ acquire, validate, scope và publish object; việc parse row thuộc `static_bronze`.
 
 ## Thứ tự đọc
 
@@ -19,6 +19,21 @@
 
 - Airflow: `airflow/dags/static_source_landing.py` chỉ import DAG từ `airflow.py`.
 - Runtime/CLI: `build_static_landing_service()` trong `runtime.py`.
+
+## Lớp phân loại núi
+
+1. Chạy `make lakehouse-routing-aoi` để tạo và ghi phiên bản AOI routing. Có thể bổ sung lớp vector
+   của điểm đến và hành lang đã duyệt ở `routing_aoi_layers` trong `config/study_area.yaml`.
+2. Từ bản [Mountains of the World 2002](https://resources.unep-wcmc.org/products/9613e454c5b54b2b85627ca6c8a658d5)
+   của UNEP-WCMC, lưu lớp phân loại thành `dataset/raw/_cache/unep_wcmc_mountain_class_2002/MountainClasses.tif`.
+   Giữ grid gốc, mã phân lớp và mặt nạ NoData. Tạo file `MountainClasses.tif.sha256`
+   cạnh GeoTIFF, với SHA-256 của GeoTIFF ở đầu dòng.
+3. Chạy `static_source_landing` với `{"source_id":"unep_wcmc_mountain_class_2002"}`, rồi chạy
+   `static_source_to_bronze` với cùng tham số. Có thể dùng `flashflood-data land-static --source unep_wcmc_mountain_class_2002`
+   thay cho bước Landing của Airflow.
+
+Adapter giữ giá trị ô và CRS gốc, cắt theo phiên bản AOI routing hiện tại và ghi mã lớp,
+checksum, CRS và NoData trong manifest Raw. Mã `0` là ô hợp lệ ngoài vùng núi.
 
 ## Input và output
 

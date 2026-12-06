@@ -35,4 +35,5 @@ def build_bronze_service(root: Path | None = None) -> BronzeService:
         ),
         osm_aoi=load_osm_aoi(paths.harmonized / "aoi" / "exposure_aoi.geoparquet"),
         osm_road_aoi=paths.harmonized / "aoi" / "hydrological_aoi.geoparquet",
+        osm_routing_aoi_dir=paths.harmonized / "aoi",
     )

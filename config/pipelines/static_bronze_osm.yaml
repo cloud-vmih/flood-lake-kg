@@ -1,4 +1,4 @@
-version: v2-road-connectors
+version: v3-routing-inputs
 groups:
   hydrology:
     waterway: ["*"]
@@ -19,6 +19,8 @@ groups:
     amenity: [bus_station]
   local_road:
     highway: [residential, unclassified, living_street, service]
+  settlement:
+    place: [hamlet, village, town, city]
   critical_facility:
     amenity: [hospital, clinic, doctors, fire_station, police, rescue_station, shelter, school, community_centre, townhall]
     healthcare: [hospital, clinic, doctor, centre]

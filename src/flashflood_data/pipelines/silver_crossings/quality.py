@@ -141,6 +141,7 @@ def _verified_candidates(
     sources: tuple[Any, ...],
     versions: tuple[str | None, ...],
     config: CrossingsConfig,
+    routing_aoi_wkb: bytes | None = None,
 ) -> Any:
     from pyspark.sql import functions as F
 
@@ -172,7 +173,7 @@ def _verified_candidates(
         .join(river_lookup, list(PAIR_KEYS[2:]), "left")
         .join(_key_conflicts(points, config), "crossing_id", "left")
         .join(reaches, location_keys, "left")
-        .crossJoin(F.broadcast(basin_area(sources[2]).select("_aoi")))
+        .crossJoin(F.broadcast(basin_area(sources[2], routing_aoi_wkb).select("_aoi")))
     )
     is_hydro = F.col("river_reach_id").isNotNull()
     hydro_reference = _source_present("river") & (
@@ -238,7 +239,7 @@ def _verified_candidates(
                 F.col("crossing_type").eqNullSafe(expected_type)
                 & F.col("tag_evidence").eqNullSafe(expected_evidence)
                 & F.col("deck_height_m").isNull()
-                & (is_hydro | expected_type.isin("bridge", "ford"))
+                & (is_hydro | expected_type.isin("bridge", "ford") | F.lit(routing_aoi_wkb is not None))
             )
         ).alias("_type_ok"),
         (~is_hydro | (F.coalesce("_reach_count", F.lit(0)) <= 1)).alias(
@@ -357,6 +358,7 @@ def evaluate_crossings(
     *,
     pipeline_run_id: str,
     input_versions: tuple[str, str, str] | None = None,
+    routing_aoi_wkb: bytes | None = None,
 ) -> SparkQualityOutcome:
     """Recheck candidate relations and keep independent evidence on fatal outcomes."""
     from pyspark.sql import Window
@@ -367,7 +369,7 @@ def evaluate_crossings(
         inputs, config, input_versions
     )
     verified = (
-        _verified_candidates(candidates, sources, versions, config)
+        _verified_candidates(candidates, sources, versions, config, routing_aoi_wkb)
         .withColumn("_source_geometry_ok", F.lit(True))
         .withColumn("_no_overlap", F.lit(True))
     )

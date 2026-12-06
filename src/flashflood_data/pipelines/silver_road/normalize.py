@@ -211,7 +211,9 @@ def _normalize_referenced_geometry(
     return parts, osm_node_refs[::-1] if reverse else osm_node_refs, None
 
 
-def normalize_roads(osm: Any, basins: Any, config: RoadNetworkConfig) -> NormalizedRoads:
+def normalize_roads(
+    osm: Any, basins: Any, config: RoadNetworkConfig, *, routing_aoi_wkb: bytes | None = None
+) -> NormalizedRoads:
     """Return full WGS84 line parts in scope and source-specific quarantine evidence."""
     from pyspark.sql import functions as F
 
@@ -328,11 +330,14 @@ def normalize_roads(osm: Any, basins: Any, config: RoadNetworkConfig) -> Normali
     )
     way_keys = ["source_object_id", "osm_way_id"]
     lines = line_parts.withColumn("_line", F.expr("ST_GeomFromWKB(geometry_wkb)"))
-    basin_geometries = basins.select(F.expr("ST_GeomFromWKB(geometry_wkb)").alias("_basin"))
-    intersecting = (
-        lines.join(basin_geometries, F.expr("ST_Intersects(_line, _basin)"))
-        .select(*way_keys)
-        .distinct()
-    )
+    if routing_aoi_wkb is None:
+        coverage = basins.select(F.expr("ST_GeomFromWKB(geometry_wkb)").alias("_scope"))
+    else:
+        coverage = osm.sparkSession.range(1).select(
+            F.call_function("ST_GeomFromWKB", F.lit(routing_aoi_wkb)).alias("_scope")
+        )
+    intersecting = lines.join(coverage, F.expr("ST_Intersects(_line, _scope)")).select(
+        *way_keys
+    ).distinct()
     accepted = line_parts.join(intersecting, way_keys, "left_semi")
     return NormalizedRoads(accepted=accepted, rejected=rejected)

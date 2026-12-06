@@ -31,6 +31,7 @@ from flashflood_data.pipelines.silver_crossings.staging import (
     stage_request,
     validate_receipt,
 )
+from flashflood_data.pipelines.study_area.routing import load_routing_aoi
 from flashflood_data.shared.metadata.registry import load_dataset_registry
 from flashflood_data.shared.metadata.service import MetaRecorder
 from flashflood_data.shared.quality.policy import load_quality_policy
@@ -46,7 +47,8 @@ logger = logging.getLogger(__name__)
 
 class CrossingsRuntime:
     def __init__(
-        self, catalog, store, submitter, config, policy, config_hash, registry, checkpoint
+        self, catalog, store, submitter, config, policy, config_hash, registry, checkpoint,
+        *, aoi_dir=None,
     ):
         self.catalog = catalog
         self.store = store
@@ -56,6 +58,7 @@ class CrossingsRuntime:
         self.config_hash = config_hash
         self.registry = registry
         self.checkpoint = checkpoint
+        self.aoi_dir = aoi_dir
         self.tables = IcebergTableStore(catalog)
 
     def _table(self, name):
@@ -69,6 +72,8 @@ class CrossingsRuntime:
 
     def plan(self):
         bundle = discover_crossing_inputs(self.catalog, self.config)
+        if bundle.routing_aoi_version is not None:
+            load_routing_aoi(self.aoi_dir, version=bundle.routing_aoi_version)
         return plan_crossings_build(bundle, self.config, self.policy.policy_id, self.config_hash)
 
     def completed(self, plan):
@@ -210,6 +215,10 @@ class CrossingsRuntime:
                 "basin_version": bundle.basin_version,
                 "road_run_id": bundle.road_run_id,
                 "river_run_id": bundle.river_run_id,
+                **(
+                    {"routing_aoi_version": bundle.routing_aoi_version}
+                    if bundle.routing_aoi_version else {}
+                ),
             },
         )
         audit.start(request)
@@ -331,4 +340,5 @@ def build_crossings_runtime(root=None):
         configuration_hash(config, policy_path.read_bytes()),
         registry,
         settings.staging_root / "spark-checkpoints",
+        aoi_dir=paths.harmonized / "aoi",
     )
