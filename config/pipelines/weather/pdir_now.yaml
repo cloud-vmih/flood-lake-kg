@@ -1,0 +1,28 @@
+contract_version: "2.0"
+source_id: pdir_now
+source_version: chrs-pdirnow-hourly-v1
+provider: pdir_now
+schedule: "20,50 * * * *"
+aoi_path: dataset/harmonized/aoi/hydrological_aoi.geoparquet
+grid_scope_path: dataset/harmonized/aoi/vietnam_hydrological_aoi.geoparquet
+spatial_scope_name: sonla-l12-h1
+retention_class: transient_7d
+retention_days: 7
+parser_version: pdir-now-hourly-raster-slice-v1
+license_id: chrs-pdirnow
+license_uri: https://chrsdata.eng.uci.edu/
+max_objects_per_run: 24
+bronze_task_batch_size: 24
+streams:
+  - stream_id: hourly
+    product: pdir_now_hourly
+    start_at: 2026-12-01T00:00:00Z
+    step_minutes: 60
+    chunk_minutes: 60
+    availability_lag_minutes: 15
+    variables: [precipitation]
+    media_type: application/gzip
+    filename_suffix: .bin.gz
+    endpoint: https://persiann.eng.uci.edu/CHRSdata/PDIRNow/PDIRNow1hourly/
+    options:
+      grid_resolution_degrees: 0.04

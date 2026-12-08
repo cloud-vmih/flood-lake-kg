@@ -33,7 +33,7 @@ from flashflood_data.shared.quality import (
     quality_rows,
 )
 
-_SOURCES = frozenset({"gsmap", "era5_land", "ifs_openmeteo"})
+_SOURCES = frozenset({"gsmap", "era5_land", "ifs_openmeteo", "pdir_now"})
 _PHASES = (
     "inventory_lookup",
     "source_grid_lookup",

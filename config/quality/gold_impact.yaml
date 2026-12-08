@@ -1,0 +1,7 @@
+policy_name: gold-impact-v1
+policy_version: v1
+layer: gold
+rules:
+  - {rule_id: impact_release_complete, rule_version: v1, severity: fatal}
+  - {rule_id: impact_coverage_valid, rule_version: v1, severity: fatal}
+  - {rule_id: impact_coverage_partial, rule_version: v1, severity: warning}

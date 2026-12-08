@@ -41,6 +41,25 @@ def test_shifted_now_targets_exact_window_and_has_no_era5_dependency():
     assert all(s["is_output"] for s in selectors)
 
 
+def test_pdir_now_targets_only_its_changed_hour_and_grid():
+    change = group(
+        "pdir_now", hour=23, source_product="pdir_now_hourly", source_grid_version="pdir-v1"
+    )
+
+    scopes = plan_delta_scopes([change])
+
+    assert set(scopes) == {"2026-01"}
+    assert delta_selectors(scopes["2026-01"]) == [
+        {
+            **change,
+            "valid_time": "2026-01-31T23:00:00Z",
+            "window_start": "2026-01-31T22:00:00Z",
+            "window_end": "2026-01-31T23:00:00Z",
+            "is_output": True,
+        }
+    ]
+
+
 def test_hourly_rain_targets_fallback_and_only_reads_its_predecessor():
     scope = plan_delta_scopes([group()])["2026-01"]
     era5 = [s for s in delta_selectors(scope) if s["source_id"] == "era5_land"]

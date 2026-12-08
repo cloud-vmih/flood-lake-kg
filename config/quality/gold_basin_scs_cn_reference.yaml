@@ -1,0 +1,6 @@
+policy_name: gold-basin-scs-cn-reference-v1
+policy_version: v1
+layer: gold
+rules:
+  - {rule_id: scs_cn_reference_domain, rule_version: v1, severity: fatal}
+  - {rule_id: scs_cn_reference_sample, rule_version: v1, severity: warning}

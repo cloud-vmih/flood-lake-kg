@@ -19,6 +19,10 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     WEATHER,
     AssessmentRequest,
 )
+from flashflood_data.pipelines.gold_basin_flood_assessment.publish import (
+    AssessmentPublisher,
+    prepare_sets,
+)
 from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import (
     STAGE_COMPUTE,
     STAGE_WEATHER,
@@ -26,7 +30,6 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import (
 )
 from flashflood_data.pipelines.gold_basin_flood_assessment.scoring import score_basin
 from flashflood_data.shared.metadata.service import MetaRecorder
-from flashflood_data.shared.spark.audit import SparkAudit
 from flashflood_data.shared.spark.manifest import manifest_key
 from flashflood_data.shared.spark.models import SparkApplicationResult
 from flashflood_data.shared.spark.parquet_staging import _checksum
@@ -100,6 +103,7 @@ class _StageFixtures:
                         args.targets,
                         dry_gap_hours=6,
                         initial_abstraction_ratio=0.2,
+                        window_hours=tuple(plan["config"].get("window_hours", (3,))),
                     )
                 )
             outputs = {
@@ -137,7 +141,9 @@ class _StageFixtures:
         )
 
 
-def _published_input(store, name, job, fields, *, suffix="1", build_signature=None, **metadata):
+def _published_input(
+    store, name, job, fields, *, suffix="1", build_signature=None, published_at=UTC_TIME, **metadata
+):
     key = tuple(name.split("."))
     table = store.ensure_table(key)
     schema = table_schema(key)
@@ -164,9 +170,9 @@ def _published_input(store, name, job, fields, *, suffix="1", build_signature=No
         {
             "pipeline_run_id": run,
             "job_name": job,
-            "started_at": UTC_TIME,
-            "finished_at": UTC_TIME,
-            "published_at": UTC_TIME,
+            "started_at": published_at,
+            "finished_at": published_at,
+            "published_at": published_at,
             "status": "succeeded",
             "retry_count": 0,
             "config_hash": "fixture",
@@ -186,7 +192,7 @@ def _published_input(store, name, job, fields, *, suffix="1", build_signature=No
                 "table_name": name,
                 "iceberg_snapshot_id": snapshot,
                 "role": "output",
-                "created_at": UTC_TIME,
+                "created_at": published_at,
                 "quality_status": "passed",
             },
         )
@@ -206,6 +212,7 @@ def test_publish_scope_and_late_revision(tmp_path, monkeypatch):
         submitter=staged,
         checkpoint_root=staged.checkpoint_root,
     )
+    runtime.config = runtime.config.model_copy(update={"window_hours": (3,)})
     store = IcebergTableStore(catalog)
     _published_input(
         store,
@@ -260,7 +267,7 @@ def test_publish_scope_and_late_revision(tmp_path, monkeypatch):
         raise RuntimeError("simulated Meta audit outage")
 
     with monkeypatch.context() as patches:
-        patches.setattr(SparkAudit, "finalize_success", fail_audit)
+        patches.setattr(MetaRecorder, "record_lineages", fail_audit)
         with pytest.raises(RuntimeError, match="simulated Meta audit outage"):
             run()
     initial = catalog.load_table(tuple(OUTPUT.split(".")))
@@ -271,6 +278,14 @@ def test_publish_scope_and_late_revision(tmp_path, monkeypatch):
     assert first["status"] == "succeeded"
     (result,) = first["sets"]
     assert result["snapshot_id"] == initial_snapshot
+    assert result["row_count"] == 2
+    assert result["run_mode"] == "retrospective"
+    assert result["scope_id"] == runtime.plan(request)["scope_id"]
+    assert result["is_full_scope"] is True
+    subset = request.model_copy(update={"basin_ids": ("100",)})
+    subset_plan = runtime.plan(subset)
+    assert subset_plan["is_full_scope"] is False
+    assert subset_plan["scope_id"] != result["scope_id"]
     table = catalog.load_table(tuple(OUTPUT.split(".")))
     before = sorted(table.scan().to_arrow().to_pylist(), key=lambda item: item["basin_id"])
     assert [row["data_status"] for row in before] == ["OK", "NO_DATA"]
@@ -310,3 +325,268 @@ def test_publish_scope_and_late_revision(tmp_path, monkeypatch):
     )
     assert new[0]["supersedes_id"] == before[0]["assessment_id"]
     assert new[1]["supersedes_id"] == before[1]["assessment_id"]
+
+    windows = runtime.stage(subset_plan, STAGE_WEATHER)
+    computed = runtime.stage(subset_plan, STAGE_COMPUTE, previous=windows)
+    (subset_result,) = runtime.publish(
+        subset_plan, windows, computed, orchestrator_run_id="subset-run",
+    )["sets"]
+    assert subset_result["is_full_scope"] is False
+    assert subset_result["row_count"] == 1
+    assert subset_result["scope_id"] == subset_plan["scope_id"]
+
+
+@pytest.mark.parametrize("hourly_plans", [False, True])
+def test_publish_batches_meta_commits_and_retries_without_duplicating_gold(
+    tmp_path, monkeypatch, hourly_plans,
+):
+    catalog = SqlCatalog(
+        "gold_batch", uri="sqlite:///:memory:", warehouse=(tmp_path / "iceberg").as_uri()
+    )
+    staged = _StageFixtures(tmp_path / "staging")
+    runtime = AssessmentRuntime(
+        root=ROOT, catalog=catalog, object_store=staged, submitter=staged,
+        checkpoint_root=staged.checkpoint_root,
+    )
+    request = AssessmentRequest(
+        start=UTC_TIME - timedelta(hours=6), end=UTC_TIME, as_of_time=UTC_TIME,
+        run_mode="operational" if hourly_plans else "retrospective",
+    )
+    plans = [request] if not hourly_plans else [
+        request.model_copy(update={"start": target, "end": target + timedelta(hours=1)})
+        for target in request.targets
+    ]
+    base_plan = {
+        "basin_version": BASIN_VERSION, "basin_ids": ["100"], "is_full_scope": True,
+        "cn_build_version": "cn-v1", "configuration_id": "config-v1", "config_hash": "cfg",
+        "config": {"algorithm_version": "v1"}, "pins": {BASIN: 11, CURVE_NUMBER: 12, WEATHER: 13},
+    }
+    publisher = AssessmentPublisher(catalog, runtime.policy)
+    publications = []
+    for plan in plans:
+        candidates = score_basin(
+            {"basin_id": "100", "basin_version": BASIN_VERSION, "cn_ii": 75.0,
+             "cn_build_version": "cn-v1"}, (), plan.targets,
+            dry_gap_hours=6, initial_abstraction_ratio=0.2, run_mode=plan.run_mode,
+        )
+        publications.append(({**base_plan, "request": plan.model_dump(mode="json")}, candidates))
+
+    def publish():
+        if hourly_plans:
+            return publisher.publish_many(publications, orchestrator_run_id="fixture-batch")
+        return publisher.publish(*publications[0], orchestrator_run_id="fixture-batch")
+
+    def fail_lineage(*args, **kwargs):
+        raise RuntimeError("simulated failure after DQ commit")
+
+    with monkeypatch.context() as patches:
+        patches.setattr(MetaRecorder, "record_lineages", fail_lineage)
+        with pytest.raises(RuntimeError, match="after DQ commit"):
+            publish()
+    table = catalog.load_table(tuple(OUTPUT.split(".")))
+    snapshot = table.current_snapshot().snapshot_id
+    assert table.scan().count() == 6
+    assert catalog.load_table(("meta", "quality_results")).scan().count() == 18
+    assert {row["status"] for row in catalog.load_table(("meta", "pipeline_runs"))
+            .scan().to_arrow().to_pylist()} == {"failed"}
+
+    commits = []
+    original_commit = catalog.commit_table
+
+    def record_commit(table, *args, **kwargs):
+        result = original_commit(table, *args, **kwargs)
+        if table.name()[-2] == "meta":
+            commits.append(table.name()[-1])
+        return result
+
+    monkeypatch.setattr(catalog, "commit_table", record_commit)
+    result = publish()
+    assert commits == [
+        "pipeline_runs", "table_snapshot_ref", "quality_results", "lineage_edges", "pipeline_runs",
+    ]
+    assert result["status"] == "succeeded" and len(result["sets"]) == 6
+    assert {item["snapshot_id"] for item in result["sets"]} == {snapshot}
+    table.refresh()
+    assert table.current_snapshot().snapshot_id == snapshot and table.scan().count() == 6
+    assert catalog.load_table(("meta", "table_snapshot_ref")).scan().count() == 24
+    assert catalog.load_table(("meta", "quality_results")).scan().count() == 18
+    assert catalog.load_table(("meta", "lineage_edges")).scan().count() == 18
+    assert publish() == {"status": "skipped", "sets": result["sets"]}
+
+
+def test_operational_plan_uses_only_snapshots_published_by_as_of(tmp_path):
+    catalog = SqlCatalog(
+        "gold_live", uri="sqlite:///:memory:", warehouse=(tmp_path / "iceberg").as_uri()
+    )
+    store = IcebergTableStore(catalog)
+    staged = _StageFixtures(tmp_path / "staging")
+    runtime = AssessmentRuntime(
+        root=ROOT, catalog=catalog, object_store=staged, submitter=staged,
+        checkpoint_root=staged.checkpoint_root,
+    )
+    runtime.config = runtime.config.model_copy(update={"window_hours": (3,)})
+    _published_input(
+        store, BASIN, "silver_basin_topology",
+        [{"basin_id": "100", "basin_version": BASIN_VERSION, "hydrobasins_level": 12,
+          "quality_status": "passed"}],
+        build_signature=BASIN_SIGNATURE,
+    )
+    _published_input(
+        store, CURVE_NUMBER, "silver_basin_curve_number",
+        [{"basin_id": "100", "basin_version": BASIN_VERSION, "cn_build_version": "cn-v1"}],
+        cn_build_version="cn-v1", scope="study_area",
+    )
+    ahead = UTC_TIME + timedelta(minutes=30)
+    rain = {
+        "basin_id": "100", "basin_version": BASIN_VERSION, "variable": "precipitation",
+        "vertical_level": "surface", "unit": "mm", "value_kind": "interval_sum",
+        "window_start": UTC_TIME - timedelta(hours=1), "window_end": UTC_TIME,
+    }
+    fallback = {
+        **rain, "value": 9.0, "source_id": "pdir_now", "source_product": "pdir_now_hourly",
+    }
+    primary = {
+        **rain, "value": 10.0, "source_id": "gsmap", "source_product": "gauge_now_v8",
+    }
+    before = _published_input(store, WEATHER, "silver_weather_incremental", [fallback])
+    after = _published_input(
+        store, WEATHER, "silver_weather_incremental", [primary], suffix="2",
+        published_at=ahead,
+    )
+    request = AssessmentRequest(
+        start=UTC_TIME, end=UTC_TIME + timedelta(hours=1), as_of_time=UTC_TIME,
+        run_mode="operational",
+    )
+    assert runtime.plan(request)["pins"][WEATHER] == before
+    assert runtime.plan(request.model_copy(update={"as_of_time": ahead}))["pins"][WEATHER] == after
+    with pytest.raises(ValueError, match="no matching audited Silver Weather"):
+        runtime.plan(request.model_copy(update={"weather_snapshot_id": after}))
+
+    runtime.config = runtime.config.model_copy(update={"allow_pdir_now_fallback": True})
+    publisher = AssessmentPublisher(catalog, runtime.policy)
+
+    def publish_live(as_of, slice_row):
+        (plan,) = runtime.plan_live(as_of)
+        result = score_basin(
+            {"basin_id": "100", "basin_version": BASIN_VERSION, "cn_ii": 80.0,
+             "cn_build_version": "cn-v1"},
+            [{**slice_row, "available_at": UTC_TIME, "source_revision": 1,
+              "valid_coverage_fraction": 1.0}],
+            (UTC_TIME,),
+            dry_gap_hours=6, initial_abstraction_ratio=0.2, run_mode="operational",
+        )
+        publisher.publish(plan, result, orchestrator_run_id="fixture-live")
+        return plan["live_input_receipt"]
+
+    fallback_receipt = publish_live(UTC_TIME + timedelta(minutes=20), fallback)
+    assert runtime.plan_live(UTC_TIME + timedelta(minutes=25)) == []
+    now_receipt = publish_live(ahead, primary)
+    assert now_receipt != fallback_receipt
+    _published_input(
+        store, WEATHER, "silver_weather_incremental", [{**fallback, "value": 8.0}], suffix="3",
+        published_at=ahead + timedelta(minutes=5),
+    )
+    assert runtime.plan_live(ahead + timedelta(minutes=10)) == []
+    rows = sorted(
+        catalog.load_table(tuple(OUTPUT.split("."))).scan().to_arrow().to_pylist(),
+        key=lambda row: row["as_of_time"],
+    )
+    assert len(rows) == 2
+    assert rows[1]["supersedes_id"] == rows[0]["assessment_id"]
+    assert rows[1]["run_mode"] == "operational"
+
+
+def test_multiscale_publish_evolves_legacy_table_and_tracks_window_revisions(tmp_path):
+    catalog = SqlCatalog(
+        "gold_multiscale", uri="sqlite:///:memory:", warehouse=(tmp_path / "iceberg").as_uri()
+    )
+    staged = _StageFixtures(tmp_path / "staging")
+    runtime = AssessmentRuntime(
+        root=ROOT, catalog=catalog, object_store=staged, submitter=staged,
+        checkpoint_root=staged.checkpoint_root,
+    )
+    publisher = AssessmentPublisher(catalog, runtime.policy)
+    request = AssessmentRequest(
+        start=UTC_TIME, end=UTC_TIME + timedelta(hours=1), as_of_time=UTC_TIME,
+        run_mode="operational",
+    )
+    output = tuple(OUTPUT.split("."))
+    reference_fields = {
+        "rain_reference_mm", "rain_ratio", "rain_reference_id", "moisture_reference_id",
+    }
+    full_schema = table_schema(output)
+    legacy_schema = pa.schema([field for field in full_schema if field.name not in reference_fields])
+    catalog.create_namespace(("gold",))
+    table = catalog.create_table(output, schema=legacy_schema)
+    initial_fields = {field.name: field.field_id for field in table.schema().fields}
+    base_plan = {
+        "request": request.model_dump(mode="json"),
+        "basin_version": BASIN_VERSION, "basin_ids": ["100"], "is_full_scope": True,
+        "cn_build_version": "cn-v1", "configuration_id": "config-v1", "config_hash": "cfg",
+        "config": {"algorithm_version": "v1", "window_hours": [1, 3, 6]},
+        "pins": {BASIN: 11, CURVE_NUMBER: 12, WEATHER: 13},
+        "live_input_receipt": "receipt-v1",
+    }
+    (candidate,) = score_basin(
+        {"basin_id": "100", "basin_version": BASIN_VERSION, "cn_ii": 75.0,
+         "cn_build_version": "cn-v1"}, (), request.targets,
+        dry_gap_hours=6, initial_abstraction_ratio=0.2, run_mode=request.run_mode,
+    )
+    old_plan = {**base_plan, "configuration_id": "legacy-v1",
+                "config": {"algorithm_version": "legacy-v1"}}
+    (old_batch,) = prepare_sets(old_plan, [candidate])
+    table.append(pa.Table.from_pylist(
+        [{**old_batch.rows[0], "published_at": UTC_TIME}], schema=legacy_schema,
+    ))
+    rows = [
+        {**candidate, "window_hours": window, "rainfall_mm": window * 2.0,
+         "data_status": "PARTIAL", "rain_reference_mm": float(window), "rain_ratio": 2.0,
+         "rain_reference_id": f"rain-{window}", "moisture_reference_id": "moisture-summer",
+         "cn_base": 75.0, "cn_selected": 65.0, "arc_class": "I",
+         "soil_moisture_at_event_start": 0.21}
+        for window in (1, 3, 6)
+    ]
+    partial_plan = {**base_plan, "config": {**base_plan["config"], "window_hours": [3]}}
+    first = publisher.publish(partial_plan, [rows[1]], orchestrator_run_id="fixture-multiscale")
+    assert publisher.live_receipts(base_plan, request.targets, UTC_TIME) == {}
+    assert first["sets"][0]["window_hours"] == 3
+
+    result = publisher.publish(base_plan, rows, orchestrator_run_id="fixture-multiscale")
+    table.refresh()
+    sets = result["sets"]
+    assert [item["window_hours"] for item in sets] == [1, 3, 6]
+    assert sets[1] == first["sets"][0]
+    assert publisher.live_receipts(base_plan, request.targets, UTC_TIME) == {UTC_TIME: "receipt-v1"}
+    assert publisher.publish(base_plan, rows, orchestrator_run_id="retry") == {
+        "status": "skipped", "sets": sets,
+    }
+    data = table.scan().to_arrow().to_pylist()
+    assert len(data) == 4
+    legacy = next(row for row in data if row["assessment_set_id"] == old_batch.set_id)
+    assert all(legacy[name] is None for name in reference_fields)
+    fresh = next(row for row in data if row["assessment_set_id"] == sets[0]["assessment_set_id"])
+    assert (fresh["rain_reference_mm"], fresh["rain_ratio"], fresh["rain_reference_id"]) == (
+        1.0, 2.0, "rain-1",
+    )
+    assert (fresh["cn_base"], fresh["cn_selected"], fresh["arc_class"]) == (75.0, 65.0, "I")
+    assert fresh["soil_moisture_at_event_start"] == 0.21
+    assert fresh["moisture_reference_id"] == "moisture-summer"
+    assert initial_fields == {
+        field.name: field.field_id for field in table.schema().fields if field.name in initial_fields
+    }
+
+    later = UTC_TIME + timedelta(minutes=30)
+    revised_plan = {**base_plan, "request": request.model_copy(
+        update={"as_of_time": later},
+    ).model_dump(mode="json"), "live_input_receipt": "receipt-v2"}
+    revised_one_hour = {**revised_plan, "config": {**base_plan["config"], "window_hours": [1]}}
+    publisher.publish(revised_one_hour, [rows[0]], orchestrator_run_id="fixture-partial-revision")
+    assert publisher.live_receipts(base_plan, request.targets, later) == {}
+    revised = publisher.publish(revised_plan, rows, orchestrator_run_id="fixture-revised")
+    assert publisher.live_receipts(base_plan, request.targets, later) == {UTC_TIME: "receipt-v2"}
+    table.refresh()
+    all_rows = {row["assessment_set_id"]: row for row in table.scan().to_arrow().to_pylist()}
+    for before, after in zip(sets, revised["sets"], strict=True):
+        assert all_rows[after["assessment_set_id"]]["supersedes_id"] == (
+            all_rows[before["assessment_set_id"]]["assessment_id"]
+        )

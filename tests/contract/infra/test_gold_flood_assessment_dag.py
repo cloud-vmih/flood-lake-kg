@@ -24,4 +24,42 @@ def test_gold_assessment_is_discovered_as_manual_dag():
         "compute_assessment": {"plan_assessment", "stage_weather_windows"},
         "publish_assessment": {"plan_assessment", "stage_weather_windows", "compute_assessment"},
     }
-    assert dag.get_task("publish_assessment").pool == "gold_writer"
+    publisher = dag.get_task("publish_assessment")
+    assert publisher.pool == "gold_writer"
+    assert [asset.uri for asset in publisher.outlets] == [
+        "iceberg://flood_lakehouse/gold/flood_assessment_published"
+    ]
+
+
+def test_publisher_emits_audited_sets_and_can_reemit_after_retry(monkeypatch):
+    pytest.importorskip("airflow.sdk")
+    from types import SimpleNamespace
+
+    from flashflood_data.pipelines.gold_basin_flood_assessment import airflow
+
+    event, assessment = SimpleNamespace(), {"assessment_set_id": "audited-set"}
+    context = {"run_id": "test-run", "outlet_events": {airflow._ASSESSMENT_PUBLISHED: event}}
+    monkeypatch.setattr(airflow, "get_current_context", lambda: context)
+
+    def publish_many(staged_plans, *, orchestrator_run_id):
+        assert orchestrator_run_id == "test-run"
+        assert list(staged_plans) == [(1, 2, 3), (4, 5, 6)]
+        return {"status": "skipped", "sets": [assessment]}
+
+    monkeypatch.setattr(airflow, "build_runtime", lambda: SimpleNamespace(publish_many=publish_many))
+    assert airflow.publish_assessment.function([1, 4], [2, 5], [3, 6]) == {
+        "status": "skipped", "sets": [assessment],
+    }
+    assert event.extra["sets"] == [assessment]
+
+
+def test_gold_live_schedule_accepts_both_the_half_hour_timer_and_silver_asset():
+    pytest.importorskip("airflow.sdk")
+    from airflow.timetables.assets import AssetOrTimeSchedule
+
+    from flashflood_data.pipelines.gold_basin_flood_assessment.airflow import assessment_schedule
+
+    schedule = assessment_schedule(enabled=True)
+    assert isinstance(schedule, AssetOrTimeSchedule)
+    assert schedule.timetable.summary == "*/30 * * * *"
+    assert schedule.asset_condition.uri == "iceberg://flood_lakehouse/silver/weather_incremental_updated"

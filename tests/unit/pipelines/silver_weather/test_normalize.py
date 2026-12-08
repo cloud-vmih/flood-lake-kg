@@ -52,6 +52,18 @@ def test_gsmap_rate_converts_by_actual_window_duration() -> None:
     assert spark.catalog.dropped == spark.views
 
 
+def test_pdir_now_accepts_only_hourly_precipitation_totals() -> None:
+    spark = _Spark()
+    normalize_weather_slices(spark, _Frame(spark.views), CONFIG)
+
+    assert (
+        "(c.source_id = 'pdir_now' AND c.source_product = 'pdir_now_hourly' "
+        "AND c.variable = 'precipitation' AND c.unit = 'mm' "
+        "AND c.value_kind = 'interval_sum' "
+        "AND c.window_end = c.window_start + INTERVAL 1 HOUR)"
+    ) in spark.query
+
+
 def test_era5_deaccumulates_only_with_exact_previous_hour_and_aligned_cells() -> None:
     spark = _Spark()
     normalize_weather_slices(spark, _Frame(spark.views), CONFIG)

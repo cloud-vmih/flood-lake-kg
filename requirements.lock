@@ -72,6 +72,8 @@ markupsafe==3.0.3
     # via jinja2
 mdurl==0.1.2
     # via markdown-it-py
+neo4j==6.2.0
+    # via flashflood-data (pyproject.toml)
 numpy==2.4.6
     # via
     #   flashflood-data (pyproject.toml)
@@ -144,7 +146,9 @@ python-dateutil==2.9.0.post0
 python-dotenv==1.2.3
     # via pydantic-settings
 pytz==2026.3.post1
-    # via pandas
+    # via
+    #   neo4j
+    #   pandas
 pyyaml==6.0.3
     # via flashflood-data (pyproject.toml)
 rasterio==1.4.4

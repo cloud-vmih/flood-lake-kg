@@ -34,13 +34,14 @@ def weather(variable, depths, *, coverage=0.96):
     ]
 
 
-def score(rows, end_hours, *, basin=BASIN, dry_gap_hours=6):
+def score(rows, end_hours, *, basin=BASIN, dry_gap_hours=6, **options):
     return score_basin(
         basin,
         rows,
         tuple(START + timedelta(hours=hour) for hour in end_hours),
         dry_gap_hours=dry_gap_hours,
         initial_abstraction_ratio=0.2,
+        **options,
     )
 
 
@@ -152,3 +153,178 @@ def test_score_rejects_duplicate_canonical_weather_hours():
     rain = weather("precipitation", [1])
     with pytest.raises(ValueError, match="duplicate canonical"):
         score(rain + rain, (3,))
+
+
+@pytest.mark.parametrize("run_mode", ["operational", "retrospective"])
+def test_provenance_includes_pdir_in_the_window_and_warmup(run_mode):
+    rain = weather("precipitation", [0, 0, 20, 5, 10, 10, None], coverage=0.9)
+    for index in (0, 5):
+        rain[index].update(source_id="pdir_now", source_product="pdir_now_hourly")
+    complete, gap = score(rain, (6, 7), dry_gap_hours=2, run_mode=run_mode)
+
+    assert complete["rainfall_mm"] == 25
+    assert complete["excess_rainfall_mm"] is not None
+    assert complete["observation_cutoff"] == START + timedelta(hours=6)
+    assert complete["source_refs"]["hours"][-1]["rainfall"]["source_id"] == "pdir_now"
+    assert complete["source_refs"]["storm_warmup"][0]["source_id"] == "pdir_now"
+    assert "PDIR_NOW_FALLBACK" in complete["reason_codes"]
+    assert gap["rainfall_mm"] is None
+    assert ("SATELLITE_RAIN_UNAVAILABLE" in gap["reason_codes"]) == (run_mode == "operational")
+    assert gap["coverage_by_signal"]["rainfall"]["basin_area_time_fraction"] == pytest.approx(0.6)
+
+
+def soil(hour, value, *, available_hour=None, evidence_id="soil"):
+    valid = START + timedelta(hours=hour)
+    return {
+        "variable": "soil_moisture",
+        "source_id": "era5_land",
+        "source_product": "reanalysis-era5-land",
+        "vertical_level": "layer_1",
+        "unit": "m3/m3",
+        "value_kind": "instantaneous",
+        "source_slice_id": evidence_id,
+        "valid_time": valid,
+        "available_at": START + timedelta(hours=hour if available_hour is None else available_hour),
+        "value": value,
+        "valid_coverage_fraction": 0.95,
+    }
+
+
+def test_rolling_rain_uses_each_window_reference_without_filling_a_missing_hour():
+    rain = weather("precipitation", [0, 0, 0, 0, 0, None, 5, 10, 20])
+    expected = {
+        1: {"p99_mm": 10, "reference_id": "p99-1"},
+        3: {"p99_mm": 30, "reference_id": "p99-3"},
+        6: {"p99_mm": 45, "reference_id": "p99-6"},
+    }
+    results = score(rain, (9,), window_hours=(1, 3, 6), rain_references=expected)
+    assert [(row["window_hours"], row["rainfall_mm"], row["rain_ratio"]) for row in results] == [
+        (1, 20, 2.0),
+        (3, 35, 35 / 30),
+        (6, None, None),
+    ]
+    assert [row["rain_reference_id"] for row in results] == ["p99-1", "p99-3", "p99-6"]
+    assert results[-1]["coverage_by_signal"]["rainfall"]["valid_hours"] == 5
+
+
+def test_replay_locks_cn_to_antecedent_moisture_available_when_the_storm_opens():
+    rain = weather("precipitation", [0] * 6 + [40, 25, 30])
+    samples = [
+        soil(5, 0.1, evidence_id="eligible"),
+        soil(5, 0.4, available_hour=7, evidence_id="late-revision"),
+        soil(6, 0.4, evidence_id="at-event-start"),
+        soil(7, 0.4, evidence_id="during-event"),
+    ]
+    options = {
+        "basin": {**BASIN, "cn_i": 60.0, "cn_iii": 95.0},
+        "window_hours": (1, 3, 6),
+        "moisture_enabled": True,
+        "moisture_references": {
+            "JJA": {"q33_m3m3": 0.2, "q67_m3m3": 0.3, "reference_id": "soil-jja"}
+        },
+        "as_of_time": START + timedelta(hours=12),
+    }
+    operational = score(rain + samples, (8, 9), run_mode="operational", **options)
+    retrospective = score(rain + samples, (8, 9), **options)
+    assert {row["arc_class"] for row in operational} == {"I"}
+    assert {row["cn_selected"] for row in operational} == {60.0}
+    assert {row["arc_class"] for row in retrospective} == {"III"}
+    assert {row["cn_selected"] for row in retrospective} == {95.0}
+    assert {row["moisture_reference_id"] for row in operational} == {"soil-jja"}
+    assert {row["soil_moisture_at_event_start"] for row in operational} == {0.1}
+    assert operational[-2]["excess_rainfall_mm"] < retrospective[-2]["excess_rainfall_mm"]
+
+
+@pytest.mark.parametrize(
+    ("samples", "reference_end", "reason"),
+    [
+        ([soil(-1, 0.4)], None, "SOIL_MOISTURE_STALE"),
+        ([soil(5, 0.4)], START + timedelta(hours=7), "MOISTURE_REFERENCE_UNAVAILABLE"),
+    ],
+)
+def test_moisture_fallback_uses_cn_ii_when_sample_or_reference_is_unusable(
+    samples,
+    reference_end,
+    reason,
+):
+    rainfall = weather("precipitation", [0] * 6 + [50, 30, 10])
+    row = score(
+        rainfall + samples,
+        (9,),
+        basin={**BASIN, "cn_i": 60.0, "cn_iii": 95.0},
+        moisture_enabled=True,
+        as_of_time=START + timedelta(hours=12),
+        moisture_references={
+            "JJA": {
+                "q33_m3m3": 0.2,
+                "q67_m3m3": 0.3,
+                "reference_id": "soil-jja",
+                "reference_end": reference_end,
+            }
+        },
+    )[0]
+    assert row["cn_fallback"] is True
+    assert row["cn_selected"] == 80.0
+    assert row["arc_class"] == "II"
+    assert reason in row["reason_codes"]
+
+
+def test_each_new_storm_can_select_a_different_cn_and_its_own_provenance():
+    rainfall = weather("precipitation", [0, 40, 20, 0, 60, 20])
+    rows = score(
+        rainfall + [soil(0, 0.15), soil(3, 0.4)],
+        (3, 6),
+        basin={**BASIN, "cn_i": 60.0, "cn_iii": 95.0},
+        moisture_enabled=True,
+        dry_gap_hours=1,
+        window_hours=(3, 6),
+        as_of_time=START + timedelta(hours=12),
+        moisture_references={"JJA": {"q33_m3m3": 0.2, "q67_m3m3": 0.3, "reference_id": "soil-jja"}},
+    )
+    first, latest = rows[0], rows[-1]
+    assert first["cn_selected"] == 60.0
+    assert latest["cn_selected"] == 95.0
+    assert first["rain_event_id"] != latest["rain_event_id"]
+    events = latest["source_refs"]["event_curve_numbers"]
+    assert events[first["rain_event_id"]]["value"] == 60.0
+    assert events[latest["rain_event_id"]]["value"] == 95.0
+
+
+def test_operational_falls_back_if_soil_reference_was_published_after_event_start():
+    rain = weather("precipitation", [0] * 6 + [40, 25, 30])
+    options = {
+        "basin": {**BASIN, "cn_i": 60.0, "cn_iii": 95.0},
+        "moisture_enabled": True,
+        "moisture_references": {
+            "JJA": {
+                "q33_m3m3": 0.2,
+                "q67_m3m3": 0.3,
+                "reference_id": "soil-jja",
+                "reference_published_at": (START + timedelta(hours=8)).isoformat(),
+            }
+        },
+        "as_of_time": START + timedelta(hours=12),
+    }
+    retro = score(rain + [soil(5, 0.4)], (9,), **options)[0]
+    live = score(rain + [soil(5, 0.4)], (9,), run_mode="operational", **options)[0]
+    assert retro["cn_selected"] == 95.0
+    assert live["cn_selected"] == 80.0
+    assert "MOISTURE_REFERENCE_UNAVAILABLE" in live["reason_codes"]
+
+
+def test_rain_reference_fit_cannot_overlap_the_window_being_scored():
+    row = score(
+        weather("precipitation", [1, 2, 3]),
+        (3,),
+        basin={**BASIN, "cn_ii": None},
+        rain_references={
+            3: {
+                "reference_id": "overlap",
+                "p99_mm": 10,
+                "reference_end": START + timedelta(hours=1),
+            }
+        },
+    )[0]
+    assert row["rainfall_mm"] == 6
+    assert row["rain_ratio"] is None
+    assert "RAINFALL_REFERENCE_UNAVAILABLE" in row["reason_codes"]

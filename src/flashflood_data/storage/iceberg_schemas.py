@@ -3,6 +3,8 @@
 import pyarrow as pa
 
 from flashflood_data.shared.gold_assessment_tables import GOLD_ASSESSMENT_SCHEMAS
+from flashflood_data.shared.gold_impact_tables import GOLD_IMPACT_SCHEMAS
+from flashflood_data.shared.gold_scs_cn_reference_tables import REFERENCE_SCHEMAS
 from flashflood_data.shared.road_tables import (
     ACCESS_SCHEMAS,
     GOLD_ROAD_SCHEMAS,
@@ -25,6 +27,7 @@ _TYPES = {
     "list_long": pa.list_(pa.int64()),
     "list_float": pa.list_(pa.float32()),
     "list_string": pa.list_(pa.string()),
+    "list_timestamp": pa.list_(pa.timestamp("us", tz="UTC")),
 }
 
 _POPULATION_ROLLUP_FIELDS = """
@@ -73,6 +76,8 @@ def _schema(definition: str) -> pa.Schema:
 
 _DEFINITIONS = {
     **GOLD_ASSESSMENT_SCHEMAS,
+    **GOLD_IMPACT_SCHEMAS,
+    **REFERENCE_SCHEMAS,
     **GOLD_ROAD_SCHEMAS,
     **ROAD_STATUS_SCHEMAS,
     **ACCESS_SCHEMAS,

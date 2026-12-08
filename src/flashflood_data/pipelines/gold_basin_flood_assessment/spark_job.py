@@ -1,4 +1,4 @@
-"""Prepare bounded Silver inputs and score retrospective 3-hour Gold windows."""
+"""Prepare bounded Silver inputs and score Gold assessment windows."""
 
 import json
 import os
@@ -10,11 +10,18 @@ from itertools import groupby
 from pathlib import Path
 
 from flashflood_data.pipelines.gold_basin_flood_assessment.config import AssessmentConfig
+from flashflood_data.pipelines.gold_basin_flood_assessment.inputs import (
+    WEATHER_TIME_FIELDS,
+    select_antecedent_moisture,
+    select_operational_rainfall,
+    select_weather_intervals,
+)
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     BASIN,
     CURVE_NUMBER,
     INPUTS,
     JOB,
+    REFERENCE,
     STAGING_NAMESPACE,
     WEATHER,
     AssessmentRequest,
@@ -35,10 +42,7 @@ _RUNTIME_CONFIG = Path("/opt/flashflood/config/spark/local.yaml")
 _UTC = timezone.utc  # noqa: UP017 - Spark workers use Python 3.10.
 _EPOCH = datetime(1970, 1, 1, tzinfo=_UTC)
 _BASIN_KEYS = ("basin_id", "basin_version")
-_CN_FIELDS = ("cn_ii", "cn_build_version", "cn_coverage_fraction", "cn_quality_status")
-_WEATHER_TIME_FIELDS = (
-    "window_start", "window_end", "valid_time", "available_at", "model_run_time",
-)
+_CN_FIELDS = ("cn_i", "cn_ii", "cn_iii", "cn_build_version", "cn_coverage_fraction", "cn_quality_status")
 
 
 def _plan_from_request(request):
@@ -49,9 +53,10 @@ def _plan_from_request(request):
         raise ValueError(f"unknown Gold assessment Spark stage: {stage}")
     plan = json.loads(payload)
     pins = {pin.table: pin for pin in request.snapshots}
+    expected_pins = {*INPUTS, REFERENCE} if plan.get("reference_set_id") else set(INPUTS)
     if (
-        len(request.snapshots) != len(INPUTS)
-        or set(pins) != set(INPUTS)
+        len(request.snapshots) != len(expected_pins)
+        or set(pins) != expected_pins
         or plan["pins"] != {name: pin.snapshot_id for name, pin in pins.items()}
     ):
         raise ValueError("Gold assessment Spark plan snapshot pins do not match its request")
@@ -80,10 +85,6 @@ def _plan_from_request(request):
 def _stage_frames(spark, manager, pins, plan, request, config):
     from pyspark.sql import functions as F
 
-    from flashflood_data.pipelines.gold_basin_flood_assessment.inputs import (
-        select_weather_intervals,
-    )
-
     allowed_ids = tuple(plan["basin_ids"])
     basin_version = plan["basin_version"]
     basins = (
@@ -106,10 +107,13 @@ def _stage_frames(spark, manager, pins, plan, request, config):
         & (F.col("cn_ii") <= 100.0)
         & F.col("quality_status").isin("passed", "warning")
     )
+    extra_cn = [F.when(usable_cn, F.col(field)).alias(field) if field in cn.columns
+                else F.lit(None).cast("double").alias(field) for field in ("cn_i", "cn_iii")]
     cn = cn.select(
         *_BASIN_KEYS,
         "cn_build_version",
         F.when(usable_cn, F.col("cn_ii")).alias("cn_ii"),
+        *extra_cn,
         F.col("coverage_fraction").alias("cn_coverage_fraction"),
         F.col("quality_status").alias("cn_quality_status"),
     )
@@ -123,14 +127,45 @@ def _stage_frames(spark, manager, pins, plan, request, config):
     weather = manager.read(spark, pins[WEATHER]).where(
         (F.col("basin_version") == basin_version) & F.col("basin_id").isin(*allowed_ids)
     )
-    weather = select_weather_intervals(
-        weather,
-        warmup_start=request.warmup_start,
-        end=request.end,
-        as_of_time=request.as_of_time,
-        min_valid_coverage_fraction=config.minimum_weather_coverage,
-        allow_era5_precipitation_fallback=config.allow_era5_precipitation_fallback,
-    )
+    moisture = None
+    if REFERENCE in pins:
+        reference = manager.read(spark, pins[REFERENCE]).where(
+            (F.col("reference_set_id") == plan["reference_set_id"])
+            & (F.col("basin_version") == basin_version)
+            & F.col("basin_id").isin(*allowed_ids)
+            & (F.col("quality_status") == "passed")
+        )
+        refs = reference.groupBy(*_BASIN_KEYS).agg(F.collect_list(F.struct(
+            "reference_kind", "reference_id", "window_hours", "season",
+            "p99_mm", "q33_m3m3", "q67_m3m3",
+            F.lit(plan["reference_end"]).alias("reference_end"),
+            F.lit(plan["reference_published_at"]).alias("reference_published_at"),
+        )).alias("reference_rows"))
+        basin_inputs = basin_inputs.join(refs, list(_BASIN_KEYS), "left")
+        if config.moisture_enabled:
+            moisture = select_antecedent_moisture(
+                weather, start=request.warmup_start - timedelta(hours=config.moisture_max_age_hours),
+                end=request.end, as_of_time=request.as_of_time,
+                minimum_coverage=config.minimum_weather_coverage,
+            )
+    options = {
+        "warmup_start": request.warmup_start,
+        "end": request.end,
+        "as_of_time": request.as_of_time,
+        "min_valid_coverage_fraction": config.minimum_weather_coverage,
+    }
+    if request.run_mode == "operational":
+        weather = select_operational_rainfall(
+            weather, **options, allow_pdir_now_fallback=config.allow_pdir_now_fallback,
+        )
+    else:
+        weather = select_weather_intervals(
+            weather, **options,
+            allow_era5_precipitation_fallback=config.allow_era5_precipitation_fallback,
+            allow_pdir_now_fallback=config.allow_pdir_now_fallback,
+        )
+    if moisture is not None:
+        weather = weather.unionByName(moisture)
     return {"basins": basin_inputs, "weather": weather}
 
 
@@ -142,26 +177,46 @@ def _json_datetime(value: object) -> str:
     raise TypeError(f"cannot encode Gold assessment value of type {type(value).__name__}")
 
 
-def _score_partition(items, *, targets, dry_gap_hours, initial_abstraction_ratio):
+def _score_partition(items, *, targets, dry_gap_hours, initial_abstraction_ratio, run_mode,
+                     window_hours, moisture_enabled, moisture_max_age_hours, as_of_time):
     from flashflood_data.pipelines.gold_basin_flood_assessment.scoring import score_basin
 
     for _, chunk in groupby(items, key=lambda row: row.basin_id):
         weather = []
+        reference_rows = ()
         for item in chunk:
             row = item.asDict(recursive=True)
             basin = {field: row.pop(field) for field in _CN_FIELDS}
             basin.update({field: row[field] for field in _BASIN_KEYS})
+            reference_rows = row.pop("reference_rows", None) or ()
             if row["variable"] is not None:
-                for field in _WEATHER_TIME_FIELDS:
+                for field in WEATHER_TIME_FIELDS:
                     instant = row[field]
                     row[field] = None if instant is None else _EPOCH + timedelta(microseconds=instant)
                 weather.append(row)
+        rain_refs = {}
+        moisture_refs = {}
+        for ref in reference_rows:
+            if ref["reference_kind"] == "rain_p99":
+                key, mapping = ref["window_hours"], rain_refs
+            else:
+                key, mapping = ref["season"], moisture_refs
+            if key in mapping:
+                raise ValueError("Gold reference has multiple rows for one basin, season or window")
+            mapping[key] = ref
         outputs = score_basin(
             basin,
             weather,
             targets,
             dry_gap_hours=dry_gap_hours,
             initial_abstraction_ratio=initial_abstraction_ratio,
+            run_mode=run_mode,
+            window_hours=window_hours,
+            rain_references=rain_refs,
+            moisture_references=moisture_refs,
+            moisture_enabled=moisture_enabled,
+            moisture_max_age_hours=moisture_max_age_hours,
+            as_of_time=as_of_time,
         )
         for row in outputs:
             yield (json.dumps(row, default=_json_datetime, sort_keys=True, allow_nan=False),)
@@ -172,7 +227,7 @@ def _compute_frame(spark, basins, weather, request, config):
 
     # Spark's Python timestamp converter uses the worker process timezone.
     # Carry UTC epoch microseconds across that boundary instead.
-    weather = weather.withColumns({field: F.unix_micros(field) for field in _WEATHER_TIME_FIELDS})
+    weather = weather.withColumns({field: F.unix_micros(field) for field in WEATHER_TIME_FIELDS})
     ordered = (
         basins.join(weather, list(_BASIN_KEYS), "left")
         .repartition("basin_id")
@@ -184,6 +239,11 @@ def _compute_frame(spark, basins, weather, request, config):
             targets=request.targets,
             dry_gap_hours=config.dry_gap_hours,
             initial_abstraction_ratio=config.initial_abstraction_ratio,
+            run_mode=request.run_mode,
+            window_hours=config.window_hours,
+            moisture_enabled=config.moisture_enabled,
+            moisture_max_age_hours=config.moisture_max_age_hours,
+            as_of_time=request.as_of_time,
         )
     )
     return spark.createDataFrame(payloads, "payload_json string")

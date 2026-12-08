@@ -1,6 +1,8 @@
 # Dynamic weather ingest pipeline
 
-Package dùng chung cho bốn DAG GSMaP NOW, GSMaP Standard, ERA5-Land và IFS/Open-Meteo. Mỗi DAG lập kế hoạch window thiếu, fetch, scope theo AOI Sơn La, publish Raw/Meta, parse raster slice Bronze và tiến watermark liên tục.
+Package dùng chung cho các DAG GSMaP NOW, GSMaP Standard, ERA5-Land, IFS/Open-Meteo và PDIR‑Now. Mỗi DAG lập kế hoạch window thiếu, fetch, scope theo AOI Sơn La, publish Raw/Meta, parse raster slice Bronze và ghi tiến độ nạp.
+
+PDIR‑Now (`providers/pdir_now.py`) lấy mưa tích lũy giờ tròn từ CHRS. Lịch tự động kiểm 24 giờ gần nhất. `404` giữ cửa sổ ở trạng thái chưa có tệp. `subset.py` giải mã binary little-endian, cắt theo AOI thủy văn Sơn La và ghi NPZ. Bronze giữ `mm` và `interval_sum`. [Runbook vận hành](../../../../docs/runbooks/pdir_now_fallback.md)
 
 ## Thứ tự đọc
 
@@ -27,5 +29,11 @@ Các file `airflow/dags/*_ingest.py` gọi `build_project_weather_dag()` với D
 - Shared dependency: `shared.batching`, `shared.metadata`, `storage`.
 
 Window đã có được reuse theo inventory; bounded overlap hỗ trợ late/revised data mà không quét lại toàn bộ lịch sử.
+
+`landing_raw.check_source_grid` đọc phiên bản lưới và kiểm tra các ô cần cho AOI.
+Nếu lưới đã đăng ký đủ, DAG chuyển thẳng kết quả tới `ensure_source_grid`.
+Khi cần bổ sung ô hoặc phạm vi, `register_source_grid` lấy slot `source_grid_writer`
+dùng chung với Silver Population. Silver Weather có thể tiếp tục tổng hợp song song.
+
 Fatal object không retry như lỗi mạng. Slice reject không làm mất slice hợp lệ; object có slice
 reject giữ Raw, còn object chỉ warning vẫn được cleanup theo retention sau bảy ngày.

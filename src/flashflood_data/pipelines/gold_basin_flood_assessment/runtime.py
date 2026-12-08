@@ -3,10 +3,12 @@
 import hashlib
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 import pyarrow.parquet as pq
-from pyiceberg.expressions import And, EqualTo, In, IsNull
+from pyiceberg.exceptions import NoSuchTableError
+from pyiceberg.expressions import And, EqualTo, GreaterThanOrEqual, In, IsNull, LessThanOrEqual, Or
 
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.core.paths import ProjectPaths
@@ -15,6 +17,11 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.config import (
     QUALITY_PATH,
     load_config,
 )
+from flashflood_data.pipelines.gold_basin_flood_assessment.inputs import (
+    eligible_moisture_rows,
+    operational_sources,
+    operational_weather_rows,
+)
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     BASIN,
     CURVE_NUMBER,
@@ -22,11 +29,16 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     INPUTS,
     JOB,
     OUTPUT,
+    REFERENCE,
+    REFERENCE_JOB,
     STAGING_NAMESPACE,
+    WARMUP_HOURS,
     WEATHER,
     AssessmentRequest,
+    assessment_scope_id,
     canonical,
     digest,
+    live_targets,
 )
 from flashflood_data.pipelines.gold_basin_flood_assessment.publish import AssessmentPublisher
 from flashflood_data.shared.metadata.registry import load_dataset_registry
@@ -50,8 +62,9 @@ _SUCCESS = ("succeeded", "succeeded_with_warning")
 
 def _signature(plan, policy_id):
     inputs = tuple(PinnedSnapshot(name, snapshot) for name, snapshot in plan["pins"].items())
-    if set(plan["pins"]) != set(INPUTS):
-        raise ValueError("Gold build requires all three audited Silver inputs")
+    expected_pins = {*INPUTS, REFERENCE} if plan.get("reference_set_id") else set(INPUTS)
+    if set(plan["pins"]) != expected_pins:
+        raise ValueError("Gold build requires the audited Silver and selected reference inputs")
     return BuildSignature.create(
         snapshots=inputs,
         config_hash=digest(
@@ -61,6 +74,14 @@ def _signature(plan, policy_id):
                 "basin_ids": plan["basin_ids"],
                 "basin_version": plan["basin_version"],
                 "cn_build_version": plan["cn_build_version"],
+                **({"reference_set_id": plan["reference_set_id"],
+                    "reference_end": plan["reference_end"],
+                    "reference_published_at": plan["reference_published_at"]}
+                   if REFERENCE in expected_pins else {}),
+                **(
+                    {"live_input_receipt": plan["live_input_receipt"]}
+                    if "live_input_receipt" in plan else {}
+                ),
             }
         ),
         policy_id=policy_id,
@@ -80,12 +101,10 @@ class AssessmentRuntime:
         self.policy = load_quality_policy(root / QUALITY_PATH)
         if self.policy.layer != "gold" or self.policy.policy_name != self.config.policy_id:
             raise ValueError("Gold assessment configuration and DQ policy do not match")
-        self.config_hash = digest([self.config.model_dump(mode="json"), self.policy.policy_id])
-
     def _table(self, name):
         return self.catalog.load_table(tuple(name.split(".")))
 
-    def _audited_snapshots(self, name, *, job=None):
+    def _audited_snapshots(self, name, *, job=None, as_of_time=None):
         table = self._table(name)
         references = (
             self._table("meta.table_snapshot_ref")
@@ -119,7 +138,11 @@ class AssessmentRuntime:
         for row in runs:
             metrics = json.loads(row["metrics_json"] or "{}")
             snapshot_id = metrics.get("output_snapshots", {}).get(name)
-            if row["published_at"] is None or snapshot_id not in valid_refs[row["pipeline_run_id"]]:
+            if (
+                row["published_at"] is None
+                or (as_of_time is not None and row["published_at"] > as_of_time)
+                or snapshot_id not in valid_refs[row["pipeline_run_id"]]
+            ):
                 continue
             snap = table.snapshot_by_id(snapshot_id)
             candidates.append(
@@ -130,15 +153,18 @@ class AssessmentRuntime:
                     {
                         **metrics.get("build_metadata", {}),
                         "build_signature": metrics.get("build_signature"),
+                        "published_at": row["published_at"].isoformat(),
                     },
                 )
             )
         candidates.sort(key=lambda row: row[:3], reverse=True)
         return [(snapshot_id, metadata) for _, _, snapshot_id, metadata in candidates]
 
-    def _basins(self, request):
+    def _basins(self, request, as_of_time):
         table = self._table(BASIN)
-        for snapshot_id, metadata in self._audited_snapshots(BASIN, job="silver_basin_topology"):
+        for snapshot_id, metadata in self._audited_snapshots(
+            BASIN, job="silver_basin_topology", as_of_time=as_of_time,
+        ):
             signature = metadata.get("build_signature")
             if not isinstance(signature, str) or len(signature) < 16:
                 continue
@@ -171,13 +197,14 @@ class AssessmentRuntime:
                 raise ValueError(
                     "requested basin IDs are absent from the selected L12 basin version"
                 )
-            return snapshot_id, version, sorted(request.basin_ids or ids)
+            selected = sorted(request.basin_ids or ids)
+            return snapshot_id, version, selected, selected == ids
         raise ValueError("no retained audited L12 basin snapshot matches the Gold request")
 
-    def _curve_number(self, request, basin_version):
+    def _curve_number(self, request, basin_version, as_of_time):
         table = self._table(CURVE_NUMBER)
         for snapshot_id, metadata in self._audited_snapshots(
-            CURVE_NUMBER, job="silver_basin_curve_number"
+            CURVE_NUMBER, job="silver_basin_curve_number", as_of_time=as_of_time,
         ):
             version = metadata.get("cn_build_version")
             if not version or (
@@ -204,40 +231,166 @@ class AssessmentRuntime:
             "no retained audited Curve Number build matches the selected basin version"
         )
 
+    def _reference(self, request, basin_version, as_of):
+        reference_set = request.reference_set_id or self.config.reference_set_id(request.run_mode)
+        if reference_set is None:
+            return None, {}
+        try:
+            refs = self._audited_snapshots(
+                REFERENCE, job=REFERENCE_JOB, as_of_time=as_of or request.as_of_time,
+            )
+        except NoSuchTableError:
+            refs = []
+        for snapshot, metadata in refs:
+            if (metadata.get("reference_set_id") != reference_set
+                    or metadata.get("basin_version") != basin_version
+                    or metadata.get("run_mode") != request.run_mode):
+                continue
+            if (
+                metadata.get("rain_source_policy_id") != f"gold-rain-{request.run_mode}-v1"
+                or metadata.get("minimum_weather_coverage") != self.config.minimum_weather_coverage
+                or metadata.get("allow_pdir_now_fallback") != self.config.allow_pdir_now_fallback
+                or (request.run_mode == "retrospective" and
+                    metadata.get("allow_era5_precipitation_fallback") !=
+                    self.config.allow_era5_precipitation_fallback)
+            ):
+                raise ValueError("Gold reference uses a different rainfall source or coverage policy")
+            end = datetime.fromisoformat(metadata["reference_end"])
+            if end > request.start - max(self.config.window_hours) * HOUR:
+                raise ValueError("Gold reference period overlaps the assessment rainfall window")
+            return snapshot, {
+                "reference_set_id": reference_set,
+                "reference_end": end.isoformat(),
+                "reference_published_at": metadata["published_at"],
+            }
+        raise ValueError("No compatible audited Gold reference set matches the request")
+
     def plan(self, request: AssessmentRequest):
         if request.start - request.warmup_start < self.config.dry_gap_hours * HOUR:
             raise ValueError("warm-up must include at least the configured dry-gap duration")
-        basin_snapshot, basin_version, basin_ids = self._basins(request)
-        cn_snapshot, cn_version = self._curve_number(request, basin_version)
+        if request.start - request.warmup_start < max(self.config.window_hours) * HOUR:
+            raise ValueError("warm-up must include the longest rainfall window")
+        as_of_time = request.as_of_time if request.run_mode == "operational" else None
+        basin_snapshot, basin_version, basin_ids, is_full_scope = self._basins(request, as_of_time)
+        cn_snapshot, cn_version = self._curve_number(request, basin_version, as_of_time)
         weather = next(
             (
                 sid
-                for sid, _ in self._audited_snapshots(WEATHER)
+                for sid, _ in self._audited_snapshots(WEATHER, as_of_time=as_of_time)
                 if request.weather_snapshot_id in {None, sid}
             ),
             None,
         )
         if weather is None:
             raise ValueError("no matching audited Silver Weather snapshot is retained")
-        plan = {
-            "request": request.model_dump(mode="json"),
+        reference, metadata = self._reference(request, basin_version, as_of_time)
+        pins = {BASIN: basin_snapshot, CURVE_NUMBER: cn_snapshot, WEATHER: weather}
+        if reference is not None:
+            pins[REFERENCE] = reference
+        return self._with_request({
             "basin_version": basin_version,
             "basin_ids": basin_ids,
+            "scope_id": assessment_scope_id(basin_version, basin_ids),
+            "is_full_scope": is_full_scope,
             "cn_build_version": cn_version,
-            "pins": {BASIN: basin_snapshot, CURVE_NUMBER: cn_snapshot, WEATHER: weather},
-            "config": self.config.model_dump(mode="json"),
-            "config_hash": self.config_hash,
-            "configuration_id": f"{self.config.algorithm_version}-{self.config_hash[:16]}",
+            "pins": pins,
+            **metadata,
+        }, request)
+
+    def _with_request(self, inputs, request):
+        config = self.config.for_assessment(request.run_mode)
+        config_hash = digest([config, self.policy.policy_id])
+        plan = {
+            **inputs,
+            "request": request.model_dump(mode="json"),
+            "config": config,
+            "config_hash": config_hash,
+            "configuration_id": f"{config['algorithm_version']}-{config_hash[:16]}",
         }
         return {**plan, "build_signature": _signature(plan, self.policy.policy_id)}
 
+    def plan_live(self, as_of_time, changes=None):
+        allow_fallback = self.config.allow_pdir_now_fallback
+        targets = live_targets(as_of_time, changes, allow_pdir_now_fallback=allow_fallback)
+        if not targets:
+            return []
+        scope = AssessmentRequest(
+            start=targets[0], end=targets[-1] + HOUR,
+            as_of_time=as_of_time, run_mode="operational",
+        )
+        plan = self.plan(scope)
+        use_moisture = self.config.moisture_enabled and REFERENCE in plan["pins"]
+        moisture_age = self.config.moisture_max_age_hours * HOUR
+        sources = operational_sources(allow_fallback)
+        rows = self._table(WEATHER).scan(
+            snapshot_id=plan["pins"][WEATHER],
+            row_filter=And(
+                EqualTo("basin_version", plan["basin_version"]),
+                In("basin_id", plan["basin_ids"]),
+                In("source_id", {source[0] for source in sources}),
+                Or(
+                    And(GreaterThanOrEqual("window_start", scope.warmup_start),
+                        LessThanOrEqual("window_end", targets[-1])),
+                    And(EqualTo("variable", "soil_moisture"),
+                        GreaterThanOrEqual("valid_time", scope.warmup_start - moisture_age),
+                        LessThanOrEqual("valid_time", targets[-1])),
+                ) if use_moisture else And(
+                    GreaterThanOrEqual("window_start", scope.warmup_start),
+                    LessThanOrEqual("window_end", targets[-1]),
+                ),
+                LessThanOrEqual("available_at", scope.as_of_time),
+            ),
+        ).to_arrow().to_pylist()
+        selected = operational_weather_rows(
+            rows, warmup_start=scope.warmup_start, end=scope.end,
+            as_of_time=scope.as_of_time,
+            min_valid_coverage_fraction=self.config.minimum_weather_coverage,
+            allow_pdir_now_fallback=allow_fallback,
+        )
+        if use_moisture:
+            selected.extend(eligible_moisture_rows(
+                rows, start=scope.warmup_start - moisture_age, end=scope.end,
+                as_of_time=scope.as_of_time, minimum_coverage=self.config.minimum_weather_coverage,
+            ))
+        evidence = [
+            (row["valid_time"] if row["variable"] == "soil_moisture" else row["window_start"],
+             row["valid_time"] if row["variable"] == "soil_moisture" else row["window_end"], {
+                field: value.isoformat() if hasattr(value, "isoformat") else value
+                for field, value in row.items()
+            })
+            for row in selected
+        ]
+        evidence.sort(key=lambda item: (item[0], item[1], canonical(item[2])))
+        history = AssessmentPublisher(self.catalog, self.policy).live_receipts(
+            plan, targets, scope.as_of_time,
+        )
+        live = []
+        for target in targets:
+            warmup_start = target - WARMUP_HOURS * HOUR
+            receipt = digest([
+                target.isoformat(), plan["configuration_id"], plan["basin_ids"],
+                plan["pins"][BASIN], plan["pins"][CURVE_NUMBER],
+                plan.get("reference_set_id"), plan["pins"].get(REFERENCE),
+                [row for start, end, row in evidence if end <= target and start >= (
+                    warmup_start - moisture_age if row["variable"] == "soil_moisture" else warmup_start
+                )],
+            ])
+            if history.get(target) != receipt:
+                request = AssessmentRequest(
+                    start=target, end=target + HOUR,
+                    as_of_time=scope.as_of_time, run_mode="operational",
+                )
+                live.append(self._with_request({**plan, "live_input_receipt": receipt}, request))
+        return live
+
     def _request(self, plan, stage, previous=None):
+        assessment = AssessmentRequest.model_validate(plan["request"])
+        expected = self._with_request(plan, assessment)
         if (
-            plan["config_hash"] != self.config_hash
-            or plan["config"] != self.config.model_dump(mode="json")
-            or plan["configuration_id"]
-            != f"{self.config.algorithm_version}-{self.config_hash[:16]}"
-            or plan["build_signature"] != _signature(plan, self.policy.policy_id)
+            plan["config_hash"] != expected["config_hash"]
+            or plan["config"] != expected["config"]
+            or plan["configuration_id"] != expected["configuration_id"]
+            or plan["build_signature"] != expected["build_signature"]
         ):
             raise ValueError("Gold plan differs from its pinned configuration or inputs")
         for name, snapshot_id in plan["pins"].items():
@@ -298,7 +451,7 @@ class AssessmentRuntime:
             raise RuntimeError(result.error_code or f"Gold Spark stage failed: {stage}")
         return self._receipt(request)
 
-    def publish(self, plan, weather, computed, *, orchestrator_run_id):
+    def _publish_candidates(self, plan, weather, computed):
         request = self._request(plan, STAGE_COMPUTE, weather)
         if computed != self._receipt(request):
             raise ValueError("Gold publish does not refer to the computed assessment")
@@ -314,6 +467,14 @@ class AssessmentRuntime:
         rows = pq.read_table(path, columns=["payload_json"])["payload_json"].to_pylist()
         if len(rows) != receipt["row_count"]:
             raise ValueError("Gold assessment checkpoint row count does not match its receipt")
+        return (json.loads(payload) for payload in rows)
+
+    def publish(self, plan, weather, computed, *, orchestrator_run_id):
+        return self.publish_many(((plan, weather, computed),), orchestrator_run_id=orchestrator_run_id)
+
+    def publish_many(self, staged_plans, *, orchestrator_run_id):
+        publications = [(plan, self._publish_candidates(plan, weather, computed))
+                        for plan, weather, computed in staged_plans]
         registry = [
             row
             for row in load_dataset_registry(
@@ -324,9 +485,8 @@ class AssessmentRuntime:
         ]
         if len(registry) != 1:
             raise ValueError("Gold assessment dataset registry is incomplete")
-        return AssessmentPublisher(self.catalog, self.policy).publish(
-            plan,
-            (json.loads(payload) for payload in rows),
+        return AssessmentPublisher(self.catalog, self.policy).publish_many(
+            publications,
             orchestrator_run_id=orchestrator_run_id,
             registry_rows=registry,
         )

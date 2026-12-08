@@ -32,6 +32,7 @@ from flashflood_data.pipelines.weather_ingest.coverage_repair import (
 )
 from flashflood_data.pipelines.weather_ingest.fetch_audit import FetchAttemptSpool
 from flashflood_data.pipelines.weather_ingest.grids import (
+    GridDefinition,
     GridRegistration,
     WeatherGridRegistry,
     _load_geometry,
@@ -68,6 +69,7 @@ from flashflood_data.pipelines.weather_ingest.planner import (
 from flashflood_data.pipelines.weather_ingest.providers.era5_land import Era5LandProvider
 from flashflood_data.pipelines.weather_ingest.providers.gsmap import GsmapProvider
 from flashflood_data.pipelines.weather_ingest.providers.ifs_openmeteo import IfsOpenMeteoProvider
+from flashflood_data.pipelines.weather_ingest.providers.pdir_now import PdirNowProvider
 from flashflood_data.pipelines.weather_ingest.subset import (
     _checksum,
     scope_fetched_object,
@@ -243,6 +245,10 @@ class WeatherRuntime:
         return RepairCampaign(self).continue_repair_campaign(plan, run_id=run_id)
 
     def assert_no_active_repair_campaign(self) -> None:
+        if self.config.provider == "pdir_now":
+            # PDIR backfills use the hourly planner and do not own a repair campaign.
+            return
+
         from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaign
 
         RepairCampaign(self).assert_no_active_repair_campaign()
@@ -263,6 +269,23 @@ class WeatherRuntime:
 
     def ensure_source_grid(self) -> GridRegistration:
         """Register the provider's stable national grid and current AOI membership."""
+        return WeatherGridRegistry(self.table_store, self.root).ensure_grid(
+            definition=self._source_grid_definition(),
+            grid_scope_path=self.config.grid_scope_path,
+            aoi_path=self.config.aoi_path,
+            spatial_scope_name=self.config.spatial_scope_name,
+        )
+
+    def find_registered_source_grid(self) -> GridRegistration | None:
+        """Read the current grid and scope from Iceberg when already registered."""
+        return WeatherGridRegistry(self.table_store, self.root).find_registered_grid(
+            definition=self._source_grid_definition(),
+            grid_scope_path=self.config.grid_scope_path,
+            aoi_path=self.config.aoi_path,
+            spatial_scope_name=self.config.spatial_scope_name,
+        )
+
+    def _source_grid_definition(self) -> GridDefinition:
         self._validate_scope_bundle(allow_legacy=False)
         resolutions = {
             float(stream.options.get("grid_resolution_degrees", 0.1))
@@ -270,13 +293,7 @@ class WeatherRuntime:
         }
         if len(resolutions) != 1:
             raise ValueError("all streams in one weather source must share a grid")
-        definition = grid_definition_for_provider(self.config.provider, resolutions.pop())
-        return WeatherGridRegistry(self.table_store, self.root).ensure_grid(
-            definition=definition,
-            grid_scope_path=self.config.grid_scope_path,
-            aoi_path=self.config.aoi_path,
-            spatial_scope_name=self.config.spatial_scope_name,
-        )
+        return grid_definition_for_provider(self.config.provider, resolutions.pop())
 
     def _validate_scope_bundle(self, *, allow_legacy: bool):
         aoi = self.root / self.config.aoi_path
@@ -1114,6 +1131,7 @@ class WeatherRuntime:
         spatial_scope_id: str,
         repair_plan_uri: str = "",
         grid_registration: GridRegistration | None = None,
+        recheck_revisions: bool = False,
     ) -> dict[str, object]:
         if mode == "coverage_repair":
             return self._coverage_repair_plan(
@@ -1136,7 +1154,28 @@ class WeatherRuntime:
         if limit < 1:
             raise ValueError("weather object limit must be positive")
         bounds = _aoi_bounds(self.root, self.config.aoi_path)
-        available_rows = self.inventory.available_objects(self.config.source_id)
+        is_pdir_now = self.config.provider == "pdir_now"
+        pdir_bounds: dict[str, tuple[datetime, datetime]] = {}
+        if is_pdir_now:
+            window_starts = set()
+            for stream in self.config.streams:
+                end = _datetime(safe_ends[stream.stream_id])
+                start = max(stream.start_at, end - timedelta(hours=24))
+                if mode == "backfill":
+                    requested = (_datetime(requested_start), _datetime(requested_end))
+                    if any(t != t.replace(minute=0, second=0, microsecond=0) for t in requested):
+                        raise ValueError("PDIR-Now backfill bounds must be on UTC clock hours")
+                    start, end = max(stream.start_at, requested[0]), min(end, requested[1])
+                pdir_bounds[stream.stream_id] = (start, end)
+                window_starts.update(
+                    (start + timedelta(hours=offset)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    for offset in range((end - start) // timedelta(hours=1))
+                )
+            available_rows = self.inventory.available_objects(
+                self.config.source_id, valid_times=tuple(sorted(window_starts)),
+            )
+        else:
+            available_rows = self.inventory.available_objects(self.config.source_id)
         by_window = defaultdict(list)
         for row in available_rows:
             try:
@@ -1151,13 +1190,16 @@ class WeatherRuntime:
             by_window[key].append((row, selection))
         stream_documents: list[dict[str, object]] = []
         all_missing: list[dict[str, object]] = []
+        pdir_object_ids: set[str] = set()
         for stream in self.config.streams:
             watermark_doc = cursors.get(stream.stream_id)
             watermark = (
                 None if watermark_doc is None else IngestWatermark.model_validate(watermark_doc)
             )
             safe_end = _datetime(safe_ends[stream.stream_id])
-            if mode == "backfill":
+            if is_pdir_now:
+                start, end = pdir_bounds[stream.stream_id]
+            elif mode == "backfill":
                 start = max(stream.start_at, _datetime(requested_start))
                 end = min(safe_end, _datetime(requested_end))
             else:
@@ -1179,7 +1221,7 @@ class WeatherRuntime:
                 if grid_registration
                 else (),
             )
-            if mode == "catchup":
+            if mode == "catchup" and not is_pdir_now:
                 planned = planned[:limit]
             matching_rows = []
             for item in planned:
@@ -1222,7 +1264,16 @@ class WeatherRuntime:
                     if _matches_planned_object(candidate, item):
                         matching_rows.append((item.asset_id, row))
             existing = {asset_id for asset_id, _ in matching_rows}
-            if mode == "backfill":
+            if is_pdir_now:
+                expected = planned
+                expected_existing = existing
+                candidates = reversed(planned) if mode == "catchup" else iter(planned)
+                missing = tuple(
+                    item for item in candidates
+                    if recheck_revisions or item.asset_id not in existing
+                )[:limit]
+                pdir_object_ids.update(str(row.object_id) for _, row in matching_rows)
+            elif mode == "backfill":
                 expected = tuple(item for item in planned if item.asset_id not in existing)[:limit]
                 missing = expected
                 expected_existing: set[str] = set()
@@ -1260,12 +1311,15 @@ class WeatherRuntime:
             "spatial_scope_id": spatial_scope_id,
             "streams": stream_documents,
             "missing": all_missing,
+            **({"pdir_object_ids": sorted(pdir_object_ids)} if is_pdir_now else {}),
         }
 
     def provider(self, stream_id: str, grid: GridRegistration | None = None):
         stream = self.stream(stream_id)
         if self.config.provider == "gsmap":
             return GsmapProvider(self.config, stream)
+        if self.config.provider == "pdir_now":
+            return PdirNowProvider(stream)
         bounds = _aoi_bounds(self.root, self.config.aoi_path)
         if self.config.provider == "era5_land":
             return Era5LandProvider(self.config, stream, aoi_bounds=bounds)
@@ -1509,6 +1563,12 @@ class WeatherRuntime:
         *,
         run_id: str,
     ) -> dict[str, object]:
+        pdir = {}
+        if self.config.provider == "pdir_now":
+            pdir = {"pdir_object_ids": list(dict.fromkeys((
+                *plan.get("pdir_object_ids", ()),
+                *(str(outcome["object_id"]) for outcome in outcomes if outcome.get("object_id")),
+            )))}
         if plan["mode"] == "live":
             progress = plan.get("now_progress")
             if progress is not None:
@@ -1558,6 +1618,7 @@ class WeatherRuntime:
                         ]
                     )
                 ),
+                **pdir,
             }
         statuses = {str(outcome["asset_id"]): str(outcome["status"]) for outcome in outcomes}
         updates = 0
@@ -1573,7 +1634,14 @@ class WeatherRuntime:
                 )
                 for item in expected
             }
+            if pdir:
+                local_statuses = {
+                    item_id: "available" if item_id in existing or status == "available" else "missing"
+                    for item_id, status in local_statuses.items()
+                }
             cursor = advance_contiguous_cursor(expected, local_statuses)
+            if pdir and cursor is None and expected:
+                cursor = expected[0].window.start
             if cursor is None:
                 continue
             status = "ready" if not expected or cursor == expected[-1].window.end else "gap"
@@ -1588,12 +1656,13 @@ class WeatherRuntime:
                     last_run_id=run_id,
                     status=status,
                     updated_at=datetime.now(UTC),
-                    detail_json="{}",
+                    detail_json=json.dumps({"tracked_from": expected[0].window.start.isoformat()})
+                    if pdir and expected else "{}",
                 )
             )
             updates += 1
             cursors[str(document["stream_id"])] = cursor.isoformat()
-        return {"mode": "catchup", "watermarks_updated": updates, "cursors": cursors}
+        return {"mode": "catchup", "watermarks_updated": updates, "cursors": cursors, **pdir}
 
     def confirm_live_now(self, progress, *, run_id: str) -> dict[str, object]:
         candidate_ids = tuple(dict.fromkeys(progress["objects_by_end"].values()))

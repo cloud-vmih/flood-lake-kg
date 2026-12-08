@@ -14,7 +14,7 @@ population value remains the count for its whole source cell. Nodata remains nul
 Spark commits `silver.source_grid` before `silver.population_grid`, merges existing scope
 membership without changing cell geometry, writes rejected rows to quarantine, and writes
 the publish manifest only after the business outputs commit. The population Spark task and
-weather grid registration task share Airflow's `silver_writer` pool so both writers cannot
+weather grid registration task share Airflow's `source_grid_writer` pool so both writers cannot
 race on `silver.source_grid`.
 
 The older `silver_static_features.population` module continues to aggregate population by

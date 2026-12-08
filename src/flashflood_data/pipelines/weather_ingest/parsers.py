@@ -293,7 +293,7 @@ def _era5_slices(
                 )
 
 
-def _gsmap_slices(
+def _precipitation_npz_slices(
     row: SourceObjectRow,
     path: Path,
     selection: Mapping[str, object],
@@ -301,13 +301,20 @@ def _gsmap_slices(
     run_id: str,
     parser_version: str,
 ) -> Iterator[dict[str, object]]:
-    with np.load(path) as payload:
+    with np.load(path, allow_pickle=False) as payload:
         if set(payload.files) != {"cell_indices", "values"}:
-            raise ValueError("GSMaP scoped payload must contain cell_indices and values")
+            raise ValueError("scoped precipitation payload must contain cell_indices and values")
         indices = [int(value) for value in payload["cell_indices"].reshape(-1)]
         values = [_number(value) for value in payload["values"].reshape(-1)]
     start = _time(selection["window_start"])
     end = _time(selection["window_end"])
+    is_pdir_now = row.source_id == "pdir_now"
+    if is_pdir_now and (
+        row.product != "pdir_now_hourly"
+        or start != start.replace(minute=0, second=0, microsecond=0)
+        or end - start != timedelta(hours=1)
+    ):
+        raise ValueError("PDIR-Now Bronze requires the hourly product and a UTC clock hour")
     yield _slice(
         row,
         selection,
@@ -319,8 +326,8 @@ def _gsmap_slices(
         window_end=end,
         cell_indices=indices,
         values=values,
-        unit="mm/h",
-        value_kind="rate",
+        unit="mm" if is_pdir_now else "mm/h",
+        value_kind="interval_sum" if is_pdir_now else "rate",
     )
 
 
@@ -339,7 +346,9 @@ def parse_weather_object(
         )
     elif row.source_id == "era5_land":
         yield from _era5_slices(row, path, selection, run_id=run_id, parser_version=parser_version)
-    elif row.source_id == "gsmap":
-        yield from _gsmap_slices(row, path, selection, run_id=run_id, parser_version=parser_version)
+    elif row.source_id in {"gsmap", "pdir_now"}:
+        yield from _precipitation_npz_slices(
+            row, path, selection, run_id=run_id, parser_version=parser_version,
+        )
     else:
         raise ValueError(f"unsupported dynamic weather source: {row.source_id}")

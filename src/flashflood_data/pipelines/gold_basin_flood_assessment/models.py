@@ -1,20 +1,25 @@
-"""Bounded requests and identity helpers for the retrospective Gold assessment."""
+"""Bounded requests and identity helpers for Gold assessments."""
 
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _UTC = timezone.utc  # noqa: UP017 - Spark also uses this module on Python 3.10.
 HOUR = timedelta(hours=1)
 WINDOW_HOURS = 3
+WARMUP_HOURS = 48
+LIVE_LOOKBACK_HOURS = 24
+LIVE_DEADLINE = timedelta(minutes=15)
 JOB = "gold_basin_flood_assessment"
 OUTPUT = "gold.basin_flood_assessment"
 BASIN = "silver.dim_basin"
 WEATHER = "silver.basin_weather_value"
 CURVE_NUMBER = "silver.basin_curve_number"
+REFERENCE = "gold.basin_scs_cn_reference"
+REFERENCE_JOB = "gold_basin_scs_cn_reference"
 INPUTS = (BASIN, WEATHER, CURVE_NUMBER)
 STAGING_NAMESPACE = "gold-basin-assessment"
 
@@ -27,6 +32,45 @@ def digest(document):
     return hashlib.sha256(canonical(document).encode()).hexdigest()
 
 
+def assessment_scope_id(basin_version, basin_ids):
+    return "basins-" + digest([basin_version, sorted(basin_ids)])[:24]
+
+
+def live_targets(as_of_time, changes=None, *, allow_pdir_now_fallback=False):
+    from flashflood_data.pipelines.gold_basin_flood_assessment.inputs import operational_sources
+
+    if as_of_time.utcoffset() is None:
+        raise ValueError("Gold live as-of must be timezone aware")
+    due = (as_of_time.astimezone(_UTC) - LIVE_DEADLINE).replace(
+        minute=0, second=0, microsecond=0,
+    )
+    if changes is None:
+        return (due,)
+
+    earliest = due - (LIVE_LOOKBACK_HOURS - 1) * HOUR
+    warmup_start = earliest - WARMUP_HOURS * HOUR
+    sources = {source[:2] for source in operational_sources(allow_pdir_now_fallback)}
+    affected = []
+    for change in changes:
+        if (change.get("source_id"), change.get("source_product")) not in sources:
+            continue
+        for value in change.get("valid_times", ()):
+            # Silver writes UTC strings, including the trailing Z on Python 3.10.
+            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))  # noqa: FURB162
+            if stamp.utcoffset() is None:
+                raise ValueError("Silver weather event valid time must be timezone aware")
+            stamp = stamp.astimezone(_UTC)
+            if (
+                warmup_start < stamp <= due
+                and not (stamp.minute or stamp.second or stamp.microsecond)
+            ):
+                affected.append(stamp)
+    if not affected:
+        return ()
+    start = max(earliest, min(affected))
+    return tuple(start + index * HOUR for index in range(1 + (due - start) // HOUR))
+
+
 class AssessmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
 
@@ -34,11 +78,12 @@ class AssessmentRequest(BaseModel):
     end: AwareDatetime
     as_of_time: AwareDatetime
     warmup_start: AwareDatetime | None = None
-    run_mode: Literal["retrospective"] = "retrospective"
+    run_mode: Literal["retrospective", "operational"] = "retrospective"
     basin_version: str | None = None
     cn_build_version: str | None = None
     basin_ids: tuple[str, ...] | None = None
     weather_snapshot_id: int | None = None
+    reference_set_id: str | None = Field(default=None, min_length=1)
 
     @field_validator("start", "end", "warmup_start", "as_of_time")
     @classmethod
@@ -48,7 +93,7 @@ class AssessmentRequest(BaseModel):
     @model_validator(mode="after")
     def validate_bounds(self):
         if self.warmup_start is None:
-            object.__setattr__(self, "warmup_start", self.start - 48 * HOUR)
+            object.__setattr__(self, "warmup_start", self.start - WARMUP_HOURS * HOUR)
         for stamp in (self.start, self.end, self.warmup_start):
             if stamp.minute or stamp.second or stamp.microsecond:
                 raise ValueError("target and warm-up bounds must be aligned to the UTC hour")
@@ -56,8 +101,10 @@ class AssessmentRequest(BaseModel):
             raise ValueError("request requires between 1 and 72 hourly targets")
         if not self.start - 168 * HOUR <= self.warmup_start <= self.start - WINDOW_HOURS * HOUR:
             raise ValueError("warm-up must precede the first target by 3 to 168 hours")
-        if self.as_of_time < self.end:
+        if self.run_mode == "retrospective" and self.as_of_time < self.end:
             raise ValueError("retrospective as-of must be at or after end")
+        if self.run_mode == "operational" and self.as_of_time < self.end - HOUR:
+            raise ValueError("operational as-of must be at or after the last target")
         if self.basin_ids is not None and (
             not self.basin_ids
             or len(self.basin_ids) != len(set(self.basin_ids))

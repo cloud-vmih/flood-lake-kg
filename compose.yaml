@@ -28,6 +28,8 @@ x-airflow-common: &airflow-common
     POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET:?run make lakehouse-init}
     FLASHFLOOD_PROJECT_ROOT: /opt/flashflood
     PYTHONPATH: /opt/flashflood/src
+    NEO4J_URI: bolt://neo4j:7687
+    NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
     FLASHFLOOD_STAGING_ROOT: /opt/airflow/staging
     MINIO_ENDPOINT: http://minio:9000
     MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run make lakehouse-init}
@@ -74,6 +76,59 @@ x-spark-image: &spark-image
       GEOTOOLS_VERSION: "1.9.1-33.5"
 
 services:
+  neo4j:
+    image: neo4j:2026.10.2
+    profiles: [kg]
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 768m
+      NEO4J_server_memory_pagecache_size: 256m
+    volumes:
+      - neo4j_data:/data
+    ports:
+      - "127.0.0.1:${NEO4J_HTTP_PORT:-7474}:7474"
+      - "127.0.0.1:${NEO4J_BOLT_PORT:-7687}:7687"
+    healthcheck:
+      test: [CMD-SHELL, 'cypher-shell -a bolt://localhost:7687 -u neo4j -p "$${NEO4J_AUTH#*/}" "RETURN 1" >/dev/null']
+      interval: 10s
+      timeout: 8s
+      retries: 15
+      start_period: 20s
+    restart: unless-stopped
+    networks: [lakehouse]
+  gold-impact-worker:
+    <<: *airflow-common
+    profiles: [kg]
+    mem_limit: ${GOLD_IMPACT_WORKER_MEMORY:-3g}
+    entrypoint: [python, -m, flashflood_data.pipelines.gold_impact.worker]
+    environment:
+      POLARIS_URI: http://polaris:8181/api/catalog
+      POLARIS_CATALOG: flood_lakehouse
+      POLARIS_CLIENT_ID: ${POLARIS_CLIENT_ID:?run make lakehouse-init}
+      POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET:?run make lakehouse-init}
+      FLASHFLOOD_PROJECT_ROOT: /opt/flashflood
+      PYTHONPATH: /opt/flashflood/src
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run make lakehouse-init}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?run make lakehouse-init}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
+      AWS_REGION: us-east-1
+    volumes:
+      - ./src:/opt/flashflood/src:ro,z
+      - ./config:/opt/flashflood/config:ro,z
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://localhost:8091/health", timeout=2).close()']
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
   postgres:
     image: postgres:17.11-bookworm
     mem_limit: 512m
@@ -251,6 +306,7 @@ services:
         airflow pools set weather_fetch 4 "Limits concurrent dynamic provider requests"
         airflow pools set weather_raw_writer 1 "Serializes dynamic Raw and Meta Iceberg writers"
         airflow pools set weather_bronze_writer 1 "Serializes dynamic Bronze Iceberg writers"
+        airflow pools set source_grid_writer 1 "Serializes Silver source grid publication"
         airflow pools set silver_writer 1 "Serializes Silver Spark applications"
         airflow pools set gold_writer 1 "Serializes Gold Iceberg publication"
     restart: "no"
@@ -495,6 +551,7 @@ services:
 
 volumes:
   cloudbeaver_workspace:
+  neo4j_data:
 
 networks:
   lakehouse:

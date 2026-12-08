@@ -77,6 +77,12 @@ def normalize_weather_slices(
         "AND c.unit = 'mm/h' AND c.value_kind = 'rate' "
         "AND c.window_end > c.window_start"
     )
+    pdir = (
+        "c.source_id = 'pdir_now' AND c.source_product = 'pdir_now_hourly' "
+        "AND c.variable = 'precipitation' AND c.unit = 'mm' "
+        "AND c.value_kind = 'interval_sum' "
+        "AND c.window_end = c.window_start + INTERVAL 1 HOUR"
+    )
     era5_flux = (
         "c.source_id = 'era5_land' "
         f"AND c.variable IN ({_list(_ERA5_FLUX)}) "
@@ -99,7 +105,9 @@ def normalize_weather_slices(
         "AND c.unit IN ('m3/m3', 'm³/m³', 'm3 m-3') "
         "AND c.value_kind = 'instantaneous'"
     )
-    supported = " OR ".join(f"({rule})" for rule in (gsmap, era5_flux, era5_soil, ifs_flux, ifs_soil))
+    supported = " OR ".join(
+        f"({rule})" for rule in (gsmap, pdir, era5_flux, era5_soil, ifs_flux, ifs_soil)
+    )
 
     # ERA5-Land marks the 00 UTC value as the previous day's 24-hour total.
     # At 01 UTC the accumulator has reset; that value is already one hour.

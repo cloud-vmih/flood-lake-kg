@@ -27,7 +27,7 @@ def stage_population_raster(plan_document: dict[str, object]) -> dict[str, objec
     return asdict(build_population_runtime().stage(plan))
 
 
-@task(retries=1, retry_exponential_backoff=True, pool="silver_writer")
+@task(retries=1, retry_exponential_backoff=True, pool="source_grid_writer")
 def publish_population_plan(plan_document: dict[str, object],
                             stage_document: dict[str, object],
                             orchestrator_run_id: str) -> dict[str, object]:

@@ -32,6 +32,9 @@ datasets:
   meta.dataset_registry: "Versioned data contracts and ownership"
   meta.quality_results: "Rule-level data quality evidence"
   meta.lineage_edges: "Direct transformation dependencies between objects and snapshots"
+  meta.risk_release_manifest:
+    description: "Published Gold assessment, impact and accessibility snapshots and coverage"
+    quality_policy_id: gold-impact-v1
   bronze.basin_polygon_raw: "Source-faithful L12 basin polygon features"
   bronze.river_reach_raw: "Source-faithful river reach features"
   bronze.admin_boundary_raw: "Source-faithful administrative boundaries"
@@ -138,6 +141,18 @@ datasets:
   gold.basin_flood_assessment:
     description: "Versioned basin rainfall, SCS-CN excess and runoff for a consistent assessment set"
     quality_policy_id: gold-basin-flood-assessment-v1
+  gold.basin_scs_cn_reference:
+    description: "Versioned hourly rainfall P99 and seasonal ERA5-Land moisture percentiles"
+    quality_policy_id: gold-basin-scs-cn-reference-v1
+  gold.basin_impact:
+    description: "Per-basin exposure and contextual KG evidence in a published risk release"
+    quality_policy_id: gold-impact-v1
+  gold.road_segment_impact:
+    description: "Sparse directional road impact, field status and coverage in a risk release"
+    quality_policy_id: gold-impact-v1
+  gold.release_settlement_accessibility:
+    description: "Settlement access comparisons by destination group and vehicle in a risk release"
+    quality_policy_id: gold-impact-v1
   gold.road_scenario:
     description: "Audited graph, profile, time and evidence context for a road scenario"
     quality_policy_id: road-accessibility-v1
