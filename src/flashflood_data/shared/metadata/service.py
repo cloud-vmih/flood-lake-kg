@@ -99,13 +99,18 @@ class MetaRecorder:
 
     def record_run(self, row: Mapping[str, Any]) -> int:
         """Persist the full run state, including start/finish and publish decision."""
-        if row["published_at"] is not None and row["status"] not in {
-            "succeeded",
-            "succeeded_with_warning",
-        }:
+        return self.record_runs((row,))
+
+    def record_runs(self, rows: Sequence[Mapping[str, Any]]) -> int:
+        """Persist several run states in one Iceberg commit."""
+        if any(
+            row["published_at"] is not None
+            and row["status"] not in {"succeeded", "succeeded_with_warning"}
+            for row in rows
+        ):
             raise ValueError("only a successful run may be published")
-        return self.store.upsert_meta_row(
-            (self.meta_namespace, "pipeline_runs"), ("pipeline_run_id",), row
+        return self.store.upsert_meta_rows(
+            (self.meta_namespace, "pipeline_runs"), ("pipeline_run_id",), rows
         )
 
     def record_quality(

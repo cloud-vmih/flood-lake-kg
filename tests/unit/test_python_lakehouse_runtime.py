@@ -18,6 +18,7 @@ EXPECTED_REQUIREMENTS = {
     "eccodes==2.48.0",
     "cdsapi==0.7.7",
     "netCDF4==1.7.4",
+    "neo4j==6.2.0",
 }
 
 

@@ -92,7 +92,7 @@ class WeatherPipelineConfig(ImmutableModel):
     contract_version: str
     source_id: str
     source_version: str
-    provider: Literal["gsmap", "era5_land", "ifs_openmeteo"]
+    provider: Literal["gsmap", "era5_land", "ifs_openmeteo", "pdir_now"]
     schedule: str
     live_schedule: str | None = None
     live_enabled_env: str | None = None

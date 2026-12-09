@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import zipfile
+import zlib
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
@@ -103,6 +104,23 @@ def _scope_gsmap(
             raise ValueError("GSMaP scoped payload failed cell-index validation")
         if payload["values"].shape != indices.shape:
             raise ValueError("GSMaP scoped payload failed value alignment validation")
+
+
+def _scope_pdir_now(
+    fetched: FetchedWeatherObject, grid: GridRegistration, output: Path,
+) -> None:
+    expected_bytes = grid.definition.height * grid.definition.width * 2
+    try:
+        with gzip.open(fetched.path, "rb") as stream:
+            raw = stream.read(expected_bytes + 1)
+    except (EOFError, gzip.BadGzipFile, zlib.error) as error:
+        raise ValueError("PDIR-Now gzip is corrupt") from error
+    if len(raw) != expected_bytes:
+        raise ValueError(f"PDIR-Now binary has {len(raw)} bytes; expected {expected_bytes}")
+    indices = np.asarray([index for _, index in _ordered_cells(grid)], dtype="int64")
+    packed = np.frombuffer(raw, dtype="<i2")[indices]
+    values = np.where(packed == -9999, np.nan, packed.astype("float32") / 100)
+    _write_deterministic_npz(output, cell_indices=indices, values=values)
 
 
 def _coordinate_name(dataset: xr.Dataset, choices: tuple[str, ...]) -> str:
@@ -313,6 +331,10 @@ def scope_fetched_object(
             output,
             dtype=str(stream.options.get("dtype", ">f4")),
         )
+    elif config.provider == "pdir_now":
+        output = fetched.path.with_name(f"{fetched.path.stem}.scoped.npz")
+        media_type = "application/x-npz"
+        _scope_pdir_now(fetched, grid, output)
     elif config.provider == "era5_land":
         output = fetched.path.with_name(f"{fetched.path.stem}.scoped.nc")
         media_type = "application/x-netcdf"

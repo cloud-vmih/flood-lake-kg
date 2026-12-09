@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def _run(root, *, check_coverage=False):
+def _run(root, *, check_coverage=False, check_pdir=False):
     from pyspark.sql import SparkSession
     from pyspark.sql import functions as f
 
@@ -113,6 +113,9 @@ def _run(root, *, check_coverage=False):
             "source_id string, source_grid_version string, source_grid_id string, cell_index long",
         )
         spark.sql("CREATE NAMESPACE fixture.silver")
+        if check_pdir:
+            _check_pdir_revision(spark, root, config, weather, sources, basins, grid, data[0])
+            return
         weights = _verify_weight_bootstrap(spark, grid, basins, config)
         if check_coverage:
             _check_gsmap_coverage(spark, root, config, weather, sources, basins, weights, data[0])
@@ -165,6 +168,94 @@ def _run(root, *, check_coverage=False):
         ]
     finally:
         spark.stop()
+
+
+def _check_pdir_revision(spark, root, config, weather, sources, basins, grid, template):
+    from flashflood_data.pipelines.silver_weather import spark_job
+    from flashflood_data.pipelines.silver_weather.incremental import (
+        filter_delta_slices,
+        plan_delta_scopes,
+    )
+
+    end = template["valid_time"].replace(minute=0)
+    grid = grid.unionByName(spark.createDataFrame([
+        ("pdir_now", "pdir-v1", "pdir-cell", 21),
+        ("ifs_openmeteo", "ifs-v1", "ifs-cell", 24),
+    ], grid.schema))
+    weights = _verify_weight_bootstrap(spark, grid, basins, config)
+
+    now = {
+        **template, "slice_id": "now", "object_id": "now", "values": [10.0],
+        "source_product": "gauge_now_v8",
+        "valid_time": end, "window_start": end - timedelta(hours=1), "window_end": end,
+    }
+    pdir = {
+        **now, "slice_id": "pdir-v1", "object_id": "pdir-v1", "source_id": "pdir_now",
+        "source_product": "pdir_now_hourly", "source_grid_version": "pdir-v1",
+        "unit": "mm", "value_kind": "interval_sum", "values": [12.34], "cell_indices": [21],
+    }
+    previous = {
+        **pdir, "slice_id": "pdir-prior", "object_id": "pdir-prior", "values": [None],
+        "valid_time": end - timedelta(hours=1), "window_start": end - timedelta(hours=2),
+        "window_end": end - timedelta(hours=1),
+    }
+    runoff = {
+        **now, "slice_id": "runoff", "object_id": "runoff", "source_id": "ifs_openmeteo",
+        "source_product": "ecmwf_ifs", "source_grid_version": "ifs-v1", "variable": "runoff",
+        "model_run_time": end - timedelta(hours=6), "unit": "mm",
+        "value_kind": "preceding_hour_sum", "cell_indices": [24], "values": [1.0],
+    }
+    revised = {
+        **pdir, "slice_id": "pdir-v2", "object_id": "pdir-v2", "source_revision": 2,
+        "values": [0.0], "available_at": end + timedelta(hours=2),
+    }
+    initial = [now, pdir, previous, runoff]
+    table = "fixture.silver.pdir_weather"
+
+    def build(rows, changes):
+        authority = spark.createDataFrame([
+            (row["object_id"], "available", "{}", end, row["available_at"]) for row in rows
+        ], sources.schema)
+        scope = plan_delta_scopes(changes)["2026-01"]
+        bronze = spark.createDataFrame(rows, weather.schema)
+        matching = filter_delta_slices(spark, bronze, scope)
+        values, selected, _, gaps = spark_job._build_weather_values(
+            spark, matching, grid, weights, config, root + "/checkpoints", "2026-01",
+            source_objects=authority, basins=basins, incremental=True,
+        )
+        assert gaps is None
+        return values.checkpoint(eager=True), selected, scope
+
+    def publish(values, selected, scope):
+        return spark_job._publish_weather_values(
+            spark, table, values, config, "2026-01", selected_slices=selected, delta_scope=scope,
+        )
+
+    values, selected, scope = build(initial, initial)
+    spark.catalog.createTable(table, source="iceberg", schema=values.schema)
+    publish(values, selected, scope)
+    first = {row.source_slice_id: row for row in spark.table(table).collect()}
+    assert {
+        key: (row.source_id, row.source_product, row.source_grid_version, row.value,
+              row.valid_coverage_fraction)
+        for key, row in first.items()
+    } == {
+        "now": ("gsmap", "gauge_now_v8", "grid-v1", 10.0, 1.0),
+        "pdir-v1": ("pdir_now", "pdir_now_hourly", "pdir-v1", 12.34, 1.0),
+        "pdir-prior": ("pdir_now", "pdir_now_hourly", "pdir-v1", None, 0.0),
+        "runoff": ("ifs_openmeteo", "ecmwf_ifs", "ifs-v1", 1.0, 1.0),
+    }
+    assert first["pdir-v1"].window_start == first["now"].window_start
+    assert first["pdir-v1"].window_end == first["now"].window_end
+    assert (first["pdir-v1"].unit, first["pdir-v1"].value_kind) == ("mm", "interval_sum")
+
+    values, selected, scope = build([*initial, revised], [revised])
+    assert [(row.source_slice_id, row.value) for row in values.collect()] == [("pdir-v2", 0.0)]
+    snapshot = publish(values, selected, scope)
+    assert snapshot.snapshot_id == publish(values, selected, scope).snapshot_id
+    latest = spark.table(table).collect()
+    assert len(latest) == len(first) + 1
+    assert {row.source_slice_id: row for row in latest if row.source_slice_id != "pdir-v2"} == first
 
 
 def _check_gsmap_coverage(spark, root, config, weather, sources, basins, weights, template):
@@ -346,6 +437,7 @@ def _verify_weight_bootstrap(spark, grid, basins, config):
     geometry = f.expr(
         "ST_AsBinary(ST_GeomFromText('POLYGON((103 20,104 20,104 21,103 21,103 20))'))"
     )
+    pairs = sorted((row.source_id, row.source_grid_version) for row in grid.collect())
     inputs = [
         spark,
         manager,
@@ -358,7 +450,7 @@ def _verify_weight_bootstrap(spark, grid, basins, config):
             config.grid_table: PinnedSnapshot(config.grid_table, 1),
             config.basin_table: PinnedSnapshot(config.basin_table, 2),
         },
-        [("gsmap", "grid-v1")],
+        pairs,
     ]
     receipts = {}
     with (
@@ -374,9 +466,10 @@ def _verify_weight_bootstrap(spark, grid, basins, config):
     ):
         weights, first, _ = spark_job._delta_weights(*inputs)
         rows = weights.collect()
-        assert len(rows) == 1
+        assert sorted((row.source_id, row.source_grid_version) for row in rows) == pairs
         # Independent pyproj EPSG:4326 → EPSG:6933 reference area for the fixture.
-        assert isclose(rows[0].intersection_area_m2, 11548376596.239113, rel_tol=1e-7)
+        assert all(isclose(row.intersection_area_m2, 11548376596.239113, rel_tol=1e-7)
+                   for row in rows)
         with patch.object(
             spark_job, "build_grid_basin_weights", side_effect=AssertionError("unexpected overlay")
         ):
@@ -397,6 +490,13 @@ def test_gsmap_coverage_gap_allows_era5_fallback_but_blocks_repair(tmp_path):
 
     pytest.importorskip("pyspark")
     _run(str(tmp_path), check_coverage=True)
+
+
+def test_pdir_and_gsmap_coexist_and_only_changed_pdir_hour_is_revised(tmp_path):
+    import pytest
+
+    pytest.importorskip("pyspark")
+    _run(str(tmp_path), check_pdir=True)
 
 
 if __name__ == "__main__":

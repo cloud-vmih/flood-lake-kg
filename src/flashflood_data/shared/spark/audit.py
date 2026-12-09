@@ -16,6 +16,8 @@ _UTC = timezone.utc  # noqa: UP017 - Spark image currently uses Python 3.10
 class SparkMetaWriter(Protocol):
     def record_run(self, row: Mapping[str, Any]) -> int: ...
 
+    def record_runs(self, rows: Sequence[Mapping[str, Any]]) -> int: ...
+
     def record_snapshot_refs(self, rows: Sequence[Mapping[str, Any]]) -> int: ...
 
     def record_qualities(self, rows: Sequence[Mapping[str, Any]]) -> int: ...
@@ -65,6 +67,23 @@ class SparkAuditRequest:
             self.started_at
         ):
             raise ValueError("Spark audit started_at must use timezone-aware UTC")
+
+
+@dataclass(frozen=True)
+class SparkAuditSuccess:
+    request: SparkAuditRequest
+    outputs: Sequence[PublishedSnapshot]
+    quality_rows: Sequence[Mapping[str, Any]]
+    auxiliary_outputs: Sequence[PublishedSnapshot] = ()
+    no_output: bool = False
+
+
+@dataclass(frozen=True)
+class _SuccessEvidence:
+    refs: tuple[Mapping[str, Any], ...]
+    quality: tuple[Mapping[str, Any], ...]
+    lineage: tuple[Mapping[str, Any], ...]
+    run: Mapping[str, Any]
 
 
 class SparkAudit:
@@ -142,6 +161,11 @@ class SparkAudit:
             self._run_row(request, status="running", finished_at=None)
         )
 
+    def start_batch(self, requests: Sequence[SparkAuditRequest]) -> None:
+        self.meta.record_runs([
+            self._run_row(request, status="running", finished_at=None) for request in requests
+        ])
+
     def finalize_success(
         self,
         request: SparkAuditRequest,
@@ -151,9 +175,31 @@ class SparkAudit:
         quality_rows: Sequence[Mapping[str, Any]] = (),
         no_output: bool = False,
     ) -> None:
-        published = tuple(outputs)
-        auxiliary = tuple(auxiliary_outputs)
-        quality = tuple(quality_rows)
+        self.finalize_success_batch((SparkAuditSuccess(
+            request, outputs, quality_rows, auxiliary_outputs, no_output,
+        ),))
+
+    def finalize_success_batch(self, results: Sequence[SparkAuditSuccess]) -> None:
+        """Write each evidence table once, then publish all audited runs together."""
+        if not results:
+            raise ValueError("Spark audit success batch must not be empty")
+        finished_at = self.now()
+        evidence = [self._success_evidence(result, finished_at) for result in results]
+        self.meta.record_snapshot_refs([row for item in evidence for row in item.refs])
+        self.meta.record_qualities([row for item in evidence for row in item.quality])
+        lineages = [row for item in evidence for row in item.lineage]
+        if lineages:
+            self.meta.record_lineages(lineages)
+        if len(evidence) == 1:
+            self.meta.record_run(evidence[0].run)
+        else:
+            self.meta.record_runs([item.run for item in evidence])
+
+    def _success_evidence(self, result: SparkAuditSuccess, finished_at: datetime) -> _SuccessEvidence:
+        request = result.request
+        published = tuple(result.outputs)
+        auxiliary = tuple(result.auxiliary_outputs)
+        quality = tuple(result.quality_rows)
         by_table = {output.table: output for output in published}
         auxiliary_by_table = {output.table: output for output in auxiliary}
         missing = tuple(
@@ -162,9 +208,9 @@ class SparkAudit:
         unexpected = tuple(
             table for table in by_table if table not in request.required_outputs
         )
-        if no_output and (published or auxiliary or not request.build_metadata.get("outcome")):
+        if result.no_output and (published or auxiliary or not request.build_metadata.get("outcome")):
             raise ValueError("an empty Spark result requires an explicit outcome and no snapshots")
-        if missing and not no_output:
+        if missing and not result.no_output:
             raise ValueError(f"missing required outputs: {missing}")
         if unexpected or len(by_table) != len(published):
             raise ValueError("published output tables must be unique and declared")
@@ -176,7 +222,6 @@ class SparkAudit:
         if not quality:
             raise ValueError("Spark audit success requires durable quality results")
 
-        finished_at = self.now()
         has_warning = any(
             row.get("severity") == "warning" and row.get("status") == "failed"
             for row in quality
@@ -203,8 +248,6 @@ class SparkAudit:
             }
             for output in (*published, *auxiliary)
         )
-        self.meta.record_snapshot_refs(snapshot_refs)
-        self.meta.record_qualities(quality)
         snapshot_lineages = tuple(
                 {
                     "pipeline_run_id": request.pipeline_run_id,
@@ -235,28 +278,41 @@ class SparkAudit:
             for object_id in request.input_object_ids
             for output in (*published, *auxiliary)
         )
-        if snapshot_lineages or object_lineages:
-            self.meta.record_lineages(snapshot_lineages + object_lineages)
-        self.meta.record_run(
-            self._run_row(
+        return _SuccessEvidence(
+            refs=snapshot_refs,
+            quality=quality,
+            lineage=snapshot_lineages + object_lineages,
+            run=self._run_row(
                 request,
                 status="succeeded_with_warning" if has_warning else "succeeded",
                 finished_at=finished_at,
                 outputs=published,
-            )
+            ),
         )
 
     def finalize_failure(self, request: SparkAuditRequest, error_code: str) -> None:
+        self.meta.record_run(self._failed_rows((request,), error_code)[0])
+
+    def finalize_failure_batch(
+        self, requests: Sequence[SparkAuditRequest], error_code: str
+    ) -> None:
+        self.meta.record_runs(self._failed_rows(requests, error_code))
+
+    def _failed_rows(
+        self, requests: Sequence[SparkAuditRequest], error_code: str
+    ) -> list[dict[str, object]]:
         if not error_code:
             raise ValueError("Spark audit failure requires error_code")
-        self.meta.record_run(
+        finished_at = self.now()
+        return [
             self._run_row(
                 request,
                 status="failed",
-                finished_at=self.now(),
+                finished_at=finished_at,
                 error_code=error_code,
             )
-        )
+            for request in requests
+        ]
 
     def finalize_no_data(
         self,

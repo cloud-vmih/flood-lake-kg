@@ -1,0 +1,29 @@
+from datetime import UTC, datetime
+
+import pytest
+from pydantic import ValidationError
+
+from flashflood_data.pipelines.gold_impact.models import ImpactConfig, ImpactRequest
+
+
+def test_impact_request_normalizes_utc_and_rejects_future_road_status():
+    request = ImpactRequest.model_validate({
+        "assessment_set_id": "assessment-example",
+        "target_time": "2026-12-08T14:00:00+07:00",
+        "as_of_time": "2026-12-08T08:00:00Z",
+    })
+    assert request.target_time == datetime(2026, 12, 8, 7, tzinfo=UTC)
+    with pytest.raises(ValidationError, match="road status time"):
+        ImpactRequest.model_validate({
+            **request.model_dump(), "road_status_time": "2026-12-08T09:00:00Z",
+        })
+
+
+def test_policy_identity_ignores_schedule_settings_but_changes_with_routing():
+    policy = ImpactConfig()
+    assert policy.fact_config() == policy.model_copy(update={
+        "enable_operational_schedule": True, "reconcile_minutes": 30,
+    }).fact_config()
+    assert policy.fact_config() != policy.model_copy(update={
+        "comparison_metric": "distance_m",
+    }).fact_config()

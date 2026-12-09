@@ -112,13 +112,20 @@ class GridRegistration:
 
 
 class _GridWriter(Protocol):
-    def get_keyed_rows(self, identifier, key): ...
+    def get_keyed_rows(self, identifier, key, *, create_if_missing: bool = True): ...
 
     def upsert_keyed_rows(self, identifier, key_fields, rows): ...
 
 
 def grid_definition_for_provider(provider: str, resolution: float) -> GridDefinition:
     """Return the approved global alignment for one weather provider."""
+    if provider == "pdir_now":
+        if not math.isclose(resolution, 0.04, abs_tol=1e-12):
+            raise ValueError("PDIR-Now requires its native 0.04-degree grid")
+        return GridDefinition.create(
+            source_id=provider, resolution_x=0.04, resolution_y=0.04,
+            north=60.0, west=0.0, width=9000, height=3000,
+        )
     if not math.isclose(resolution, 0.1, abs_tol=1e-12):
         raise ValueError("weather source grids currently require 0.1-degree resolution")
     if provider == "gsmap":
@@ -176,6 +183,18 @@ def _load_geometry(root: Path, configured: Path) -> BaseGeometry:
     return geometry
 
 
+def require_pdir_scope_coverage(scope: BaseGeometry, rows: list[dict[str, object]]) -> None:
+    from flashflood_data.pipelines.study_area.diagnostics import COVERAGE_TOLERANCE_M2
+
+    covered = shapely.union_all(
+        shapely.from_wkb([row["geometry_wkb"] for row in rows]), grid_size=1e-9,
+    )
+    uncovered = scope.difference(covered)
+    remaining_m2 = float(gpd.GeoSeries([uncovered], crs=4326).to_crs(6933).area.iloc[0])
+    if remaining_m2 > COVERAGE_TOLERANCE_M2:
+        raise ValueError(f"PDIR-Now grid leaves {remaining_m2:.3f} m² of the weather AOI uncovered")
+
+
 class WeatherGridRegistry:
     """Register the national provider grid and mark cells used by the current AOI."""
 
@@ -209,14 +228,45 @@ class WeatherGridRegistry:
         aoi_path: Path,
         spatial_scope_name: str,
     ) -> GridRegistration:
+        registration, changed = self._plan_registration(
+            definition, grid_scope_path, aoi_path, spatial_scope_name
+        )
+        for offset in range(0, len(changed), 500):
+            self.writer.upsert_keyed_rows(
+                self.IDENTIFIER, self.KEY_FIELDS, changed[offset : offset + 500]
+            )
+        return registration
+
+    def find_registered_grid(
+        self,
+        *,
+        definition: GridDefinition,
+        grid_scope_path: Path,
+        aoi_path: Path,
+        spatial_scope_name: str,
+    ) -> GridRegistration | None:
+        """Read the registration only when all required cells and scope tags are present."""
+        registration, changed = self._plan_registration(
+            definition, grid_scope_path, aoi_path, spatial_scope_name
+        )
+        return None if changed else registration
+
+    def _plan_registration(
+        self,
+        definition: GridDefinition,
+        grid_scope_path: Path,
+        aoi_path: Path,
+        spatial_scope_name: str,
+    ) -> tuple[GridRegistration, list[dict[str, object]]]:
         national = _load_geometry(self.root, grid_scope_path)
         local = _load_geometry(self.root, aoi_path)
         national_scope_id = _scope_id("vietnam-hydrological", national)
         local_scope_id = _scope_id(spatial_scope_name, local)
         rows = build_grid_rows(definition, national.union(local), national_scope_id)
-        local_ids = {
-            str(row["source_grid_id"]) for row in build_grid_rows(definition, local, local_scope_id)
-        }
+        local_rows = build_grid_rows(definition, local, local_scope_id)
+        if definition.source_id == "pdir_now":
+            require_pdir_scope_coverage(local, local_rows)
+        local_ids = {str(row["source_grid_id"]) for row in local_rows}
         for row in rows:
             if row["source_grid_id"] in local_ids:
                 row["scope_ids"] = sorted({national_scope_id, local_scope_id})
@@ -227,6 +277,7 @@ class WeatherGridRegistry:
                 "source_id": definition.source_id,
                 "source_grid_version": definition.source_grid_version,
             },
+            create_if_missing=False,
         )
         existing_by_id = {str(row["source_grid_id"]): row for row in existing}
         # Older scopes remain valid history even when a scope contracts. Validate
@@ -255,10 +306,6 @@ class WeatherGridRegistry:
             if stored != row:
                 changed.append(row)
 
-        for offset in range(0, len(changed), 500):
-            self.writer.upsert_keyed_rows(
-                self.IDENTIFIER, self.KEY_FIELDS, changed[offset : offset + 500]
-            )
         current = {
             str(row["source_grid_id"]): int(row["cell_index"])
             for row in rows
@@ -266,9 +313,10 @@ class WeatherGridRegistry:
         }
         if not current:
             raise ValueError("current weather AOI does not intersect the provider grid")
-        return GridRegistration(
+        registration = GridRegistration(
             source_grid_version=definition.source_grid_version,
             scope_id=local_scope_id,
             cell_index_by_grid_id=current,
             definition=definition,
         )
+        return registration, changed

@@ -64,7 +64,7 @@ class MemoryGridWriter:
     def __init__(self) -> None:
         self.rows: list[dict[str, object]] = []
 
-    def get_keyed_rows(self, identifier, key):
+    def get_keyed_rows(self, identifier, key, *, create_if_missing=True):
         assert identifier == ("silver", "source_grid")
         return [row for row in self.rows if all(row[name] == value for name, value in key.items())]
 
@@ -185,3 +185,29 @@ def test_registry_keeps_local_cells_outside_national_and_historical_cells(tmp_pa
         legacy.pop(key)
     assert GridRegistration.from_document(legacy) == grid
     assert all(row in writer.rows for row in historical)
+
+
+def test_grid_read_detects_unpublished_cells_and_scope_without_writing(tmp_path):
+    import geopandas as gpd
+
+    scope = tmp_path / "scope.parquet"
+    gpd.GeoDataFrame(geometry=[box(103.2, 20.2, 104.4, 20.4)], crs=4326).to_parquet(scope)
+    writer = MemoryGridWriter()
+    registry = WeatherGridRegistry(writer, tmp_path)
+    options = {
+        "definition": _definition(),
+        "grid_scope_path": scope,
+        "aoi_path": scope,
+        "spatial_scope_name": "sonla",
+    }
+
+    assert registry.find_registered_grid(**options) is None
+    assert not writer.rows
+    expected = registry.ensure_grid(**options)
+    assert registry.find_registered_grid(**options) == expected
+
+    writer.rows[0]["scope_ids"].remove(expected.scope_id)
+    assert registry.find_registered_grid(**options) is None
+    assert expected.scope_id not in writer.rows[0]["scope_ids"]
+    assert registry.ensure_grid(**options) == expected
+    assert registry.find_registered_grid(**options) == expected

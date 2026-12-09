@@ -61,7 +61,8 @@ Giữ `.env` và dữ liệu lakehouse ở máy local.
 | `make lakehouse-up` | Build Airflow và MinIO rồi bật PostgreSQL, MinIO, Polaris và Airflow. |
 | `make lakehouse-smoke` | Kiểm tra các service cơ sở, bucket, catalog và Airflow. |
 | `make spark-up` | Bật stack cơ sở và Spark master, worker, submit gateway. |
-| `make lakehouse-all-up` | Bật stack cơ sở, Spark, Trino và CloudBeaver. |
+| `make lakehouse-all-up` | Bật stack cơ sở, Spark, Trino, CloudBeaver và Neo4j. |
+| `make lakehouse-kg-up` | Bật Neo4j cho `kg_graph_sync` và worker tính Gold Impact. [README KG](src/flashflood_data/pipelines/knowledge_graph/README.md) · [Runbook KG](docs/runbooks/kg_graph_sync.md) |
 | `make lakehouse-all-down` | Dừng toàn bộ stack và giữ image, volume, file dữ liệu. |
 
 Lần đầu dùng Spark, chạy `make spark-build` trước khi bật stack có Spark.
@@ -153,14 +154,19 @@ Xem [cấu hình Landing](config/pipelines/static_landing.yaml) và
 | --- | --- | --- |
 | [`gsmap_standard_ingest`](airflow/dags/gsmap_standard_ingest.py) | GSMaP Gauge Standard v8 theo giờ | Phút 27 mỗi 6 giờ |
 | [`gsmap_now_ingest`](airflow/dags/gsmap_now_ingest.py) | GSMaP Gauge NOW v8, cửa sổ 1 giờ trượt 30 phút | Phút 07 và 37. Live kiểm tra từ phút 03 và 33. |
+| [`pdir_now_ingest`](airflow/dags/pdir_now_ingest.py) | PDIR‑Now từ CHRS, mưa 1 giờ trên lưới 0,04° | Phút 20 và 50, kiểm các giờ gần nhất còn thiếu |
 | [`era5_land_ingest`](airflow/dags/era5_land_ingest.py) | ERA5-Land hourly, file tháng lịch sử và file ngày từ 01/10/2026 | 02:43 hằng ngày |
 | [`ifs_ingest`](airflow/dags/ifs_ingest.py) | IFS HRES qua Open-Meteo Single Runs | Phút 12 mỗi 6 giờ. Live kiểm tra cycle mới mỗi 15 phút. |
 
 Mỗi DAG đăng ký lưới tham chiếu trong `silver.source_grid`, tải payload, cắt theo
 AOI Sơn La và ghi `bronze.weather_raster_slice`. Một slice giữ hai mảng song song
 `cell_indices` và `values`. Chỉ số ô trỏ tới lưới nguồn. Standard và ERA5-Land giữ
-Raw lâu dài. NOW và IFS có thể dọn Raw sau **7 ngày** khi đã có bằng chứng
+Raw lâu dài. NOW, PDIR‑Now và IFS có thể dọn Raw sau **7 ngày** khi đã có bằng chứng
 publish và lineage theo `meta.object_lifecycle`.
+
+PDIR‑Now chạy độc lập và Silver giữ theo nguồn. Gold chọn mưa theo thứ tự
+GSMaP NOW → PDIR‑Now khi chạy operational, hoặc GSMaP Standard → PDIR‑Now →
+ERA5-Land khi hồi cứu. Mỗi lựa chọn khớp đúng cửa sổ giờ tròn. [Chạy thử PDIR](docs/runbooks/pdir_now_fallback.md)
 
 DAG ingest tự lập cửa sổ cần bù theo watermark khi Docker bật lại. Ví dụ backfill
 một tháng GSMaP Standard với mốc cuối loại trừ:
@@ -215,8 +221,16 @@ panel tại localhost.
 
 [`gold_basin_flood_assessment`](airflow/dags/gold_basin_flood_assessment.py)
 đọc Weather và Curve Number Silver theo snapshot đã audit để tính mưa,
-mưa dư SCS–CN và runoff hồi cứu theo cửa sổ 3 giờ. Xem cấu hình trigger,
+mưa dư SCS–CN và runoff theo cửa sổ 1, 3 và 6 giờ. DAG
+[`gold_basin_scs_cn_reference`](airflow/dags/gold_basin_scs_cn_reference.py) fit
+P99 mưa và Q33/Q67 độ ẩm cho bộ tham chiếu được ghim vào assessment. Xem cấu hình trigger,
 cách đọc kết quả và thứ tự file trong [hướng dẫn DAG Gold](src/flashflood_data/pipelines/gold_basin_flood_assessment/README.md).
+
+[`gold_impact_and_publish`](airflow/dags/gold_impact_and_publish.py) ghim
+assessment 3 giờ đã audit và graph Neo4j `READY` cùng phạm vi. DAG tính phơi
+nhiễm, trạng thái chiều đường và khả năng tiếp cận trên toàn AOI định tuyến.
+Ba bảng kết quả được công bố cùng một `release_id`. Xem cấu hình chạy tay và
+cách đọc kết quả trong [hướng dẫn Gold Impact](src/flashflood_data/pipelines/gold_impact/README.md).
 
 Chi tiết cách chạy và đọc code ở [các package pipeline](#7-cấu-trúc-repository)
 và [kiến trúc Spark Silver](docs/spark_bronze_to_silver_architecture.md).

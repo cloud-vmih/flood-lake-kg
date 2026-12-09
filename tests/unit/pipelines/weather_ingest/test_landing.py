@@ -213,6 +213,27 @@ def test_rerun_reuses_identical_raw_object_without_duplicate_inventory(tmp_path:
     assert len(lifecycle.rows) == 1
 
 
+def test_rechecking_an_expired_pdir_revision_keeps_raw_deleted(tmp_path: Path) -> None:
+    object_store = MemoryObjectStore()
+    inventory = MemoryInventory()
+    lifecycle = MemoryLifecycleBackend()
+    service = _service(object_store, inventory, MemoryMeta(), lifecycle, "transient_7d")
+    scoped = _scoped(tmp_path)
+    scoped = scoped.model_copy(update={
+        "planned": scoped.planned.model_copy(update={"source_id": "pdir_now"}),
+    })
+    first = service.publish_and_register(scoped, run_id="run-1")
+    raw_key = first.object_uri.removeprefix("s3://")
+    lifecycle.rows[first.object_id]["storage_status"] = "expired"
+    del object_store.data[raw_key]
+
+    second = service.publish_and_register(scoped, run_id="run-2")
+
+    assert second.object_id == first.object_id
+    assert second.reused
+    assert raw_key not in object_store.data
+
+
 def test_gsmap_rate_label_reuses_legacy_raw_manifest_and_inventory(tmp_path: Path) -> None:
     object_store = MemoryObjectStore()
     inventory = MemoryInventory()

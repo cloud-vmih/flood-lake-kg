@@ -17,7 +17,7 @@ class Skip(Exception):
     pass
 
 
-def task_body(name, runtime):
+def task_body(name, runtime, provider="gsmap"):
     tree = ast.parse(SOURCE.read_text())
     node = next(
         node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == name
@@ -25,6 +25,7 @@ def task_body(name, runtime):
     node.decorator_list = []
     namespace = {
         "build_weather_runtime": lambda _: runtime,
+        "config": SimpleNamespace(provider=provider),
         "config_path": Path("weather.yaml"),
         "GridRegistration": SimpleNamespace(
             from_document=lambda _: SimpleNamespace(scope_id="grid")
@@ -126,6 +127,19 @@ def test_ordinary_plan_keeps_existing_manual_arguments():
     assert result["requested_end"] == "end"
     assert result["requested_limit"] == "4"
     assert result["repair_plan_uri"] == "plan.json"
+    assert "recheck_revisions" not in result
+
+
+def test_pdir_backfill_plan_forwards_revision_check():
+    runtime = SimpleNamespace(
+        assert_no_active_repair_campaign=lambda: None,
+        plan_document=lambda cursors, safe_ends, **kwargs: kwargs,
+    )
+    result = task_body("plan_expected_windows", runtime, provider="pdir_now")(
+        {}, {}, "backfill", "start", "end", "1", {}, "", "false", "", "", "parent",
+        recheck_revisions="true",
+    )
+    assert result["recheck_revisions"] is True
 
 
 @pytest.mark.parametrize("mode,campaign_id", [("catchup", "campaign"), ("coverage_repair", "")])

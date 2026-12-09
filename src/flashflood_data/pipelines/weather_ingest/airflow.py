@@ -1,9 +1,11 @@
 """Airflow TaskFlow factory shared by the dynamic weather DAGs."""
 
+import logging
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 from airflow.exceptions import AirflowFailException, AirflowSkipException
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import Asset, PokeReturnValue, dag, get_current_context, task, task_group
@@ -25,12 +27,14 @@ from flashflood_data.pipelines.weather_ingest.planner import (
     verify_weather_outcomes,
 )
 from flashflood_data.pipelines.weather_ingest.providers.gsmap import ARCHIVE_TRANSPORT_ERRORS
+from flashflood_data.pipelines.weather_ingest.providers.pdir_now import PdirNowNotPublished
 from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaignActive
 from flashflood_data.pipelines.weather_ingest.runtime import build_weather_runtime
 from flashflood_data.shared.batching import batch_object_refs
 from flashflood_data.shared.quality import DataQualityBlock
 
 WEATHER_BRONZE_ASSET = Asset(name="weather_bronze_updated", uri=BRONZE_ASSET_URI)
+_LOG = logging.getLogger(__name__)
 
 
 class RepairCampaignTriggerOperator(TriggerDagRunOperator):
@@ -77,15 +81,37 @@ def build_weather_dag(dag_id: str, config_path: Path):
     live_scheduled = bool(
         config.live_enabled_env and _boolean(os.getenv(config.live_enabled_env))
     )
-    live_priority = 100 if config.live_schedule else 10
+    live_priority = 100 if config.live_schedule or config.provider == "pdir_now" else 10
 
     @task(retries=2)
     def register_dynamic_registry() -> dict[str, int]:
         return build_weather_runtime(config_path).register_meta()
 
-    @task(retries=2, pool="silver_writer")
-    def ensure_source_grid() -> dict[str, object]:
+    @task(retries=2)
+    def check_source_grid() -> dict[str, object] | None:
+        runtime = build_weather_runtime(config_path, read_only=True)
+        grid = runtime.find_registered_source_grid()
+        return grid.to_document() if grid is not None else None
+
+    @task.branch
+    def choose_source_grid(existing_grid: dict[str, object] | None) -> str:
+        if existing_grid is None:
+            return "landing_raw.register_source_grid"
+        return "landing_raw.ensure_source_grid"
+
+    @task(retries=2, pool="source_grid_writer", priority_weight=live_priority)
+    def register_source_grid() -> dict[str, object]:
+        # Recheck after taking the writer slot in case another DAG registered this grid.
         return build_weather_runtime(config_path).ensure_source_grid().to_document()
+
+    @task(trigger_rule="none_failed_min_one_success")
+    def ensure_source_grid(
+        existing_grid: dict[str, object] | None, registered_grid: dict[str, object] | None
+    ) -> dict[str, object]:
+        grid = existing_grid if existing_grid is not None else registered_grid
+        if grid is None:
+            raise AirflowFailException("Source grid registration is missing")
+        return grid
 
     @task(retries=2)
     def load_cursor(grid_document: dict[str, object]) -> dict[str, object]:
@@ -133,6 +159,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
         batch_sequence: str,
         weather_run_id: str,
         now_observation: dict[str, object] | None = None,
+        recheck_revisions: object = False,
     ) -> dict[str, object]:
         grid = GridRegistration.from_document(grid_document)
         runtime = build_weather_runtime(config_path)
@@ -167,6 +194,8 @@ def build_weather_dag(dag_id: str, config_path: Path):
             spatial_scope_id=grid.scope_id,
             grid_registration=grid,
             repair_plan_uri=repair_plan_uri,
+            **({"recheck_revisions": _boolean(recheck_revisions)}
+               if config.provider == "pdir_now" else {}),
         )
 
     @task(retries=0)
@@ -230,6 +259,11 @@ def build_weather_dag(dag_id: str, config_path: Path):
                 )
             except Exception as error:  # noqa: BLE001 - Airflow owns batch retries
                 response = getattr(error, "response", None)
+                pdir_pending = isinstance(error, PdirNowNotPublished)
+                pdir_exhausted = (
+                    config.provider == "pdir_now" and isinstance(error, httpx.HTTPError)
+                    and not pdir_pending and attempt_no > int(task_instance.max_tries)
+                )
                 attempts.append(
                     FetchAttemptRecord(
                         ingest_run_id=weather_run_id,
@@ -237,17 +271,24 @@ def build_weather_dag(dag_id: str, config_path: Path):
                         asset_id=planned.asset_id,
                         attempt_no=attempt_no,
                         request_fingerprint=planned.request_fingerprint,
-                        status="failed",
+                        status="skipped" if pdir_pending else "failed",
                         started_at=started_at,
                         ended_at=datetime.now(UTC),
                         http_status=getattr(response, "status_code", None),
                         error_code=type(error).__name__,
                     )
                 )
-                if planned.options.get("historical_gap_recovery") and isinstance(
+                archive_pending = planned.options.get("historical_gap_recovery") and isinstance(
                     error, ARCHIVE_TRANSPORT_ERRORS
-                ):
-                    log_archive_deferred(error)
+                )
+                if pdir_pending or pdir_exhausted or archive_pending:
+                    if archive_pending:
+                        log_archive_deferred(error)
+                    if pdir_exhausted:
+                        _LOG.warning(
+                            "PDIR-Now hour deferred after retries asset_id=%s end=%s error=%s",
+                            planned.asset_id, planned.window.end.isoformat(), type(error).__name__,
+                        )
                     fetched_documents.append({
                         "status": "no_data", "asset_id": planned.asset_id,
                         "attempt_no": attempt_no,
@@ -307,6 +348,13 @@ def build_weather_dag(dag_id: str, config_path: Path):
             try:
                 scoped = runtime.scope_fetched(fetched, grid, run_id=weather_run_id)
             except DataQualityBlock as error:
+                if config.provider == "pdir_now":
+                    _LOG.warning(
+                        "PDIR-Now hour quarantined asset_id=%s end=%s",
+                        fetched.planned.asset_id, fetched.planned.window.end.isoformat(),
+                    )
+                    results.append({"status": "no_data", "asset_id": fetched.planned.asset_id})
+                    continue
                 raise AirflowFailException(str(error)) from error
             results.append(
                 {
@@ -371,8 +419,9 @@ def build_weather_dag(dag_id: str, config_path: Path):
         runtime = build_weather_runtime(config_path)
         if _landing_result.get("mode") == "coverage_repair":
             object_ids = tuple(map(str, _landing_result.get("repair_object_ids", ())))
-        elif _landing_result.get("mode") == "live":
-            candidates = tuple(map(str, _landing_result["live_object_ids"]))
+        elif _landing_result.get("mode") == "live" or config.provider == "pdir_now":
+            candidate_key = "pdir_object_ids" if config.provider == "pdir_now" else "live_object_ids"
+            candidates = tuple(map(str, _landing_result.get(candidate_key, ())))
             object_ids = runtime.bronze_service().unparsed_objects(
                 candidates, config.parser_version, force_reprocess=_boolean(force_reprocess),
             )
@@ -406,8 +455,10 @@ def build_weather_dag(dag_id: str, config_path: Path):
 
     @task(retries=2, outlets=[WEATHER_BRONZE_ASSET], priority_weight=live_priority)
     def emit_bronze_change(result: dict[str, object], landing_result: dict[str, object]):
-        if landing_result.get("mode") != "live" and not _boolean(
-            os.getenv("WEATHER_INCREMENTAL_ENABLED")
+        if (
+            config.provider != "pdir_now"
+            and landing_result.get("mode") != "live"
+            and not _boolean(os.getenv("WEATHER_INCREMENTAL_ENABLED"))
         ):
             raise AirflowSkipException("Incremental weather publication is disabled")
         change_ids = build_weather_runtime(config_path).publish_bronze_change(result)
@@ -483,10 +534,15 @@ def build_weather_dag(dag_id: str, config_path: Path):
         auto_continue: object,
         campaign_id: str,
         batch_sequence: str,
+        recheck_revisions: object,
     ):
         registry = register_dynamic_registry()
-        grid = ensure_source_grid()
-        registry >> grid
+        existing_grid = check_source_grid()
+        grid_branch = choose_source_grid(existing_grid)
+        registered_grid = register_source_grid()
+        grid = ensure_source_grid(existing_grid, registered_grid)
+        registry >> existing_grid
+        grid_branch >> [registered_grid, grid]
         cursors = load_cursor(grid)
         safe_ends = determine_available_end()
         now_observation = (
@@ -506,6 +562,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
             batch_sequence,
             weather_run_id,
             now_observation,
+            recheck_revisions,
         )
         missing = extract_missing_batches(plan)
         fetched = fetch_missing_or_revised.partial(
@@ -557,6 +614,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
         auto_continue = "{{ dag_run.conf.get('auto_continue', false) if dag_run else false }}"
         campaign_id = "{{ dag_run.conf.get('campaign_id', '') if dag_run else '' }}"
         batch_sequence = "{{ dag_run.conf.get('batch_sequence', '') if dag_run else '' }}"
+        recheck_revisions = "{{ dag_run.conf.get('recheck_revisions', false) if dag_run else false }}"
         landed, registered, plan = landing_raw_group(
             weather_run_id,
             mode,
@@ -567,6 +625,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
             auto_continue,
             campaign_id,
             batch_sequence,
+            recheck_revisions,
         )
         bronze_result = bronze_group(landed, weather_run_id, force_reprocess)
         raw_cleanup = expire_transient_raw()

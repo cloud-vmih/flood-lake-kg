@@ -265,6 +265,7 @@ Các DAG:
 | DAG | Source/stream | Lịch hiện tại | Grain Raw object |
 | --- | --- | --- | --- |
 | `gsmap_now_ingest` | GSMaP Gauge NOW | phút 7 và 37 mỗi giờ | Một cửa sổ 1 giờ, planner bước 30 phút. |
+| `pdir_now_ingest` | CHRS PDIR‑Now | phút 20 và 50 mỗi giờ | Một cửa sổ UTC giờ tròn, kiểm các giờ thiếu gần đây. |
 | `gsmap_standard_ingest` | GSMaP Gauge Standard | phút 27 mỗi 6 giờ | Một cửa sổ 1 giờ. |
 | `era5_land_ingest` | ERA5-Land reanalysis | 02:43 UTC hằng ngày | Một tháng lịch đến hết 09/2026; một ngày lịch từ 01/10/2026, sau độ trễ nguồn 5 ngày. |
 | `ifs_ingest` | IFS HRES qua Open-Meteo | phút 12 mỗi 6 giờ | Cycle đầu tiên 01/01/2026 00 UTC. Mỗi run mặc định lập tối đa 4 cycle với 2 cycle overlap. |
@@ -386,7 +387,7 @@ weather/<source>/<product>/YYYY/MM/DD/<asset_id>/<checksum>/<filename>
 
 Vì checksum nằm trong key, một revision mới có thể tồn tại song song với revision cũ mà không ghi đè.
 
-NOW và IFS dùng retention `transient_7d`; payload Raw chỉ được xóa sau khi đã có Bronze evidence và đủ điều kiện lifecycle. GSMaP Standard và ERA5-Land dùng retention `durable`. Việc hết hạn Raw không xóa dòng Bronze đã parse.
+NOW, PDIR‑Now và IFS dùng retention `transient_7d`. Payload Raw chỉ được xóa sau khi đã có Bronze evidence và đủ điều kiện lifecycle. GSMaP Standard và ERA5-Land dùng retention `durable`. Dòng Bronze đã parse vẫn lưu để phục vụ truy vấn sau khi Raw hết hạn.
 
 Code:
 
@@ -456,6 +457,10 @@ Parser kiểm tra:
 Các manifest Raw GSMaP cũ có thể còn `options.value_kind = preceding_hour_sum`. Đây là nhãn cấu hình cũ, không phải phép đổi đơn vị. Planner nhận diện chúng tương đương với `rate` để backfill không tải lại; manifest bất biến vẫn giữ nguyên nhãn cũ, còn các object mới ghi `rate`.
 
 NOW và Standard dùng cùng source ID `gsmap`, nhưng phân biệt bằng `source_product`, `stream_id` trong selection, cycle, window và revision.
+
+#### PDIR‑Now
+
+File `pdirnow1hYYMMDDhh.bin.gz` bắt đầu ở giờ ghi trong tên theo UTC. Bronze dùng `source_id=pdir_now`, `source_product=pdir_now_hourly`, `valid_time=window_end`, `unit=mm` và `value_kind=interval_sum`. Tệp gốc là `int16` little-endian trên lưới 0,04°. Bước scope đổi `-9999` thành nodata, chia giá trị hợp lệ cho 100 và giữ đúng các ô thuộc AOI thủy văn Sơn La trước khi ghi MinIO. [Runbook PDIR‑Now](runbooks/pdir_now_fallback.md)
 
 #### ERA5-Land
 

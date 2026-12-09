@@ -61,7 +61,7 @@ lakehouse-up: lakehouse-init
 
 lakehouse-all-up: lakehouse-init
 	tools/bootstrap/check_docker_access.sh
-	docker compose --profile query --profile query-ui --profile spark up -d --wait postgres minio polaris airflow-api-server airflow-scheduler airflow-dag-processor trino spark-master spark-worker spark-submit-gateway
+	docker compose --profile query --profile query-ui --profile spark --profile kg up -d --wait postgres minio polaris airflow-api-server airflow-scheduler airflow-dag-processor trino spark-master spark-worker spark-submit-gateway neo4j gold-impact-worker
 	docker compose --profile query --profile query-ui up -d --no-deps --force-recreate --wait cloudbeaver
 	docker compose run --no-deps --rm polaris-bootstrap
 
@@ -96,7 +96,12 @@ lakehouse-down:
 
 lakehouse-all-down:
 	tools/bootstrap/check_docker_access.sh
-	docker compose --profile query --profile query-ui --profile spark down
+	docker compose --profile query --profile query-ui --profile spark --profile kg down
+
+.PHONY: lakehouse-kg-up
+lakehouse-kg-up: lakehouse-init
+	tools/bootstrap/check_docker_access.sh
+	docker compose --profile kg up -d --wait neo4j gold-impact-worker
 
 query-up: lakehouse-up
 	docker compose --profile query up -d --wait trino

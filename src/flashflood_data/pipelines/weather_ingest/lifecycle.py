@@ -245,6 +245,10 @@ class ObjectLifecycleStore:
         rows = self.store.get_keyed_rows(self.IDENTIFIER, {"storage_status": "expired"})
         return {str(row["object_id"]) for row in rows if str(row["object_id"]) in requested}
 
+    def is_expired(self, object_id: str) -> bool:
+        row = self.store.get_meta_row(self.IDENTIFIER, {"object_id": object_id})
+        return row is not None and row["storage_status"] == "expired"
+
     def mark_expired(self, object_id: str, deleted_at: datetime) -> int:
         """Confirm the Raw payload is absent after a successful object-store delete."""
         current = self._load(object_id)

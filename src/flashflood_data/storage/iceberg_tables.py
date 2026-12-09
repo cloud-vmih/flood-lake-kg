@@ -6,9 +6,9 @@ from typing import Any
 
 import pyarrow as pa
 from pyiceberg.catalog import Catalog
-from pyiceberg.exceptions import CommitFailedException
+from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, Or
-from pyiceberg.types import ListType, LongType, StringType
+from pyiceberg.types import DoubleType, ListType, LongType, StringType
 
 from flashflood_data.core.disk_index import DiskUniqueIndex
 from flashflood_data.storage.iceberg_schemas import BRONZE_KEYS, table_schema
@@ -71,7 +71,39 @@ class IcebergTableStore:
             self._ensure_osm_node_refs_column(table)
         elif identifier[1] == "river_crossing":
             self._ensure_crossing_waterway_columns(table)
+        elif identifier == ("gold", "basin_flood_assessment"):
+            self._ensure_assessment_reference_columns(table)
         return table
+
+    @staticmethod
+    def _ensure_assessment_reference_columns(table: Any) -> None:
+        """Append nullable scoring evidence without changing existing rows or field IDs."""
+        reference_fields = {
+            "rain_reference_mm": DoubleType(),
+            "rain_ratio": DoubleType(),
+            "rain_reference_id": StringType(),
+            "moisture_reference_id": StringType(),
+        }
+        for attempt in range(3):
+            fields = {field.name: field for field in table.schema().fields}
+            missing = []
+            for name, field_type in reference_fields.items():
+                field = fields.get(name)
+                if field is None:
+                    missing.append((name, field_type))
+                elif field.required or field.field_type != field_type:
+                    raise ValueError(f"incompatible Gold assessment column: {name}")
+            if not missing:
+                return
+            try:
+                with table.update_schema() as update:
+                    for name, field_type in missing:
+                        update.add_column(name, field_type)
+                return
+            except CommitFailedException:
+                if attempt == 2:
+                    raise
+                table.refresh()
 
     @staticmethod
     def _ensure_osm_node_refs_column(table: Any) -> None:
@@ -157,7 +189,8 @@ class IcebergTableStore:
         return table.scan(row_filter=In(key_field, unique_values)).to_arrow().to_pylist()
 
     def get_keyed_rows(
-        self, identifier: tuple[str, str], key: Mapping[str, Any]
+        self, identifier: tuple[str, str], key: Mapping[str, Any], *,
+        create_if_missing: bool = True,
     ) -> list[dict[str, Any]]:
         """Read rows from a mutable Meta or Silver table by a shared key prefix."""
         if (
@@ -165,8 +198,14 @@ class IcebergTableStore:
             and not identifier[0].startswith("smoke_")
         ) or identifier == ("meta", "source_objects"):
             raise ValueError("keyed reads require a mutable Meta or Silver table")
-        table = self.ensure_table(identifier)
-        table.refresh()
+        if create_if_missing:
+            table = self.ensure_table(identifier)
+            table.refresh()
+        else:
+            try:
+                table = self.catalog.load_table(identifier)
+            except NoSuchTableError:
+                return []
         return table.scan(row_filter=_filter(key)).to_arrow().to_pylist()
 
     def replace_object_rows(

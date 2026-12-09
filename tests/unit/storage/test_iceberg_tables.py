@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pyarrow as pa
 import pytest
-from pyiceberg.exceptions import CommitFailedException
+from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, Or
 from pyiceberg.expressions.visitors import bind
 from pyiceberg.schema import Schema
@@ -129,11 +129,27 @@ class _Catalog:
     def create_namespace_if_not_exists(self, namespace: tuple[str]) -> None:
         assert namespace[0] in {"meta", "bronze", "silver", "quarantine"}
 
+    def load_table(self, identifier: tuple[str, str]) -> _Table:
+        try:
+            return self.tables[identifier]
+        except KeyError as error:
+            raise NoSuchTableError("missing table") from error
+
     def create_table_if_not_exists(
         self, identifier: tuple[str, str], *, schema: pa.Schema, properties: dict[str, str]
     ) -> _Table:
         assert properties["format-version"] == "2"
         return self.tables.setdefault(identifier, _Table(schema))
+
+
+def test_read_only_key_lookup_does_not_create_source_grid():
+    catalog = _Catalog()
+    identifier = ("silver", "source_grid")
+
+    assert IcebergTableStore(catalog).get_keyed_rows(
+        identifier, {"source_id": "era5_land"}, create_if_missing=False
+    ) == []
+    assert identifier not in catalog.tables
 
 
 def _basin(object_id: str, version: str = "v1", feature_id: str = "42") -> dict[str, object]:

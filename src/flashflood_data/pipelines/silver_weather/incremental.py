@@ -47,7 +47,7 @@ def _canonical(group):
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"invalid weather change group field {name}")
         row[name] = value
-    if row["source_id"] not in {"gsmap", "era5_land", "ifs_openmeteo"}:
+    if row["source_id"] not in {"gsmap", "era5_land", "ifs_openmeteo", "pdir_now"}:
         raise ValueError("unsupported weather change source")
     for name in _TIMESTAMPS:
         value = group.get(name)

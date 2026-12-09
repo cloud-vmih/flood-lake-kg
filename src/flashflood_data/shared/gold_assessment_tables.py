@@ -45,5 +45,9 @@ GOLD_ASSESSMENT_SCHEMAS = {
         calibration_status string !
         pipeline_run_id string !
         published_at timestamp !
+        rain_reference_mm double ?
+        rain_ratio double ?
+        rain_reference_id string ?
+        moisture_reference_id string ?
     """,
 }

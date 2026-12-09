@@ -23,6 +23,7 @@ from flashflood_data.pipelines.weather_ingest.models import (
 )
 from flashflood_data.pipelines.weather_ingest.planner import matches_legacy_gsmap_rate_options
 from flashflood_data.pipelines.weather_ingest.subset import validate_scoped_payload
+from flashflood_data.shared.contracts import PublishedObject
 from flashflood_data.storage.object_store import ObjectConflict, ObjectPublisher
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,6 +55,8 @@ class _Meta(Protocol):
 
 
 class _Lifecycle(Protocol):
+    def is_expired(self, object_id: str) -> bool: ...
+
     def register(
         self,
         object_id: str,
@@ -148,13 +151,20 @@ class WeatherLandingService:
                 scoped.path, scoped.media_type, scoped.cell_indices, planned.variables
             )
         prefix = self._prefix(scoped, checksum)
-        payload = self.publisher.publish_file(
-            scoped.path,
-            final_key=f"{prefix}/{scoped.filename}",
-            run_id=run_id,
-            media_type=scoped.media_type,
-        )
         object_id = self._object_id(scoped, checksum)
+        object_key = f"{prefix}/{scoped.filename}"
+        expired = planned.source_id == "pdir_now" and self.lifecycle.is_expired(object_id)
+        if expired:
+            # An identical recheck can reuse the durable manifest without reviving Raw bytes.
+            payload = PublishedObject(
+                object_key=object_key, object_uri=f"s3://{self.publisher.bucket}/{object_key}",
+                media_type=scoped.media_type, checksum=checksum,
+                size_bytes=scoped.scoped_payload_size_bytes, reused=True,
+            )
+        else:
+            payload = self.publisher.publish_file(
+                scoped.path, final_key=object_key, run_id=run_id, media_type=scoped.media_type,
+            )
         selection = {
             "stream_id": planned.stream_id,
             "window_start": _utc_text(planned.window.start),
@@ -229,6 +239,8 @@ class WeatherLandingService:
         )
         manifest_key = f"{prefix}/{scoped.filename}.manifest.json"
         existing = self.publisher.find_existing(manifest_key, "application/json")
+        if existing is None and expired:
+            raise ObjectConflict(f"missing durable manifest for expired weather object: {object_id}")
         if existing is not None:
             stored = LandingManifest.model_validate_json(self.publisher.read_existing(manifest_key))
             for field in (
@@ -288,7 +300,9 @@ class WeatherLandingService:
             provider_issued_at=_utc_text(scoped.provider_issued_at),
             model_run_time=_utc_text(planned.model_run_time),
             valid_time=_utc_text(planned.window.start),
-            available_at=_utc_text(scoped.available_at),
+            available_at=_utc_text(
+                manifest.retrieved_at if planned.source_id == "pdir_now" else scoped.available_at
+            ),
             retrieved_at=manifest.retrieved_at,
             first_seen_at=manifest.retrieved_at,
             ingest_run_id=run_id,
@@ -326,15 +340,19 @@ class WeatherLandingService:
                 for current in scoped_objects:
                     started = datetime.now(UTC)
                     prepared.append(self._prepare_publication(current, run_id=run_id))
+            entries = [
+                (item.row.object_id, self.retention_class, item.published_at, run_id)
+                for item in prepared
+            ]
+            if current.planned.source_id == "pdir_now":
+                # Once inventory makes an object discoverable, Bronze needs its lifecycle row.
+                with _time_phase(timings, "lifecycle_commit"):
+                    self.lifecycle.register_many(entries)
             with _time_phase(timings, "inventory_commit"):
                 batch = self.inventory.register_many([item.row for item in prepared])
-            with _time_phase(timings, "lifecycle_commit"):
-                self.lifecycle.register_many(
-                    [
-                        (item.row.object_id, self.retention_class, item.published_at, run_id)
-                        for item in prepared
-                    ]
-                )
+            if current.planned.source_id != "pdir_now":
+                with _time_phase(timings, "lifecycle_commit"):
+                    self.lifecycle.register_many(entries)
             ended_at = datetime.now(UTC)
             with _time_phase(timings, "attempts_commit"):
                 self.meta.record_attempts(

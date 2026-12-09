@@ -7,6 +7,7 @@ DAGS = {
     "gsmap_standard_ingest.py": ("gsmap_standard_ingest", "gsmap_standard.yaml"),
     "era5_land_ingest.py": ("era5_land_ingest", "era5_land.yaml"),
     "ifs_ingest.py": ("ifs_ingest", "ifs.yaml"),
+    "pdir_now_ingest.py": ("pdir_now_ingest", "pdir_now.yaml"),
 }
 
 
@@ -79,6 +80,7 @@ def test_dynamic_writers_have_dedicated_serial_pools() -> None:
     compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     assert "airflow pools set weather_raw_writer 1" in compose
     assert "airflow pools set weather_bronze_writer 1" in compose
+    assert "airflow pools set source_grid_writer 1" in compose
     assert "airflow pools set weather_fetch 4" in compose
 
 
@@ -102,14 +104,14 @@ def test_repair_uses_existing_factory_and_actual_grid_writer_pool():
     writer = next(
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "ensure_source_grid"
+        if isinstance(node, ast.FunctionDef) and node.name == "register_source_grid"
     )
     assert any(
         isinstance(decorator, ast.Call)
         and any(
             keyword.arg == "pool"
             and isinstance(keyword.value, ast.Constant)
-            and keyword.value.value == "silver_writer"
+            and keyword.value.value == "source_grid_writer"
             for keyword in decorator.keywords
         )
         for decorator in writer.decorator_list
@@ -117,6 +119,26 @@ def test_repair_uses_existing_factory_and_actual_grid_writer_pool():
     assert "repair_plan_uri" in source
     assert "object_limit" in source
     assert "coverage_repair" in source
+
+
+def test_existing_grid_uses_no_writer_pool_and_population_shares_grid_writer():
+    pipeline_root = ROOT / "src/flashflood_data/pipelines"
+    weather = ast.parse((pipeline_root / "weather_ingest/airflow.py").read_text())
+    tasks = {
+        node.name: node for node in ast.walk(weather) if isinstance(node, ast.FunctionDef)
+    }
+    for name in ("check_source_grid", "choose_source_grid", "ensure_source_grid"):
+        assert all(
+            keyword.arg != "pool"
+            for decorator in tasks[name].decorator_list
+            if isinstance(decorator, ast.Call)
+            for keyword in decorator.keywords
+        )
+    assert "grid = ensure_source_grid(existing_grid, registered_grid)" in ast.unparse(
+        tasks["landing_raw_group"]
+    )
+    population = (pipeline_root / "silver_population/airflow.py").read_text()
+    assert 'pool="source_grid_writer"' in population
 
 
 def test_campaign_continuation_preserves_success_dependencies_and_source_identity():

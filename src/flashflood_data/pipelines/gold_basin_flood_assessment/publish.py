@@ -1,14 +1,16 @@
 """Assemble complete, immutable assessment sets and publish them with Meta evidence."""
 
 import json
+import logging
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from math import isfinite
+from time import monotonic
 
 import pyarrow as pa
 from pyiceberg.exceptions import NoSuchTableError
-from pyiceberg.expressions import And, EqualTo, In
+from pyiceberg.expressions import And, EqualTo, In, LessThanOrEqual
 
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     HOUR,
@@ -16,11 +18,12 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     OUTPUT,
     WINDOW_HOURS,
     AssessmentRequest,
+    assessment_scope_id,
     canonical,
     digest,
 )
 from flashflood_data.shared.metadata.service import MetaRecorder
-from flashflood_data.shared.spark.audit import SparkAudit, SparkAuditRequest
+from flashflood_data.shared.spark.audit import SparkAudit, SparkAuditRequest, SparkAuditSuccess
 from flashflood_data.shared.spark.models import PinnedSnapshot, PublishedSnapshot
 from flashflood_data.storage.iceberg_schemas import table_schema
 from flashflood_data.storage.iceberg_tables import IcebergTableStore
@@ -28,12 +31,17 @@ from flashflood_data.storage.iceberg_tables import IcebergTableStore
 _TABLE = tuple(OUTPUT.split("."))
 _SUCCESS = ("succeeded", "succeeded_with_warning")
 _SIGNALS = ("rainfall_mm", "excess_rainfall_mm", "runoff_mm")
+_HISTORY_CONTEXT = (
+    "spatial_scope_id", "configuration_id", "run_mode", "assessment_type",
+)
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class AssessmentSet:
     set_id: str
     target: datetime
+    window_hours: int
     rows: tuple[dict, ...]
 
 
@@ -61,6 +69,13 @@ def _candidate(row):
         value = row.get(name)
         if value is not None and (not isfinite(value) or not 0 < value <= 100):
             raise ValueError(f"Gold Curve Number outside domain: {name}")
+    for name in ("rain_reference_mm", "rain_ratio"):
+        value = row.get(name)
+        if value is not None and (not isfinite(value) or value < 0):
+            raise ValueError(f"Gold assessment rain reference outside domain: {name}")
+    moisture = row.get("soil_moisture_at_event_start")
+    if moisture is not None and (not isfinite(moisture) or not 0 <= moisture <= 1):
+        raise ValueError("Gold assessment antecedent soil moisture outside domain")
     if not all(isinstance(row[name], dict) for name in ("source_refs", "coverage_by_signal")):
         raise ValueError("Gold assessment requires structured coverage and source references")
     return {
@@ -72,30 +87,39 @@ def _candidate(row):
     }
 
 
+def _plan_windows(plan) -> tuple[int, ...]:
+    return tuple(plan.get("config", {}).get("window_hours", (WINDOW_HOURS,)))
+
+
 def prepare_sets(plan, candidates) -> tuple[AssessmentSet, ...]:
     """Hash the whole selected basin set, independently from order and snapshot metadata."""
     request = AssessmentRequest.model_validate(plan["request"])
     expected_basins = set(plan["basin_ids"])
-    scope = "basins-" + digest([plan["basin_version"], sorted(expected_basins)])[:24]
+    scope = assessment_scope_id(plan["basin_version"], expected_basins)
+    expected_groups = {(target, window) for target in request.targets for window in _plan_windows(plan)}
     groups = defaultdict(dict)
     for row in candidates:
         selected = _candidate(row)
         target = _timestamp(selected["target_time"])
+        window = selected.get("window_hours", WINDOW_HOURS)
         basin = selected["basin_id"]
-        if basin in groups[target]:
-            raise ValueError(f"duplicate Gold assessment candidate for {basin} at {target}")
+        if type(window) is not int or (target, window) not in expected_groups:
+            raise ValueError("Gold assessment candidate uses an unexpected target or window")
+        if basin in groups[target, window]:
+            raise ValueError(f"duplicate Gold assessment candidate for {basin} at {target} ({window}h)")
         if selected["basin_version"] != plan["basin_version"]:
             raise ValueError("Gold assessment candidate uses a different basin version")
-        groups[target][basin] = selected
+        groups[target, window][basin] = selected
     if (
         not expected_basins
-        or set(groups) != set(request.targets)
+        or not expected_groups
+        or set(groups) != expected_groups
         or any(set(rows) != expected_basins for rows in groups.values())
     ):
-        raise ValueError("Gold assessment requires a complete basin set for each requested target")
+        raise ValueError("Gold assessment requires a complete basin set for each target and window")
 
     batches = []
-    for target, by_basin in sorted(groups.items()):
+    for (target, window), by_basin in sorted(groups.items()):
         inputs = [by_basin[key] for key in sorted(by_basin)]
         revision = digest([plan["cn_build_version"], inputs])
         context = {
@@ -104,7 +128,7 @@ def prepare_sets(plan, candidates) -> tuple[AssessmentSet, ...]:
             "run_mode": request.run_mode,
             "as_of_time": request.as_of_time.isoformat(),
             "target_time": target.isoformat(),
-            "window_hours": WINDOW_HOURS,
+            "window_hours": window,
             "configuration_id": plan["configuration_id"],
         }
         set_id = "assessment-set-" + digest([context, revision])
@@ -117,7 +141,7 @@ def prepare_sets(plan, candidates) -> tuple[AssessmentSet, ...]:
                     "assessment_id": "assessment-" + digest([set_id, row["basin_id"]]),
                     "assessment_set_id": set_id,
                     "revision_id": revision,
-                    "window_start": target - WINDOW_HOURS * HOUR,
+                    "window_start": target - window * HOUR,
                     "window_end": target,
                     "target_time": target,
                     "as_of_time": request.as_of_time,
@@ -131,7 +155,7 @@ def prepare_sets(plan, candidates) -> tuple[AssessmentSet, ...]:
                     "pipeline_run_id": set_id,
                 }
             )
-        batches.append(AssessmentSet(set_id, target, tuple(rows)))
+        batches.append(AssessmentSet(set_id, target, window, tuple(rows)))
     return tuple(batches)
 
 
@@ -200,20 +224,56 @@ class AssessmentPublisher:
         )
         return {row["pipeline_run_id"]: row for row in rows if row["published_at"] is not None}
 
+    def live_receipts(self, plan, targets, as_of_time):
+        try:
+            table = self.catalog.load_table(_TABLE)
+        except NoSuchTableError:
+            return {}
+        windows = set(_plan_windows(plan))
+        history = table.scan(
+            row_filter=And(
+                In("target_time", targets),
+                LessThanOrEqual("as_of_time", as_of_time),
+                EqualTo("run_mode", "operational"),
+                EqualTo("assessment_type", "CURRENT"),
+                In("window_hours", windows),
+                EqualTo("configuration_id", plan["configuration_id"]),
+                EqualTo("spatial_scope_id", assessment_scope_id(
+                    plan["basin_version"], plan["basin_ids"],
+                )),
+            ),
+            selected_fields=("assessment_set_id", "as_of_time", "target_time", "window_hours"),
+        ).to_arrow().to_pylist()
+        sets = {
+            (row["as_of_time"], row["target_time"], row["window_hours"], row["assessment_set_id"])
+            for row in history
+        }
+        audited = self._published_runs({set_id for _, _, _, set_id in sets})
+        receipts = defaultdict(dict)
+        for _, target, window, set_id in sorted(
+            (item for item in sets if item[3] in audited),
+            key=lambda item: (item[0], audited[item[3]]["published_at"], item[3]),
+        ):
+            metrics = json.loads(audited[set_id]["metrics_json"] or "{}")
+            snapshot_id = metrics.get("output_snapshots", {}).get(OUTPUT)
+            if snapshot_id and table.snapshot_by_id(int(snapshot_id)) is not None:
+                receipts[target][window] = metrics.get("build_metadata", {}).get("live_input_receipt")
+        return {
+            target: per_window[min(windows)] for target, per_window in receipts.items()
+            if per_window.keys() == windows and len(set(per_window.values())) == 1
+        }
+
     def _prior_revisions(self, table, batches):
         sample = batches[0].rows[0]
+        operational = sample["run_mode"] == "operational"
+        as_of_filter = LessThanOrEqual if operational else EqualTo
         predicate = And(
             In("target_time", [batch.target for batch in batches]),
+            In("window_hours", [batch.window_hours for batch in batches]),
+            as_of_filter("as_of_time", sample["as_of_time"]),
             *(
                 EqualTo(field, sample[field])
-                for field in (
-                    "spatial_scope_id",
-                    "configuration_id",
-                    "as_of_time",
-                    "run_mode",
-                    "assessment_type",
-                    "window_hours",
-                )
+                for field in _HISTORY_CONTEXT
             ),
         )
         history = (
@@ -223,7 +283,9 @@ class AssessmentPublisher:
                     "assessment_id",
                     "assessment_set_id",
                     "target_time",
+                    "window_hours",
                     "basin_id",
+                    "as_of_time",
                 ),
             )
             .to_arrow()
@@ -235,17 +297,38 @@ class AssessmentPublisher:
         for row in sorted(
             history,
             key=lambda item: (
+                item["as_of_time"],
                 (audit.get(item["assessment_set_id"]) or {}).get("published_at")
                 or datetime.min.replace(tzinfo=UTC),
                 item["assessment_set_id"],
             ),
         ):
             if row["assessment_set_id"] in audit:
-                prior[row["target_time"], row["basin_id"]] = row["assessment_id"]
+                prior[row["target_time"], row["window_hours"], row["basin_id"]] = row["assessment_id"]
         return prior
 
     def publish(self, plan, candidates, *, orchestrator_run_id, registry_rows=()):
-        batches = prepare_sets(plan, candidates)
+        return self.publish_many(
+            ((plan, candidates),), orchestrator_run_id=orchestrator_run_id,
+            registry_rows=registry_rows,
+        )
+
+    def publish_many(self, publications, *, orchestrator_run_id, registry_rows=()):
+        """Publish all completed targets in one assessment context."""
+        started = monotonic()
+        prepared = [
+            (batch, plan) for plan, candidates in publications
+            for batch in prepare_sets(plan, candidates)
+        ]
+        if not prepared:
+            return {"status": "skipped", "sets": []}
+        batches = [batch for batch, _ in prepared]
+        context_fields = (*_HISTORY_CONTEXT, "as_of_time")
+        context = tuple(batches[0].rows[0][key] for key in context_fields)
+        if any(tuple(batch.rows[0][key] for key in context_fields) != context for batch in batches):
+            raise ValueError("Gold publish batch must share one assessment context")
+        if len({(batch.target, batch.window_hours) for batch in batches}) != len(batches):
+            raise ValueError("Gold publish batch has duplicate target-window pairs")
         table = self.tables.ensure_table(_TABLE)
         table.refresh()
         audited = self._published_runs({batch.set_id for batch in batches})
@@ -274,7 +357,7 @@ class AssessmentPublisher:
                         "supersedes_id": (
                             by_id[row["assessment_id"]]["supersedes_id"]
                             if row["assessment_id"] in by_id
-                            else prior.get((batch.target, row["basin_id"]))
+                            else prior.get((batch.target, batch.window_hours, row["basin_id"]))
                         ),
                     }
                     for row in batch.rows
@@ -300,9 +383,11 @@ class AssessmentPublisher:
             table.append(pa.concat_tables(new_payloads))
             table.refresh()
         snapshot = table.current_snapshot()
-        pins = tuple(PinnedSnapshot(name, sid) for name, sid in sorted(plan["pins"].items()))
+        write_seconds = monotonic() - started
         rows_published = []
-        for batch in batches:
+        audit_results = []
+        manifest_count = len(snapshot.manifests(table.io)) if payloads else 0
+        for batch, plan in prepared:
             snapshot_id = skip.get(batch.set_id) or snapshot.snapshot_id
             if batch.set_id in payloads:
                 request = SparkAuditRequest(
@@ -313,51 +398,73 @@ class AssessmentPublisher:
                     config_hash=plan["config_hash"],
                     policy_id=self.policy.policy_id,
                     algorithm_version=plan["config"]["algorithm_version"],
-                    input_snapshots=pins,
+                    input_snapshots=tuple(
+                        PinnedSnapshot(name, sid) for name, sid in sorted(plan["pins"].items())
+                    ),
                     required_outputs=(OUTPUT,),
                     started_at=now,
                     build_metadata={
                         "assessment_set_id": batch.set_id,
                         "target_time": batch.target.isoformat(),
-                        "run_mode": "retrospective",
+                        "window_hours": batch.window_hours,
+                        "run_mode": batch.rows[0]["run_mode"],
+                        "scope_id": batch.rows[0]["spatial_scope_id"],
+                        "is_full_scope": plan["is_full_scope"],
                         "configuration_id": plan["configuration_id"],
+                        **(
+                            {"reference_set_id": plan["reference_set_id"]}
+                            if plan.get("reference_set_id") else {}
+                        ),
+                        **(
+                            {"live_input_receipt": plan["live_input_receipt"]}
+                            if "live_input_receipt" in plan else {}
+                        ),
                     },
                 )
-                self.audit.start(request)
                 warnings = sum(row["data_status"] != "OK" for row in batch.rows)
                 published = PublishedSnapshot(
-                    OUTPUT,
-                    snapshot_id,
-                    len(batch.rows),
-                    len(snapshot.manifests(table.io)),
+                    OUTPUT, snapshot_id, len(batch.rows), manifest_count,
                 )
-                try:
-                    self.audit.finalize_success(
-                        request,
-                        (published,),
-                        quality_rows=_quality(
-                            self.policy,
-                            batch.set_id,
-                            snapshot_id,
-                            len(batch.rows),
-                            warnings,
-                            now,
-                        ),
-                    )
-                except Exception as error:
-                    try:
-                        self.audit.finalize_failure(
-                            request, f"assessment_audit_{type(error).__name__.lower()}"
-                        )
-                    except Exception as audit_error:  # noqa: BLE001 - preserve the original failure.
-                        error.add_note(f"Gold failure audit also failed: {audit_error}")
-                    raise
+                audit_results.append(SparkAuditSuccess(
+                    request, (published,), _quality(
+                        self.policy, batch.set_id, snapshot_id, len(batch.rows), warnings, now,
+                    ),
+                ))
             rows_published.append(
                 {
                     "assessment_set_id": batch.set_id,
                     "target_time": batch.target.isoformat(),
+                    "window_hours": batch.window_hours,
                     "snapshot_id": snapshot_id,
                     "row_count": len(batch.rows),
+                    "scope_id": batch.rows[0]["spatial_scope_id"],
+                    "is_full_scope": plan["is_full_scope"],
+                    "run_mode": batch.rows[0]["run_mode"],
                 }
             )
+        if audit_results:
+            self._audit_batch(audit_results)
+        _LOG.info(
+            "gold_assessment_publish sets=%s audited_sets=%s appended_rows=%s "
+            "plan_and_write_seconds=%.3f audit_seconds=%.3f",
+            len(batches), len(audit_results), sum(data.num_rows for data in new_payloads),
+            write_seconds, monotonic() - started - write_seconds,
+        )
         return {"status": "succeeded" if payloads else "skipped", "sets": rows_published}
+
+    def _audit_batch(self, results: list[SparkAuditSuccess]) -> None:
+        requests = [result.request for result in results]
+        self.audit.start_batch(requests)
+        try:
+            self.audit.finalize_success_batch(results)
+        except Exception as error:
+            try:
+                published = self._published_runs({request.pipeline_run_id for request in requests})
+                missing = [request for request in requests if request.pipeline_run_id not in published]
+                if missing:
+                    self.audit.finalize_failure_batch(
+                        missing, f"assessment_audit_{type(error).__name__.lower()}"
+                    )
+            except Exception as audit_error:  # noqa: BLE001 - preserve the original failure.
+                error.add_note(f"Gold failure audit also failed: {audit_error}")
+            raise
