@@ -115,13 +115,14 @@ def replay_handler(service):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8098)
     args = parser.parse_args()
     if not args.bundle.is_file():
         parser.error(f"Replay bundle missing: {args.bundle}. Run tools.replay_demo.build first.")
     service = ReplayService(json.loads(args.bundle.read_text(encoding="utf-8")))
-    with ThreadingHTTPServer(("127.0.0.1", args.port), replay_handler(service)) as server:
-        print(f"Historical Replay: http://127.0.0.1:{server.server_port}/", flush=True)
+    with ThreadingHTTPServer((args.host, args.port), replay_handler(service)) as server:
+        print(f"Historical Replay: http://{args.host}:{server.server_port}/", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

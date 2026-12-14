@@ -196,6 +196,11 @@ class IcebergTableStore:
         if (
             identifier[0] not in {"meta", "silver"}
             and not identifier[0].startswith("smoke_")
+            and identifier not in {
+                ("bronze", "openweather_minutely_forecast"),
+                ("bronze", "openweather_15min_forecast"),
+                ("bronze", "tomorrow_1min_forecast"),
+            }
         ) or identifier == ("meta", "source_objects"):
             raise ValueError("keyed reads require a mutable Meta or Silver table")
         if create_if_missing:
@@ -415,6 +420,11 @@ class IcebergTableStore:
         if (
             identifier[0] not in {"meta", "silver"}
             and not identifier[0].startswith("smoke_")
+            and identifier not in {
+                ("bronze", "openweather_minutely_forecast"),
+                ("bronze", "openweather_15min_forecast"),
+                ("bronze", "tomorrow_1min_forecast"),
+            }
         ) or identifier == ("meta", "source_objects"):
             raise ValueError("keyed upsert requires a mutable Meta or Silver table")
         return self._upsert_keyed_rows(identifier, key_fields, rows)

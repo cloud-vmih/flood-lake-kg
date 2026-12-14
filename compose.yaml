@@ -44,6 +44,12 @@ x-airflow-common: &airflow-common
     IFS_LIVE_ENABLED: ${IFS_LIVE_ENABLED:-false}
     IFS_METADATA_URL: ${IFS_METADATA_URL:-https://api.open-meteo.com/data/ecmwf_ifs/static/meta.json}
     WEATHER_INCREMENTAL_ENABLED: ${WEATHER_INCREMENTAL_ENABLED:-false}
+    TOMORROW_ARCHIVE_ENABLED: ${TOMORROW_ARCHIVE_ENABLED:-false}
+    TOMORROW_ARCHIVE_SMOKE_NAMESPACE: ${TOMORROW_ARCHIVE_SMOKE_NAMESPACE:-}
+    TOMORROW_PILOT_LEDGER: ${TOMORROW_PILOT_LEDGER:-}
+    TOMORROW_ADAPTIVE_ENABLED: ${TOMORROW_ADAPTIVE_ENABLED:-false}
+    TOMORROW_ADAPTIVE_SCOPE_ID: ${TOMORROW_ADAPTIVE_SCOPE_ID:-}
+    TOMORROW_ADAPTIVE_THRESHOLD_VERSION: ${TOMORROW_ADAPTIVE_THRESHOLD_VERSION:-}
     GSMAP_USERNAME: ${GSMAP_USERNAME:-}
     GSMAP_PASSWORD: ${GSMAP_PASSWORD:-}
     CDSAPI_URL: ${CDSAPI_URL:-https://cds.climate.copernicus.eu/api}
@@ -76,6 +82,182 @@ x-spark-image: &spark-image
       GEOTOOLS_VERSION: "1.9.1-33.5"
 
 services:
+  kafka:
+    image: apache/kafka:4.1.2
+    profiles: [live]
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:29092,HOST://:9092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,HOST://127.0.0.1:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: [CMD, /opt/kafka/bin/kafka-topics.sh, --bootstrap-server, kafka:29092, --list]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+    networks: [lakehouse]
+
+  kafka-topic-init:
+    image: apache/kafka:4.1.2
+    profiles: [live]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        for topic in weather.payload.ready.v1 provisional.updated; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
+            --create --if-not-exists --topic "$$topic" --partitions 3 \
+            --replication-factor 1 --config retention.ms=604800000
+        done
+    networks: [lakehouse]
+
+  redis:
+    image: redis:7.4-alpine
+    profiles: [live]
+    command: [redis-server, --appendonly, "yes", --maxmemory, 64mb, --maxmemory-policy, noeviction]
+    volumes:
+      - live_redis_data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    networks: [lakehouse]
+
+  live-api:
+    build:
+      context: .
+      dockerfile: infra/docker/live-api/Dockerfile
+    profiles: [live]
+    user: "${AIRFLOW_UID:?run make lakehouse-init}:0"
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka-topic-init:
+        condition: service_completed_successfully
+    environment:
+      LIVE_REDIS_URL: redis://redis:6379/0
+      LIVE_KAFKA_BOOTSTRAP: kafka:29092
+      LIVE_MONITOR_OPERATOR_TOKEN: ${LIVE_MONITOR_OPERATOR_TOKEN:-}
+      LIVE_MONITOR_LEDGER: /opt/flashflood/pilot/controller.sqlite
+    ports:
+      - "127.0.0.1:8092:8080"
+    volumes:
+      - ./src:/opt/flashflood/src:ro,z
+      - ./web/live_pilot:/opt/flashflood/web/live_pilot:ro,z
+      - ./config/pipelines/weather/tomorrow_sonla_pilot_points.json:/opt/flashflood/config/pipelines/weather/tomorrow_sonla_pilot_points.json:ro,z
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/tomorrow-pilot:/opt/flashflood/pilot:z
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    networks: [lakehouse]
+
+  tomorrow-collector:
+    image: flood-lakehouse-airflow:3.3.1-python3.11
+    profiles: [live-worker]
+    user: "${AIRFLOW_UID:?run make lakehouse-init}:0"
+    entrypoint: [flashflood-data, monitor-tomorrow, run, --stay-open]
+    command: [--ledger, /opt/flashflood/pilot/controller.sqlite, --output-dir, /opt/flashflood/pilot/raw]
+    environment:
+      PYTHONPATH: /opt/flashflood/src
+      TOMORROW_API_KEY: ${TOMORROW_API_KEY:-}
+    volumes:
+      - ./src:/opt/flashflood/src:ro,z
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/tomorrow-pilot:/opt/flashflood/pilot:z
+    restart: unless-stopped
+    networks: [lakehouse]
+
+  tomorrow-relay:
+    image: flood-lakehouse-airflow:3.3.1-python3.11
+    profiles: [live-worker]
+    user: "${AIRFLOW_UID:?run make lakehouse-init}:0"
+    depends_on:
+      minio:
+        condition: service_healthy
+      kafka-topic-init:
+        condition: service_completed_successfully
+    entrypoint: [flashflood-data, monitor-tomorrow, relay, --watch]
+    command: [--ledger, /opt/flashflood/pilot/controller.sqlite, --scope-id, sonla-pilot, --bootstrap-servers, "kafka:29092"]
+    environment:
+      PYTHONPATH: /opt/flashflood/src
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run make lakehouse-init}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
+      POLARIS_CLIENT_ID: ${POLARIS_CLIENT_ID:?run make lakehouse-init}
+      POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET:?run make lakehouse-init}
+    volumes:
+      - ./src:/opt/flashflood/src:ro,z
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/tomorrow-pilot:/opt/flashflood/pilot:z
+    restart: unless-stopped
+    networks: [lakehouse]
+
+  tomorrow-stream:
+    <<: *spark-image
+    profiles: [live]
+    mem_limit: 2048m
+    depends_on:
+      kafka-topic-init:
+        condition: service_completed_successfully
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    entrypoint:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - local[2]
+      - --driver-memory
+      - 1g
+      - --packages
+      - org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.3,redis.clients:jedis:6.0.0
+      - --conf
+      - spark.jars.ivySettings=/opt/spark/conf/ivy-live.xml
+      - --conf
+      - spark.jars.ivy=/opt/flashflood/stream-state/ivy
+      - --conf
+      - spark.ui.enabled=false
+      - --conf
+      - spark.hadoop.fs.s3a.endpoint=http://minio:9000
+      - --conf
+      - spark.hadoop.fs.s3a.path.style.access=true
+      - --conf
+      - spark.hadoop.fs.s3a.connection.ssl.enabled=false
+      - /opt/spark/jobs/tomorrow_stream.py
+    command: [--state-dir, /opt/flashflood/stream-state/tomorrow-pilot-notify, --scope-id, sonla-pilot, --redis-host, redis, --notify-kafka]
+    environment:
+      PYTHONPATH: /opt/flashflood/src
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?run make lakehouse-init}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
+      AWS_REGION: us-east-1
+    volumes:
+      - ./src:/opt/flashflood/src:ro,z
+      - ./spark/jobs:/opt/spark/jobs:ro,z
+      - ./infra/docker/spark/ivy-live.xml:/opt/spark/conf/ivy-live.xml:ro,z
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/spark-checkpoints:/opt/flashflood/stream-state:z
+    networks: [lakehouse]
+
   neo4j:
     image: neo4j:2026.10.2
     profiles: [kg]
@@ -550,6 +732,8 @@ services:
     networks: [lakehouse]
 
 volumes:
+  live_redis_data:
+  kafka_data:
   cloudbeaver_workspace:
   neo4j_data:
 

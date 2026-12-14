@@ -69,6 +69,13 @@ h3 { font-size: .93rem; }
 }
 .topbar-context { display: flex; align-items: center; gap: 16px; color: var(--muted); font-size: .82rem; }
 .topbar-context strong { color: var(--text); font-weight: 600; }
+.dashboard-views { display: flex; gap: 4px; white-space: nowrap; }
+.dashboard-views a { padding: 5px 8px; border-radius: 6px; text-decoration: none; }
+.dashboard-views a[aria-current] { color: var(--text); background: #254354; }
+.live-frame { display: block; width: 100%; height: max(680px, 75vh); border: 1px solid var(--line); border-radius: 12px; }
+@media (max-width: 640px) {
+  .topbar-context > .mode { display: none; }
+}
 .mode {
   display: inline-flex;
   align-items: center;
