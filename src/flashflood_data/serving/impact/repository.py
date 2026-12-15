@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import AwareDatetime, BaseModel, Field, Json
 
 from flashflood_data.serving.trino import ServingUnavailable, TrinoReader, sql_text
+from flashflood_data.shared.basin_scope import assessment_scope_id
 
 _MANIFEST = "lakehouse.meta.risk_release_manifest"
 _ASSESSMENT = "gold.basin_flood_assessment"
@@ -106,6 +107,17 @@ class ReleaseRepository:
             raise ServingUnavailable("Release ID is duplicated")
         return Release.model_validate(rows[0])
 
+    def replay_releases(self, release_ids: set[str], snapshot: int) -> dict[str, Release]:
+        values = ", ".join(map(sql_text, sorted(release_ids)))
+        rows = self.trino.query(f"""
+            SELECT {_PROJECTION} FROM {_MANIFEST} FOR VERSION AS OF {snapshot}
+            WHERE status = 'PUBLISHED' AND release_id IN ({values}) LIMIT 73
+        """, max_rows=73)
+        releases = {row["release_id"]: Release.model_validate(row) for row in rows}
+        if len(releases) != len(rows) or releases.keys() != release_ids:
+            raise ServingUnavailable("Replay releases do not match the pinned manifest")
+        return releases
+
     @staticmethod
     def _impact_filter(release: Release, target: datetime) -> str:
         return (
@@ -114,31 +126,76 @@ class ReleaseRepository:
             f"AND i.target_time = from_iso8601_timestamp({sql_text(target.isoformat())})"
         )
 
-    def basin_map(self, release: Release, target: datetime) -> list[dict]:
+    def basin_scope(self, scope_id: str, release: Release | None = None, *, geometry: bool = False) -> dict:
+        if release is not None and release.scope_id != scope_id:
+            raise UnknownRelease("Release does not belong to this basin scope")
+        if release:
+            snapshot = release.snapshot(_BASIN)
+            condition = f"basin_version = {sql_text(release.basin_version)}"
+        else:
+            refs = self.trino.query("""
+                SELECT snapshot_id FROM lakehouse.silver."dim_basin$history"
+                ORDER BY made_current_at DESC LIMIT 1
+            """, max_rows=1)
+            if not refs:
+                raise UnknownRelease("Basin geometry is unavailable")
+            snapshot = int(refs[0]["snapshot_id"])
+            condition = "valid_to IS NULL"
+        projection = "basin_id, basin_version"
+        if geometry:
+            projection += """, crs, basin_area_km2, upstream_area_km2, next_down_id,
+                to_geojson_geometry(ST_GeomFromBinary(geometry_wkb)) AS geometry_json"""
+        rows = self.trino.query(f"""
+            SELECT {projection}
+            FROM lakehouse.{_BASIN} FOR VERSION AS OF {snapshot}
+            WHERE {condition} AND hydrobasins_level = 12 ORDER BY basin_id
+        """, max_rows=5000)
+        versions = {row["basin_version"] for row in rows}
+        basin_ids = {row["basin_id"] for row in rows}
+        if not rows or len(versions) != 1 or len(basin_ids) != len(rows):
+            raise ServingUnavailable("Basin scope is missing or duplicated")
+        [version] = versions
+        if assessment_scope_id(version, basin_ids) != scope_id:
+            raise UnknownRelease("Basin scope is unavailable")
+        return {"basin_version": version, "snapshot_id": snapshot, "rows": rows}
+
+    @staticmethod
+    def basin_features(rows: list[dict]) -> list[dict]:
+        features = []
+        for row in rows:
+            geometry = row.get("geometry_json")
+            if row.get("crs") != "EPSG:4326" or not geometry:
+                raise ServingUnavailable("Published basin geometry is unavailable")
+            properties = {key: value for key, value in row.items() if key not in ("geometry_json", "crs")}
+            features.append({
+                "type": "Feature", "id": row["basin_id"],
+                "geometry": json.loads(geometry), "properties": properties,
+            })
+        return features
+
+    def basin_map(self, release: Release, target: datetime, window_hours: int = 3) -> list[dict]:
+        sets = ", ".join(map(sql_text, release.assessment_set_ids))
         rows = self.trino.query(f"""
             SELECT i.basin_id, b.crs, i.impact_status, a.priority_level, a.data_status,
+                   a.priority_rank, a.ranking_ratio, a.excess_ratio, a.runoff_ratio, a.arc_class,
+                   a.cn_base, a.cn_selected, a.cn_fallback, a.soil_moisture_at_event_start,
+                   a.rainfall_mm, a.excess_rainfall_mm, a.runoff_mm,
+                   a.rain_ratio, a.reason_codes, a.calibration_status, a.threshold_version,
+                   i.population_estimate, i.facility_count,
                    to_geojson_geometry(ST_GeomFromBinary(b.geometry_wkb)) AS geometry_json
             FROM lakehouse.{_IMPACT} FOR VERSION AS OF {release.snapshot(_IMPACT, output=True)} i
             LEFT JOIN lakehouse.{_BASIN} FOR VERSION AS OF {release.snapshot(_BASIN)} b
                 ON i.basin_id = b.basin_id AND i.basin_version = b.basin_version
             LEFT JOIN lakehouse.{_ASSESSMENT} FOR VERSION AS OF {release.snapshot(_ASSESSMENT)} a
-                ON i.assessment_id = a.assessment_id AND i.basin_version = a.basin_version
+                ON i.basin_id = a.basin_id AND i.basin_version = a.basin_version
+                AND a.target_time = i.target_time AND a.window_hours = {int(window_hours)}
+                AND a.assessment_set_id IN ({sets})
             WHERE {self._impact_filter(release, target)}
             ORDER BY i.basin_id
         """, max_rows=5000)
         if not rows or len({row["basin_id"] for row in rows}) != len(rows):
             raise ServingUnavailable("Unable to verify basin coverage for this release")
-        features = []
-        for row in rows:
-            geometry = row.pop("geometry_json")
-            crs = row.pop("crs")
-            if crs != "EPSG:4326" or not geometry:
-                raise ServingUnavailable("Published basin geometry is unavailable")
-            features.append({
-                "type": "Feature", "id": row["basin_id"],
-                "geometry": json.loads(geometry), "properties": row,
-            })
-        return features
+        return self.basin_features(rows)
 
     def basin_detail(self, release: Release, target: datetime, basin_id: str) -> dict:
         impact_rows = self.trino.query(f"""
@@ -156,11 +213,13 @@ class ReleaseRepository:
         impact = impact_rows[0]
         sets = ", ".join(map(sql_text, release.assessment_set_ids))
         windows = self.trino.query(f"""
-            SELECT assessment_id, assessment_set_id, window_hours, cn_base, cn_selected,
+            SELECT assessment_id, assessment_set_id, window_hours, cn_base, cn_selected, arc_class, cn_fallback,
                    soil_moisture_at_event_start, rainfall_mm, excess_rainfall_mm, runoff_mm,
-                   rain_ratio, excess_ratio, runoff_ratio, priority_level, data_status,
+                   rain_reference_mm, rain_ratio, excess_ratio, runoff_ratio,
+                   priority_level, priority_rank, ranking_ratio, data_status,
                    quality_status, calibration_status, threshold_version, reason_codes,
-                   rain_reference_id, excess_threshold_ref_id, runoff_threshold_ref_id
+                   rain_reference_id, excess_threshold_ref_id, runoff_threshold_ref_id,
+                   source_refs, coverage_by_signal
             FROM lakehouse.{_ASSESSMENT} FOR VERSION AS OF {release.snapshot(_ASSESSMENT)}
             WHERE assessment_set_id IN ({sets}) AND basin_id = {sql_text(basin_id)}
               AND basin_version = {sql_text(release.basin_version)}
@@ -173,6 +232,22 @@ class ReleaseRepository:
             raise ServingUnavailable("Pinned Gold assessment is missing")
         for key in ("coverage_summary", "evidence_refs"):
             impact[key] = json.loads(impact[key])
+        for window in windows:
+            raw_refs = window.pop("source_refs", None)
+            source_refs = json.loads(raw_refs) if raw_refs else {}
+            signals = source_refs.get("classification", {}).get("signals", {})
+            window["thresholds_mm"] = {
+                signal: ((signals.get(signal) or {}).get("threshold") or {}).get("value_mm")
+                for signal in ("excess_rainfall_mm", "runoff_mm")
+            }
+            window["coverage_by_signal"] = json.loads(window["coverage_by_signal"]) if window.get("coverage_by_signal") else {}
+            window["weather_sources"] = {
+                signal: sorted({
+                    hour[signal]["source_id"] for hour in source_refs.get("hours", ())
+                    if hour.get(signal) and hour[signal].get("source_id")
+                })
+                for signal in ("rainfall", "runoff")
+            }
         return {
             "impact": impact, "assessments": windows,
             "missing_window_hours": sorted({1, 3, 6} - {row["window_hours"] for row in windows}),

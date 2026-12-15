@@ -29,5 +29,5 @@ RUN python -m pip install --no-deps \
     && python -m pip check \
     && python -c 'import flashflood_data, geopandas, pyarrow, pyiceberg, rasterio'
 
-RUN python -m pip install --no-cache-dir --no-deps kafka-python==3.0.13 \
+RUN python -m pip install --no-cache-dir --no-deps kafka-python==3.0.13 redis==6.4.0 \
     && python -m pip check

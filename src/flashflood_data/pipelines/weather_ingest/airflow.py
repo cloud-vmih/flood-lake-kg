@@ -82,6 +82,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
     live_scheduled = bool(
         config.live_enabled_env and _boolean(os.getenv(config.live_enabled_env))
     )
+    collector_owned = config_path.stem in os.getenv("WEATHER_GRID_STREAM_SOURCES", "").split(",")
     live_priority = 100 if config.live_schedule or config.provider in {"pdir_now", "gfs_surface"} else 10
 
     @task(retries=2)
@@ -161,9 +162,24 @@ def build_weather_dag(dag_id: str, config_path: Path):
         weather_run_id: str,
         now_observation: dict[str, object] | None = None,
         recheck_revisions: object = False,
+        grid_receipt_uri: str = "",
     ) -> dict[str, object]:
         grid = GridRegistration.from_document(grid_document)
         runtime = build_weather_runtime(config_path)
+        if mode == "ingest_manifest":
+            from flashflood_data.live.grid_receipts import load_receipt
+
+            receipt = load_receipt(runtime, grid_receipt_uri)
+            planned = PlannedWeatherObject.model_validate(receipt.scoped["planned"])
+            if (planned.spatial_scope_id, planned.source_grid_version, planned.cell_selection_digest) != (
+                grid.scope_id, grid.source_grid_version, grid.cell_selection_digest,
+            ):
+                raise AirflowFailException("Live grid receipt uses a different registered AOI or grid")
+            return {
+                "mode": "ingest_manifest", "spatial_scope_id": grid.scope_id,
+                "missing": [{"asset_id": planned.asset_id, "grid_receipt_uri": receipt.uri}],
+                "existing_object_ids": [],
+            }
         if _boolean(auto_continue):
             if mode != "coverage_repair" or not campaign_id:
                 raise ValueError("Auto continuation requires a coverage repair campaign")
@@ -235,6 +251,8 @@ def build_weather_dag(dag_id: str, config_path: Path):
         batch_index = int(task_instance.map_index)
         runtime = build_weather_runtime(config_path)
         grid = GridRegistration.from_document(grid_document)
+        if len(planned_documents) == 1 and planned_documents[0].get("grid_receipt_uri"):
+            return [{"status": "grid_receipt", "receipt_uri": planned_documents[0]["grid_receipt_uri"]}]
         plans = [PlannedWeatherObject.model_validate(item) for item in planned_documents]
         fetched_documents: list[dict[str, object]] = []
         attempts: list[FetchAttemptRecord] = []
@@ -346,6 +364,13 @@ def build_weather_dag(dag_id: str, config_path: Path):
         grid = GridRegistration.from_document(grid_document)
         results = []
         for fetched_document in fetched_documents:
+            if fetched_document.get("status") == "grid_receipt":
+                from flashflood_data.live.grid_receipts import load_receipt, restore_scoped
+
+                receipt = load_receipt(runtime, str(fetched_document["receipt_uri"]))
+                scoped = restore_scoped(runtime, receipt, runtime.run_staging_dir(weather_run_id) / "collector")
+                results.append({"status": "available", "scoped": scoped.model_dump(mode="json")})
+                continue
             if fetched_document.get("status") == "no_data":
                 results.append(fetched_document)
                 continue
@@ -424,6 +449,9 @@ def build_weather_dag(dag_id: str, config_path: Path):
         runtime = build_weather_runtime(config_path)
         if _landing_result.get("mode") == "coverage_repair":
             object_ids = tuple(map(str, _landing_result.get("repair_object_ids", ())))
+        elif _landing_result.get("mode") == "ingest_manifest":
+            # A recovered bridge run must also be able to re-emit a Bronze change.
+            object_ids = tuple(map(str, _landing_result["live_object_ids"]))
         elif _landing_result.get("mode") == "live" or config.provider == "pdir_now":
             candidate_key = "pdir_object_ids" if config.provider == "pdir_now" else "live_object_ids"
             candidates = tuple(map(str, _landing_result.get(candidate_key, ())))
@@ -464,7 +492,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
     def emit_bronze_change(result: dict[str, object], landing_result: dict[str, object]):
         if (
             config.provider != "pdir_now"
-            and landing_result.get("mode") != "live"
+            and landing_result.get("mode") not in {"live", "ingest_manifest"}
             and not _boolean(os.getenv("WEATHER_INCREMENTAL_ENABLED"))
         ):
             raise AirflowSkipException("Incremental weather publication is disabled")
@@ -548,6 +576,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
         campaign_id: str,
         batch_sequence: str,
         recheck_revisions: object,
+        grid_receipt_uri: str,
     ):
         registry = register_dynamic_registry()
         existing_grid = check_source_grid()
@@ -576,6 +605,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
             weather_run_id,
             now_observation,
             recheck_revisions,
+            grid_receipt_uri,
         )
         missing = extract_missing_batches(plan)
         fetched = fetch_missing_or_revised.partial(
@@ -607,7 +637,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
     @dag(
         dag_id=dag_id,
         description=f"Catch up {config.source_id} Raw objects and parse them into Bronze Iceberg",
-        schedule=config.live_schedule if live_scheduled else config.schedule,
+        schedule=None if collector_owned else (config.live_schedule if live_scheduled else config.schedule),
         start_date=datetime(2026, 1, 1, tzinfo=UTC),
         catchup=False,
         max_active_runs=1,
@@ -628,6 +658,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
         campaign_id = "{{ dag_run.conf.get('campaign_id', '') if dag_run else '' }}"
         batch_sequence = "{{ dag_run.conf.get('batch_sequence', '') if dag_run else '' }}"
         recheck_revisions = "{{ dag_run.conf.get('recheck_revisions', false) if dag_run else false }}"
+        grid_receipt_uri = "{{ dag_run.conf.get('grid_receipt_uri', '') if dag_run else '' }}"
         landed, registered, plan = landing_raw_group(
             weather_run_id,
             mode,
@@ -639,6 +670,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
             campaign_id,
             batch_sequence,
             recheck_revisions,
+            grid_receipt_uri,
         )
         bronze_result = bronze_group(landed, weather_run_id, force_reprocess)
         raw_cleanup = expire_transient_raw()

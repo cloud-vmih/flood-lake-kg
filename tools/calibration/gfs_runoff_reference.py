@@ -23,6 +23,7 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.runoff import (
 )
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
 from flashflood_data.storage.atomic import atomic_target
+from tools.calibration.offline_weather_read import OfflineWeather
 from tools.calibration.policy_a_signals import SON_LA, season_period
 from tools.calibration.select_policy_a import REFERENCE_GATE, compute_quantile
 from tools.smoke.flood_events_trino_review import literal, query
@@ -97,7 +98,7 @@ def read_storms(path):
     return storms
 
 
-def collect(server, args, basin_ids, periods, minimum, storms, projected=None):
+def collect(server, args, basin_ids, periods, minimum, storms, projected=None, *, offline=None, delay=None):
     samples = defaultdict(list)
     run = {"query_ids": [], "read_rows": 0, "cycles": set(), "expected_hours_per_basin": 0}
     season_hours = defaultdict(int)
@@ -105,20 +106,31 @@ def collect(server, args, basin_ids, periods, minimum, storms, projected=None):
     for start, end in periods:
         while start < end:
             stop = min(start + WEEK, end)
-            batch = read_weather(server, args.weather_snapshot, args.basin_version, start, stop)
-            run["query_ids"].append(batch["query_id"])
-            run["read_rows"] += len(batch["rows"])
+            if offline:
+                rows = offline.read(start - (WINDOW - 1) * HOUR, stop)
+            else:
+                batch = read_weather(server, args.weather_snapshot, args.basin_version, start, stop)
+                run["query_ids"].append(batch["query_id"])
+                rows = batch["rows"]
+            run["read_rows"] += len(rows)
             by_hour = defaultdict(list)
-            for row in batch["rows"]:
+            for row in rows:
                 if row["basin_id"] not in basin_ids:
                     continue
-                for field in ("model_run_time", "window_end", "available_at"):
-                    row[field] = stamp(row[field])
+                if not offline:
+                    for field in ("model_run_time", "window_end", "available_at"):
+                        row[field] = stamp(row[field])
                 run["cycles"].add(row["model_run_time"].isoformat())
                 if projected is not None:
-                    row["available_at"] = projected.get(revision_key(row))
-                    if row["available_at"] is None:
+                    ready = projected.get(revision_key(row))
+                    archive_index = row.get("archive_index_latest_at")
+                    if archive_index is not None:
+                        ready = max(row["model_run_time"] + delay, archive_index) + timedelta(
+                            minutes=args.processing_minutes
+                        )
+                    if ready is None:
                         continue
+                    row["available_at"] = ready
                 by_hour[row["window_end"]].append(row)
             hours = (stop - start) // HOUR
             run["expected_hours_per_basin"] += hours
@@ -185,6 +197,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trino", default="http://127.0.0.1:8083")
     parser.add_argument("--weather-snapshot", required=True, type=int)
+    parser.add_argument("--offline-weather", type=Path, help="Read verified local GFS Parquet pinned to this snapshot")
     parser.add_argument("--basin-snapshot", required=True, type=int)
     parser.add_argument("--basin-version", required=True)
     spans = parser.add_mutually_exclusive_group(required=True)
@@ -196,8 +209,8 @@ def main():
     parser.add_argument("--processing-minutes", type=int, default=0)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if args.processing_minutes < 0 or args.processing_minutes and not args.source_objects_snapshot:
-        parser.error("a simulated processing delay requires a source object snapshot and a nonnegative delay")
+    if args.processing_minutes < 0 or args.processing_minutes and not (args.source_objects_snapshot or args.offline_weather):
+        parser.error("a simulated processing delay requires archive evidence and a nonnegative delay")
     if args.fit_year:
         years = sorted(set(args.fit_year))
         if len(years) < 2 or not args.holdout_year or args.holdout_year <= years[-1] or not args.storms:
@@ -215,23 +228,32 @@ def main():
     basin_ids = [row["basin_id"] for row in basins["rows"]]
     if not basin_ids:
         raise ValueError("the pinned basin version has no level-12 study basins")
-    source_query_id = projected = None
+    source_query_id = projected = delay = None
+    offline = OfflineWeather(
+        args.offline_weather, GFS_SURFACE[0], args.basin_version, args.weather_snapshot,
+    ) if args.offline_weather else None
+    if args.source_objects_snapshot or offline:
+        stream, = load_weather_config(Path("config/pipelines/weather/gfs_surface.yaml")).streams
+        delay = timedelta(minutes=stream.availability_lag_minutes + 20)
+        projected = {}
     if args.source_objects_snapshot:
         archive = query(args.trino, f"""
             SELECT model_run_time, selection_json, provider_metadata_json
             FROM lakehouse.meta.source_objects FOR VERSION AS OF {args.source_objects_snapshot}
             WHERE source_id = {literal(GFS_SURFACE[0])} AND product = {literal(GFS_SURFACE[1])}
         """)
-        stream, = load_weather_config(Path("config/pipelines/weather/gfs_surface.yaml")).streams
         projected = archive_ready(archive["rows"], lead_count=stream.options["forecast_hours"],
-                                  delay=timedelta(minutes=stream.availability_lag_minutes + 20))
+                                  delay=delay)
         projected = {key: ready + timedelta(minutes=args.processing_minutes) for key, ready in projected.items()}
         source_query_id = archive["query_id"]
 
     storms = read_storms(args.storms)
     minimum = load_config(CONFIG_PATH).minimum_weather_coverage
-    samples, evidence = collect(args.trino, args, basin_ids, periods, minimum, storms, projected)
-    test, test_evidence = collect(args.trino, args, basin_ids, holdout, minimum, storms, projected) if holdout else ({}, None)
+    samples, evidence = collect(args.trino, args, basin_ids, periods, minimum, storms, projected,
+                                offline=offline, delay=delay)
+    test, test_evidence = collect(
+        args.trino, args, basin_ids, holdout, minimum, storms, projected, offline=offline, delay=delay,
+    ) if holdout else ({}, None)
     comparisons = compare(samples, evidence, test, test_evidence)
     report = {
         "source": GFS_SURFACE, "window_hours": WINDOW, "quantile": 0.95,
@@ -242,6 +264,7 @@ def main():
         "clock": "simulated_archive_index" if projected is not None else "recorded_raw_receipt",
         "weather_snapshot": args.weather_snapshot, "basin_snapshot": args.basin_snapshot,
         "source_objects_snapshot": args.source_objects_snapshot, "basin_version": args.basin_version,
+        "offline_weather_checksums": offline.checksums if offline else None,
         "basin_query_id": basins["query_id"], "source_objects_query_id": source_query_id,
         "storm_evidence_sha256": sha256(args.storms.read_bytes()).hexdigest() if args.storms else None,
         "minimum_basin_coverage": minimum, "basin_count": len(basin_ids),

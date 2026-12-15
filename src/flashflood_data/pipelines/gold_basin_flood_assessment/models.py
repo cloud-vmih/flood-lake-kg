@@ -7,6 +7,10 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from flashflood_data.shared.basin_scope import (
+    assessment_scope_id as assessment_scope_id,  # noqa: PLC0414
+)
+
 _UTC = timezone.utc  # noqa: UP017 - Spark also uses this module on Python 3.10.
 HOUR = timedelta(hours=1)
 WINDOW_HOURS = 3
@@ -36,10 +40,6 @@ def canonical(document):
 
 def digest(document):
     return hashlib.sha256(canonical(document).encode()).hexdigest()
-
-
-def assessment_scope_id(basin_version, basin_ids):
-    return "basins-" + digest([basin_version, sorted(basin_ids)])[:24]
 
 
 def live_targets(as_of_time, changes=None, *, allow_pdir_now_fallback=False, max_window_hours=6):

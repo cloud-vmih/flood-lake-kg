@@ -383,6 +383,18 @@ class WeatherBronzeService:
                 object_context=object_context,
             )
 
+    def evaluate_live_object(self, row, *, cell_indices, run_id, parser_version) -> QualityEvaluation:
+        """Run the same parser and quality checks without writing Bronze or audit."""
+        selection = json.loads(row.selection_json)
+        grid_key = (row.source_id, selection["source_grid_version"], selection["spatial_scope_id"])
+        self.staging_root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="weather-live-", dir=self.staging_root) as temporary:
+            return self._parse_registered_object(
+                row, run_id=run_id, parser_version=parser_version,
+                temporary_root=Path(temporary), object_index=0,
+                grid_cache={grid_key: set(cell_indices)}, timings=dict.fromkeys(_PHASES, 0.0),
+            )
+
     def _record_quarantine(
         self,
         *,

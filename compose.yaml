@@ -44,6 +44,7 @@ x-airflow-common: &airflow-common
     IFS_LIVE_ENABLED: ${IFS_LIVE_ENABLED:-false}
     IFS_METADATA_URL: ${IFS_METADATA_URL:-https://api.open-meteo.com/data/ecmwf_ifs/static/meta.json}
     WEATHER_INCREMENTAL_ENABLED: ${WEATHER_INCREMENTAL_ENABLED:-false}
+    WEATHER_GRID_STREAM_SOURCES: ${WEATHER_GRID_STREAM_SOURCES:-}
     TOMORROW_ARCHIVE_ENABLED: ${TOMORROW_ARCHIVE_ENABLED:-false}
     TOMORROW_ARCHIVE_SMOKE_NAMESPACE: ${TOMORROW_ARCHIVE_SMOKE_NAMESPACE:-}
     TOMORROW_PILOT_LEDGER: ${TOMORROW_PILOT_LEDGER:-}
@@ -81,7 +82,44 @@ x-spark-image: &spark-image
       SEDONA_VERSION: "1.9.1"
       GEOTOOLS_VERSION: "1.9.1-33.5"
 
+x-grid-live: &grid-live
+  image: flood-lakehouse-airflow:3.3.1-python3.11
+  profiles: [live-grid]
+  user: "${AIRFLOW_UID:?run make lakehouse-init}:0"
+  entrypoint: [python, -m, flashflood_data.live.grid_services]
+  environment:
+    <<: *airflow-environment
+    LIVE_KAFKA_BOOTSTRAP: kafka:29092
+    LIVE_REDIS_URL: redis://redis:6379/0
+    LIVE_AIRFLOW_URL: http://airflow-api-server:8080
+    LIVE_AIRFLOW_USER: ${AIRFLOW_ADMIN_USERNAME:-admin}
+    LIVE_AIRFLOW_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-}
+  volumes:
+    - ./src:/opt/flashflood/src:ro,z
+    - ./config:/opt/flashflood/config:ro,z
+    - ./dataset:/opt/flashflood/dataset:z
+    - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:z
+  depends_on:
+    kafka-topic-init:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+  networks: [lakehouse]
+  restart: unless-stopped
+
 services:
+  grid-weather-collector:
+    <<: *grid-live
+    command: [collect]
+
+  grid-weather-worker:
+    <<: *grid-live
+    command: [worker]
+
+  grid-weather-archive:
+    <<: *grid-live
+    command: [archive]
+
   kafka:
     image: apache/kafka:4.1.2
     profiles: [live]
@@ -615,6 +653,9 @@ services:
     environment:
       DASHBOARD_TRINO_URL: http://trino:8080
       DASHBOARD_ROUTING_URL: http://dashboard-routing:8099
+      DASHBOARD_REDIS_URL: ${DASHBOARD_REDIS_URL:-redis://redis:6379/0}
+      DASHBOARD_NEO4J_URI: ${DASHBOARD_NEO4J_URI:-bolt://neo4j:7687}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
     depends_on:
       trino:
         condition: service_healthy

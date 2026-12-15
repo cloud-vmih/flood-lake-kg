@@ -17,6 +17,8 @@ export function useRouting(target: ReleaseTarget | null, active: boolean) {
   } | null>(null);
   const [originId, setOriginId] = useState("");
   const [destinationId, setDestinationId] = useState("");
+  const [strict, setStrict] = useState(false);
+  const [lookahead, setLookahead] = useState(0);
   const [search, setSearch] = useState<{
     key: string; result?: RoutingResult; error?: string; loading?: boolean;
   } | null>(null);
@@ -47,7 +49,15 @@ export function useRouting(target: ReleaseTarget | null, active: boolean) {
   const destinations = points.filter((point) => point.is_verified_evacuation_site || point.is_simulation_destination);
   const origin = origins.find((point) => point.access_point_id === originId);
   const destination = destinations.find((point) => point.access_point_id === destinationId);
-  const current = active && search?.key === key ? search : null;
+  const searchKey = JSON.stringify([key, strict, lookahead]);
+  const current = active && search?.key === searchKey ? search : null;
+
+  function changePolicy(nextStrict: boolean, nextLookahead: number) {
+    running.current?.abort();
+    setStrict(nextStrict);
+    setLookahead(nextLookahead);
+    setSearch(null);
+  }
 
   function changePoint(side: "origin" | "destination", id: string) {
     running.current?.abort();
@@ -61,19 +71,20 @@ export function useRouting(target: ReleaseTarget | null, active: boolean) {
     running.current?.abort();
     const controller = new AbortController();
     running.current = controller;
-    setSearch({ key, loading: true });
+    setSearch({ key: searchKey, loading: true });
     try {
-      const result = await compareReleaseRoute(target, originId, destinationId, controller.signal);
-      if (!controller.signal.aborted) setSearch({ key, result });
+      const result = await compareReleaseRoute(target, originId, destinationId, controller.signal, strict, lookahead);
+      if (!controller.signal.aborted) setSearch({ key: searchKey, result });
     } catch (error) {
       if (!controller.signal.aborted) {
-        setSearch({ key, error: message(error, "Chưa tính được tuyến từ lakehouse.") });
+        setSearch({ key: searchKey, error: message(error, "Chưa tính được tuyến từ lakehouse.") });
       }
     }
   }
 
   return {
     origins, destinations, origin, destination, changePoint, calculate,
+    strict, lookahead, changePolicy,
     simulation: points.some((point) => point.is_simulation_destination),
     loadingPoints: active && !!target && !options,
     loadingRoute: current?.loading ?? false,

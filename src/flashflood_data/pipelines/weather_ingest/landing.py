@@ -80,6 +80,45 @@ def _utc_text(value: datetime | None) -> str | None:
     return None if value is None else value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def weather_object_selection(scoped: ScopedWeatherObject, checksum: str) -> dict[str, object]:
+    """Build the parser selection shared by registered and local weather objects."""
+    planned = scoped.planned
+    selection = {
+        "stream_id": planned.stream_id,
+        "window_start": _utc_text(planned.window.start),
+        "window_end": _utc_text(planned.window.end),
+        "variables": list(planned.variables),
+        "spatial_scope_id": scoped.spatial_scope_id,
+        "source_grid_version": scoped.source_grid_version,
+        "cell_count": len(scoped.cell_indices),
+        "source_cycle_id": planned.source_cycle_id,
+        "source_revision": (
+            planned.source_revision
+            if planned.source_revision > 0
+            else int(checksum[:8], 16) & 0x7FFFFFFF
+        ),
+        "options": {
+            key: value for key, value in planned.options.items() if key not in TRANSPORT_OPTIONS
+        },
+    }
+    if scoped.cell_selection_digest is not None:
+        selection.update(
+            {
+                "cell_selection_digest": scoped.cell_selection_digest,
+                "selection_version": scoped.selection_version,
+                "required_cell_count": scoped.required_cell_count,
+                "cell_indices": list(scoped.cell_indices),
+            }
+        )
+    if planned.repair_plan_checksum is not None:
+        selection["coverage_repair"] = {
+            "plan_checksum": planned.repair_plan_checksum,
+            "previous_object_id": planned.repair_object_id,
+            "action": planned.repair_action,
+        }
+    return selection
+
+
 @dataclass(frozen=True)
 class _PreparedPublication:
     scoped: ScopedWeatherObject
@@ -165,39 +204,7 @@ class WeatherLandingService:
             payload = self.publisher.publish_file(
                 scoped.path, final_key=object_key, run_id=run_id, media_type=scoped.media_type,
             )
-        selection = {
-            "stream_id": planned.stream_id,
-            "window_start": _utc_text(planned.window.start),
-            "window_end": _utc_text(planned.window.end),
-            "variables": list(planned.variables),
-            "spatial_scope_id": scoped.spatial_scope_id,
-            "source_grid_version": scoped.source_grid_version,
-            "cell_count": len(scoped.cell_indices),
-            "source_cycle_id": planned.source_cycle_id,
-            "source_revision": (
-                planned.source_revision
-                if planned.source_revision > 0
-                else int(checksum[:8], 16) & 0x7FFFFFFF
-            ),
-            "options": {
-                key: value for key, value in planned.options.items() if key not in TRANSPORT_OPTIONS
-            },
-        }
-        if scoped.cell_selection_digest is not None:
-            selection.update(
-                {
-                    "cell_selection_digest": scoped.cell_selection_digest,
-                    "selection_version": scoped.selection_version,
-                    "required_cell_count": scoped.required_cell_count,
-                    "cell_indices": list(scoped.cell_indices),
-                }
-            )
-        if planned.repair_plan_checksum is not None:
-            selection["coverage_repair"] = {
-                "plan_checksum": planned.repair_plan_checksum,
-                "previous_object_id": planned.repair_object_id,
-                "action": planned.repair_action,
-            }
+        selection = weather_object_selection(scoped, checksum)
         expected_manifest = LandingManifest(
             object_id=object_id,
             asset_id=planned.asset_id,
@@ -318,6 +325,10 @@ class WeatherLandingService:
             published_at=manifest.retrieved_at,
             reused=payload.reused,
         )
+
+    def stage_live_object(self, scoped: ScopedWeatherObject, *, run_id: str) -> SourceObjectRow:
+        """Write the canonical Raw payload and manifest before the archival writer runs."""
+        return self._prepare_publication(scoped, run_id=run_id).row
 
     def publish_many(
         self,

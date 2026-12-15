@@ -192,6 +192,10 @@ các container Airflow. [Cấu hình, log và cách chạy thử](docs/raw_to_br
 
 ### Backfill dữ liệu hiệu chỉnh Live
 
+Nếu mục tiêu là hiệu chỉnh offline, job `tools.calibration.offline_weather`
+tái sử dụng Silver và lấy cửa sổ thiếu từ nguồn để ghi Parquet cục bộ.
+[Cách chạy và tiếp tục job](docs/calibration/live-source-readiness.md#chuẩn-bị-dữ-liệu-hiệu-chỉnh-ngoại-tuyến).
+
 [Job trực tiếp](tools/calibration/direct_weather_backfill.py) nạp runoff GFS
 và mưa PDIR‑Now từ Raw đến Silver, không cần trigger Airflow. Phạm vi mặc định
 là tháng 6–9 của 2022 và 2023 theo giờ Sơn La, kèm 7 ngày mưa PDIR‑Now trước mùa.
@@ -340,10 +344,17 @@ thật và với phiên mở tự động trong bài phát lại. Lịch tự đ
 chờ nghiệm thu với Gold Live. [Kết quả pilot](docs/adaptive_streaming_status.vi.md)
 · [Cách chạy](docs/tomorrow_pilot_manual.vi.md).
 
-Service `dashboard-api` hiện đọc release, bản đồ basin và chi tiết basin qua Trino.
-[Cách chạy và kiểm tra trên release hồi cứu](docs/runbooks/dashboard-release-smoke.md).
-Giao diện `dashboard-web` dùng cùng API cho Trực tiếp và Phát lại lịch sử.
-[Mở web và chạy kiểm thử](web/dashboard/README.md).
+Luồng Live cho GFS, PDIR‑Now và GSMaP NOW dùng chung Kafka và Redis. Web
+hiển thị mưa và runoff tạm tính theo basin, còn Airflow nhận file đã cắt AOI
+để ghi Iceberg. [Bật và kiểm tra luồng](docs/runbooks/live_grid_weather.md).
+
+Dashboard v2 có tổng quan theo cửa sổ 1/3/6 giờ, bản đồ chuyên đề, chi tiết
+lưu vực, giải thích phơi nhiễm qua KG, so sánh tuyến và hồ sơ sự kiện. API
+đọc dữ liệu Silver và Gold qua Trino, tra quan hệ qua Neo4j và ghim bản đồ,
+KG, tác động và tuyến theo cùng release. Màn hình Live hiển thị thời tiết
+tạm trong khi chờ Gold operational được công bố.
+[Mở web và chạy kiểm thử](web/dashboard/README.md) ·
+[Đối chiếu Dashboard v2](docs/FloodLakeKG_Web_Dashboard_Implementation_Plan_v2%20%281%29.md#đối-chiếu-triển-khai).
 
 DAG [`gold_flood_replay`](src/flashflood_data/pipelines/gold_flood_replay/README.md)
 công bố timeline theo giờ vào

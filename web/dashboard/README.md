@@ -1,16 +1,17 @@
 # FloodLakeKG Web GIS
 
-Mở [dashboard Sơn La](http://127.0.0.1:8097/) sau khi bật hai service web và API.
+Mở [dashboard Sơn La](http://127.0.0.1:8097/) sau khi bật các service phục vụ web.
 
 ```bash
-docker compose --profile query up -d --build --wait dashboard-api dashboard-web
+docker compose --profile query up -d --build --wait dashboard-routing dashboard-api dashboard-web
 ```
 
-- **Phát lại lịch sử** chọn timeline đã công bố cho phạm vi Sơn La. Có thể phát, tạm dừng, đổi tốc độ và tua theo từng giờ. Bản đồ, chi tiết basin và cửa sổ đánh giá đọc cùng `release_id` và giờ hiệu lực. Giờ thiếu release được hiển thị riêng và bản đồ được xóa khỏi mốc đó.
-- **Trực tiếp** tìm release operational và kiểm lại mỗi 30 giây. Khi chưa có release hoặc dữ liệu quá hạn, giao diện hiện trạng thái tương ứng.
-- Chọn basin bằng cách nhấn trên bản đồ hoặc chọn mã trong danh sách. Chú giải bản đồ dựa trên đánh giá CURRENT 3 giờ. Phần chi tiết hiển thị các cửa sổ 1/3/6 giờ mà release đã ghim.
-- Mở tab **Định tuyến**, chọn **Điểm đi** và **Điểm đến**, rồi nhấn **Tìm tuyến**. Ghim A và B nằm tại tọa độ nối vào mạng đường. Đường xanh là tuyến chính. Đường tím nét đứt là tuyến ít dốc hơn hoặc tuyến vòng, theo nhãn cạnh bản đồ. Cả hai phương án dùng trạng thái đường của cùng mốc. Nếu chỉ tìm được tuyến chính, panel hiển thị thông báo. Đổi mốc sẽ xóa kết quả tuyến cũ. Release thử nghiệm hiện nhãn **Mô phỏng**.
-- Mở timeline cụ thể qua `?replay=<replay_run_id>` hoặc mở một release hồi cứu qua `?release=<release_id>`. Với release nhiều target, thêm `&target=<ISO-8601>`. Dùng `?mode=live` để vào Live trực tiếp.
+- **Tổng quan, bản đồ và lưu vực** hiển thị thứ hạng, mưa, CN, mưa dư, runoff và độ ẩm theo cửa sổ 1/3/6 giờ. Chọn lưu vực để xem nguồn, độ phủ, ngưỡng và căn cứ đánh giá đã lưu.
+- **Phơi nhiễm và KG** đọc tác động đã công bố, mở lớp sông, công trình và đường có trong kết quả, và truy vấn quan hệ lân cận hoặc thượng/hạ lưu tối đa hai bước theo phiên bản graph của release.
+- **Sự kiện lịch sử** hiển thị hồ sơ, bằng chứng và liên kết tới các phiên **Phát lại lịch sử** tương ứng. Có thể phát, tạm dừng và tua từng giờ. Bản đồ, biểu đồ, tác động và tuyến cùng ghim theo mốc. Giờ thiếu release vẫn giữ ranh giới và hiện trạng thái thiếu đánh giá.
+- **So sánh tuyến** ghim A/B tại điểm nối vào mạng. Đường xanh là tuyến theo mức cảnh báo, tím là tuyến phụ khi có, nét chấm là tuyến ngắn nhất để đối chứng. Có thể bật chính sách bảo thủ và xét trước 1–6 giờ. Khi thiếu mốc xét trước, giao diện báo thiếu căn cứ cho tuyến theo rủi ro. Release thử nghiệm hiện nhãn **Mô phỏng**.
+- **Trực tiếp** theo dõi cập nhật qua SSE và kiểm tra định kỳ. Kết quả thời tiết tạm hoặc Silver có nhãn riêng. Phần CURRENT/PROJECTED hiển thị trạng thái chờ khi chưa có Gold tương ứng.
+- Dùng `/events`, `/impact`, `/routing` hoặc `/basins/<basin_id>` để mở thẳng màn hình. Mở timeline cụ thể qua `?replay=<replay_run_id>`, release hồi cứu qua `?release=<release_id>` và Live qua `?mode=live`. Với release nhiều mốc, thêm `&target=<ISO-8601>`.
 
 Nginx phục vụ UI và chuyển các request `/api/` tới FastAPI qua mạng Compose.
 FastAPI chuyển hai request định tuyến sang `dashboard-routing`, dịch vụ dùng lại
@@ -30,3 +31,11 @@ npm test
 
 Đặt `DASHBOARD_CHROME=/usr/bin/google-chrome` nếu dùng Chrome có sẵn.
 `npm run dev` chuyển các request API tới `127.0.0.1:8098`.
+
+Khi stack local đã có phiên hồi cứu 26–27/07/2025, chạy bài kiểm thử dùng
+trực tiếp release, graph và mạng đường đã công bố.
+
+```bash
+DASHBOARD_DATA_SMOKE=1 DASHBOARD_TEST_URL=http://127.0.0.1:8097 \
+  npx playwright test published-data.spec.ts --workers=1
+```

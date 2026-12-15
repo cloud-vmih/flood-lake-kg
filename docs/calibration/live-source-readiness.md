@@ -8,6 +8,53 @@ Live cần cùng nhóm kết quả với replay. P99 mưa dùng cho cửa sổ 1
 Policy A dùng P95 mưa dư SCS–CN và P95 runoff bề mặt ở cửa sổ CURRENT 3 giờ.
 Bản replay đã kiểm tra dùng CN II. Q33/Q67 cần thêm khi live chọn CN theo độ ẩm.
 
+## Chuẩn bị dữ liệu hiệu chỉnh ngoại tuyến
+
+Job `tools.calibration.offline_weather` ghim snapshot thời tiết Silver khi
+tạo thư mục chiến dịch. Với mỗi lô, job lấy lại cửa sổ đã có đủ dòng cho
+tập basin hiện hành. Các cửa sổ còn thiếu được tải, cắt theo AOI và tổng
+hợp với trọng số lưới đang dùng. GFS giữ từng cycle và quy đổi tích lũy về
+cửa sổ 1 giờ. PDIR‑Now giữ lượng mưa của từng giờ. Job ghi Parquet và
+biên nhận JSON vào thư mục cục bộ.
+
+```bash
+docker compose exec -T -w /opt/flashflood airflow-scheduler \
+  python -u -m tools.calibration.offline_weather --year 2024 --max-batches 1
+```
+
+Bỏ `--max-batches` để chạy hết các lô. Mặc định chọn mùa mưa 2022–2023.
+Thêm `--year 2024` cùng các năm cần chạy để mở rộng phạm vi. Tùy chọn
+`--source` và `--batch-start` cho phép thử riêng một lô.
+
+Đầu ra mặc định nằm trong `dataset/qa/weather_calibration/offline_weather/`.
+Chạy lại với cùng thư mục để bỏ qua lô đã đủ và chỉ bổ sung giờ/cycle còn
+thiếu. Mỗi biên nhận giữ phiên bản basin, trọng số, AOI, số dòng hợp lệ
+và checksum. Dữ liệu Bronze và Silver đang dùng cho dashboard vẫn đi theo
+các pipeline hiện tại.
+
+Một cửa sổ GFS thiếu sẽ làm job tải lại cycle tương ứng để lấy được giá trị
+tích lũy của các lead trước đó. Mỗi nguồn có khóa riêng theo thư mục chiến
+dịch, nên hai lệnh `--source gfs_surface` và `--source pdir_now` có thể
+cùng chạy với một snapshot Silver đã ghim.
+
+Lượt thử trên mùa mưa 2024 ngày 15/12/2026 xuất đủ 144 cửa sổ cho mỗi
+nguồn, tương ứng 25.776 dòng mỗi lô. GFS lấy lại 48 cửa sổ từ Silver
+và tải 8 cycle trong 113 giây. PDIR‑Now lấy lại 24 cửa sổ và tải 120
+file trong 385 giây. So với Silver trên một cycle GFS và một giờ
+PDIR‑Now lấy trực tiếp từ nguồn, sai khác giá trị dưới `1e-6 mm`
+và trạng thái null khớp trên toàn bộ 179 basin. Mẫu chạy công cụ runoff
+GFS qua Parquet tạo được 4.211 mẫu theo cửa sổ 3 giờ trong ngày thử,
+chưa dùng để chốt bộ ngưỡng.
+
+Để thử ngưỡng GFS trên các file đã chuẩn bị, dùng
+`tools.calibration.gfs_runoff_reference --offline-weather <thư-mục>` cùng
+các tham số snapshot, mùa hiệu chỉnh và mùa giữ riêng. `--weather-snapshot`
+lấy từ `campaign.json`. `--source-objects-snapshot` bổ sung thời điểm
+khả dụng từ metadata archive cho các cycle đã lấy lại từ Silver. Cycle tải
+trực tiếp có bằng chứng từ header của các file chỉ mục NOAA. Thời điểm tải
+lịch sử hiện tại vẫn được lưu riêng. PDIR‑Now là dữ liệu hồi cứu theo giờ
+hiệu lực và giờ tải, không suy đoán giờ có dữ liệu trong quá khứ.
+
 ## Backfill tập hiệu chỉnh GFS và PDIR-Now
 
 Chạy [job backfill trực tiếp](../../tools/calibration/direct_weather_backfill.py)

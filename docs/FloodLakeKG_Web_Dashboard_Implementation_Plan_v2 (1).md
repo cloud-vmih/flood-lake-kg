@@ -1,13 +1,26 @@
 # FloodLakeKG — Kế hoạch thiết kế và triển khai Web GIS
 
 > Luồng Live đã chốt Kafka và Redis riêng cho bản tạm. PDIR/GSMaP NOW dùng
-> worker Python. OpenWeather dùng Spark Structured Streaming để đưa dự báo
-> tại điểm vào Redis. Thiết kế bảng và pilot OpenWeather theo
+> worker Python. Pilot hiện tại dùng Tomorrow.io và Spark Structured Streaming
+> để đưa dự báo từng phút tại điểm vào Redis. Thiết kế theo
 > [plan adaptive hiện hành](FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md).
 > FastAPI gửi SSE cho cả bản tạm và release mới đã công bố. Áp dụng thứ tự
 > triển khai và API Live trong [kế hoạch cập nhật](superpowers/plans/2026-12-12-dashboard-live-replay.vi.md#8-nhánh-e--streaming-cho-live).
 
-**Phiên bản:** 2.1 (SCS–CN đa cửa sổ + adaptive streaming + Gold impact + hard exclusion) | **Ngày:** 08/12/2026 | **Trạng thái:** Đề xuất thiết kế, chưa triển khai
+**Phiên bản thiết kế:** 2.1 (SCS–CN đa cửa sổ + adaptive streaming + Gold impact)
+
+## Đối chiếu triển khai
+
+| Phạm vi | Trạng thái hiện tại |
+|---|---|
+| P0 Tổng quan, bản đồ và lưu vực | Đọc 179 ranh giới, lớp chỉ số và bảng thứ hạng theo cửa sổ 1/3/6 giờ mà release đã công bố. Xem ngưỡng, nguồn, độ phủ và lý do của đánh giá có dữ liệu. |
+| P0 Phơi nhiễm và KG | Đọc tác động từ Gold, truy vấn Neo4j theo graph version của release, giới hạn tối đa hai bước. Các lớp sông, công trình và đường mở trong màn hình giải thích. |
+| P0 Định tuyến | Tuyến đối chứng theo chiều dài. Chế độ mặc định ưu tiên giảm chiều dài đi qua lưu vực cảnh báo. Chế độ bảo thủ loại cạnh theo cờ cảnh báo. Nếu thiếu mốc được yêu cầu để xét trước, giao diện báo thiếu căn cứ cho tuyến theo rủi ro. |
+| P0 Danh mục sự kiện và Replay | Hiển thị bằng chứng Silver và các lưu vực liên quan. Biểu đồ ECharts và các màn hình nghiệp vụ dùng release ghim của từng mốc. Các giờ thiếu dữ liệu có trạng thái riêng. |
+| Live | Giao diện hiển thị các cửa sổ thời tiết tạm và Silver tách khỏi đánh giá. Cần bộ ngưỡng Live đủ điều kiện và release operational/projected để điền phần đánh giá Gold. |
+| P1/P2 | Replay as-of cần archive đủ thời điểm khả dụng. Theo dõi tại điểm đang có pilot Tomorrow.io riêng. Reconciliation vào Gold Live, console DataOps và kiểm thử tải theo SLO thuộc phần nghiệm thu sau. |
+
+[Cách mở và kiểm tra dashboard](../web/dashboard/README.md).
 
 **Đề tài:** Phân tích, đánh giá ảnh hưởng lũ quét tại Sơn La và hỗ trợ định tuyến, kết hợp Lakehouse và Knowledge Graph.
 
@@ -22,7 +35,7 @@ Xây dựng một Geospatial Decision Support System (GDSS) cho 179 lưu vực H
 - Xác định dân cư, công trình và đoạn đường có khả năng phơi nhiễm; giải thích quan hệ bằng Knowledge Graph (KG).
 - So sánh tuyến ngắn nhất (đối chứng) với tuyến loại hoàn toàn cạnh đường giao lưu vực được gắn cờ nguy cơ.
 - Chọn một trận lũ lịch sử ở Sơn La và phát lại theo từng mốc. Bản đồ, mức ưu tiên, tác động tiềm tàng và tuyến đường cùng thay đổi theo thời gian mô phỏng.
-- Hiển thị CURRENT, PROJECTED (IFS) và STREAMING_PROVISIONAL (OpenWeather); quan sát monitoring sessions, freshness và DataOps.
+- Hiển thị CURRENT, PROJECTED (IFS) và STREAMING_PROVISIONAL (Tomorrow.io); quan sát monitoring sessions, freshness và DataOps.
 
 ### 1.1. Phạm vi ưu tiên
 
@@ -35,7 +48,7 @@ Xây dựng một Geospatial Decision Support System (GDSS) cho 179 lưu vực H
 | Historical events | Chọn một sự kiện có bằng chứng và đủ dữ liệu cho demo. Mở rộng danh sách và lọc nâng cao sau. | P0 cho một sự kiện, P1 cho catalog mở rộng |
 | Historical Replay | Chế độ riêng dùng chung GIS, phân tích, impact và routing. Tái dựng một đợt theo slot cho demo. | P0 cho retrospective, P1 cho as-of có archive |
 | Streaming Live | Mưa tạm theo basin, Kafka, Redis và SSE | Giai đoạn Live theo kế hoạch cập nhật |
-| Theo dõi tăng cường | OpenWeather, minutely forecast, phiên theo dõi và quota | Sau khi luồng Live chính hoạt động |
+| Theo dõi tăng cường | Tomorrow.io, minutely forecast, phiên theo dõi và quota | Sau khi luồng Live chính hoạt động |
 | DataOps UI | Giám sát nguồn, pipeline, DQ, quarantine | P2 |
 
 P0 là phạm vi demo cốt lõi; P1 mở rộng khi dữ liệu sẵn sàng; P2 không chặn nghiệm thu P0. Phần mô hình thủy văn có thể giữ ở mức phù hợp tiểu luận, không yêu cầu xây dựng thêm mô hình dự báo phức tạp chỉ để hoàn thiện giao diện.
@@ -46,7 +59,7 @@ P0 là phạm vi demo cốt lõi; P1 mở rộng khi dữ liệu sẵn sàng; P2
 - Mức ưu tiên và tỷ số vượt ngưỡng là chỉ báo sàng lọc lưu vực cần rà soát, không phải xác suất xảy ra lũ, lưu lượng tại outlet hoặc dự báo phạm vi ngập. Không dùng local inflow, routing thủy văn hoặc B0–B3 cũ làm mô hình đánh giá chính.
 - Đối tượng nằm trong vùng nguy cơ là đối tượng có khả năng phơi nhiễm, không đồng nghĩa đã ngập hoặc thiệt hại.
 - Tuyến risk-aware loại cạnh theo chính sách bảo thủ và coverage hiện có, không bảo đảm đường thông hoặc an toàn; cờ mô hình không phải xác nhận đóng đường.
-- OpenWeather One Call được chọn thử nghiệm cho giám sát tăng cường; chất lượng, quota, semantics và spatial sampling phải qua pilot. Streaming không phải dependency của P0.
+- Tomorrow.io đã được thử nghiệm cho giám sát tăng cường. Phần đánh giá độ phủ và hiệu năng theo nhiều điểm thuộc giai đoạn mở rộng. Streaming không phải dependency của P0.
 
 ## 2. Kiến trúc hệ thống
 
@@ -56,7 +69,7 @@ P0 là phạm vi demo cốt lõi; P1 mở rộng khi dữ liệu sẵn sàng; P2
 flowchart TD
     A[Airflow batch ingestion / SCS-CN / IFS] --> B[Gold primary assessment]
     B --> M[Adaptive monitoring controller - SQLite local control]
-    M --> S[OpenWeather / Kafka / Spark]
+    M --> S[Tomorrow.io / Kafka / Spark]
     S --> C[Gold provisional assessment]
     B --> E[Assessment updated event / reconcile]
     C --> E
@@ -76,7 +89,7 @@ flowchart TD
     H[Historical replay batch] --> I
 ```
 
-Iceberg lưu dữ liệu nghiệp vụ và release đã công bố. Redis giữ kết quả tạm Live có thời hạn. SQLite phục vụ quota và phiên theo dõi OpenWeather. KG tự động được query trong pipeline impact, lưu kết quả Gold, không chờ click. Trino đọc Gold + Silver geometry/road graph đúng versions; FastAPI đọc manifest, pin một release và trả API. Neo4j on-demand chỉ giải thích/truy vết quan hệ; không quyết định lại trạng thái đường đã publish. Không truy cập trực tiếp Trino, MinIO hoặc Neo4j từ browser. Replay có scenario/release riêng.
+Iceberg lưu dữ liệu nghiệp vụ và release đã công bố. Redis giữ kết quả tạm Live có thời hạn. SQLite phục vụ quota và phiên theo dõi Tomorrow.io. KG tự động được query trong pipeline impact, lưu kết quả Gold, không chờ click. Trino đọc Gold + Silver geometry/road graph đúng versions; FastAPI đọc manifest, pin một release và trả API. Neo4j on-demand chỉ giải thích/truy vết quan hệ; không quyết định lại trạng thái đường đã publish. Không truy cập trực tiếp Trino, MinIO hoặc Neo4j từ browser. Replay có scenario/release riêng.
 
 ### 2.2. Công nghệ
 
@@ -254,7 +267,7 @@ Risk explanation sinh từ kết quả Gold và reason codes, ví dụ cả hai 
 │ 1h / 3h / 6h comparison: E/threshold | R/threshold | group      │
 │ Context 12h/24h | CN nền/chọn | ARC | storm start | soil moisture │
 ├─────────────────────────────────────────────────────────────────┤
-│ Rainfall: GSMaP | estimated gap (if any) | IFS | OpenWeather     │
+│ Rainfall: GSMaP | estimated gap (if any) | IFS | Tomorrow.io     │
 │ Forecast horizon [15m] [30m] [60m] | latest vs prior revision    │
 │ Projected excess rainfall | E_w / R_w at target | provenance     │
 ├─────────────────────────────────────────────────────────────────┤
@@ -263,7 +276,7 @@ Risk explanation sinh từ kết quả Gold và reason codes, ví dụ cả hai 
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-Rainfall chart dùng timestamp thật, GSMaP phần đã thu nhận, bridge có pattern, forecast IFS/OpenWeather nét đứt và vùng nền phân biệt. Cường độ mm/h và lượng tích lũy mm ở panel/axis riêng; forecast minutes không được nối bằng nét observed. Hiển thị model run/issued time nếu có, retrieved_at, target/valid interval, last primary assessment, revision ID, expiry. Không giả định 60 giá trị là 60 lần model update. Forecast comparison phải căn cùng valid_time. Multi-window threshold chart tách hai tín hiệu, null hiển thị “Thiếu dữ liệu”; threshold chưa khóa hiển thị experimental. Session tab chỉ mở khi có session hoặc lịch sử, hiển thị point coverage, `WAITING_FOR_QUOTA`, `DEGRADED`, `COOLDOWN`, `CLOSED`. Forecast hết hạn chuyển stale, không giảm primary; khi primary rebase, cả summary/chart cùng snapshot version mới. What-if giữ runoff nguồn làm tham chiếu, không thay đổi session hoặc production assessment.
+Rainfall chart dùng timestamp thật, GSMaP phần đã thu nhận, bridge có pattern, forecast IFS/Tomorrow.io nét đứt và vùng nền phân biệt. Cường độ mm/h và lượng tích lũy mm ở panel/axis riêng; forecast minutes không được nối bằng nét observed. Hiển thị model run/issued time nếu có, retrieved_at, target/valid interval, last primary assessment, revision ID, expiry. Không giả định 60 giá trị là 60 lần model update. Forecast comparison phải căn cùng valid_time. Multi-window threshold chart tách hai tín hiệu, null hiển thị “Thiếu dữ liệu”; threshold chưa khóa hiển thị experimental. Session tab chỉ mở khi có session hoặc lịch sử, hiển thị point coverage, `WAITING_FOR_QUOTA`, `DEGRADED`, `COOLDOWN`, `CLOSED`. Forecast hết hạn chuyển stale, không giảm primary; khi primary rebase, cả summary/chart cùng snapshot version mới. What-if giữ runoff nguồn làm tham chiếu, không thay đổi session hoặc production assessment.
 
 ### 4.4. Impact & Knowledge Graph
 
@@ -343,7 +356,7 @@ Dùng chung Overview, Map, Basin Analytics, Impact/KG, Routing và trạng thái
 
 - **Retrospective reconstruction — mặc định demo.** Dùng GSMaP Standard và ERA5-Land theo snapshot cố định. Có thể dùng revision final được công bố sau sự kiện. Tại slot `t`, mưa/runoff dùng phần interval kết thúc đến `t`. Độ ẩm tiền kỳ chọn trước đầu đợt. UI ghi “Tái dựng từ dữ liệu lịch sử”. Nếu chỉ có road graph, dân số hay công trình hiện có, UI ghi rõ năm hoặc phiên bản và “Tác động/tuyến giả định trên dữ liệu hạ tầng hiện có”.
 - **Operational as-of replay — khi có archive.** Tại slot `t`, nguồn và revision phải khả dụng, được hệ thống tiếp nhận và đủ điều kiện công bố đến `t`. Bản tái tính có thời điểm công bố mới, giữ bằng chứng đầu vào đủ điều kiện tại `t`. Forecast có thể có target sau `t` nếu run đã được phát hành và tiếp nhận đúng hạn. Thành phần hạ tầng/phơi nhiễm thiếu lịch sử hiện diện thì báo thiếu dữ liệu cho chế độ này. Bằng chứng sự kiện tìm được sau đó hiển thị như lớp đối chiếu có nhãn, tách khỏi thông tin tại `t`.
-- Forecast IFS, OpenWeather và trạng thái monitoring trong Replay chỉ có khi archive phù hợp. Run Replay dùng tập kết quả riêng và không kích hoạt poll, quota, cảnh báo Live hay ghi đè cache Live.
+- Forecast IFS, Tomorrow.io và trạng thái monitoring trong Replay chỉ có khi archive phù hợp. Run Replay dùng tập kết quả riêng và không kích hoạt poll, quota, cảnh báo Live hay ghi đè cache Live.
 
 **Nghiệm thu.** Chọn được một sự kiện thật đã rà coverage. Qua nhiều mốc, bản đồ mưa, nguy cơ, tác động và hai tuyến dùng cùng context. Tua về một mốc trả đúng set/graph cũ. Giao diện hiển thị thiếu dữ liệu, độ chính xác sự kiện và năm hạ tầng. [Contract run và slot](schema_contract/data.md#historical-replay--run-và-slot)
 
@@ -433,7 +446,7 @@ flowchart TD
     H --> K
     I --> L[Adaptive monitoring controller]
     K --> L
-    L --> M[OpenWeather minutely forecast]
+    L --> M[Tomorrow.io minutely forecast]
     M --> N[STREAMING PROVISIONAL]
     F --> N
     H --> N
@@ -444,7 +457,7 @@ flowchart TD
     P --> Q[Trino / Web GIS / Routing]
 ```
 
-CN nền theo diện tích, ARC chọn từ độ ẩm 0–7 cm trước đợt, thiếu/cũ fallback CN nền có cờ. P tích lũy từ đầu đợt, S = 25400/CN − 254, Ia = 0.2S, E=0 nếu P≤Ia, nếu không E=(P−Ia)^2/(P−Ia+S). ΔE tính từ hiệu E tại hai đầu interval trong cùng đợt. Tổng hợp ΔE và runoff mm trên cùng interval không chồng lấn; không reset P theo window. GSMaP NOW cập nhật 30p không mặc định có lượng mưa 30p độc lập; UI hiển thị cadence và interval thực. 12h/24h là bối cảnh. IFS projected và OpenWeather provisional clone trạng thái, không sửa actual state. OpenWeather chỉ cập nhật mưa forecast, runoff/SM từ IFS, CN giữ cố định. Không chuyển mưa dư thành lưu lượng hoặc cộng E với R.
+CN nền theo diện tích, ARC chọn từ độ ẩm 0–7 cm trước đợt, thiếu/cũ fallback CN nền có cờ. P tích lũy từ đầu đợt, S = 25400/CN − 254, Ia = 0.2S, E=0 nếu P≤Ia, nếu không E=(P−Ia)^2/(P−Ia+S). ΔE tính từ hiệu E tại hai đầu interval trong cùng đợt. Tổng hợp ΔE và runoff mm trên cùng interval không chồng lấn; không reset P theo window. GSMaP NOW cập nhật 30p không mặc định có lượng mưa 30p độc lập; UI hiển thị cadence và interval thực. 12h/24h là bối cảnh. IFS projected và Tomorrow.io provisional clone trạng thái, không sửa actual state. Tomorrow.io chỉ cập nhật mưa forecast, runoff và độ ẩm từ các nguồn khí tượng do cấu hình chọn, CN giữ cố định. Không chuyển mưa dư thành lưu lượng hoặc cộng E với R.
 
 | E_w | R_w | priority_level | data_status |
 |---|---|---|---|
@@ -473,7 +486,7 @@ Ngưỡng dương riêng theo window, nguồn, config và assessment type; đạ
 | `coverage`, `data_status`, `quality_status`, `published_at`, `snapshot_id` | Chất lượng, version; coverage riêng từng tín hiệu |
 | `base_assessment_id`, `forecast_revision_ids`, `expires_at`, `monitoring_session_id` | Chỉ với provisional |
 
-Kiểm chứng theo file phương pháp: bốn cấu hình gốc (mưa 3h/P99 chỉ là baseline nghiên cứu, không phải B0–B3 cũ), thêm multi-window và adaptive refinement. Calibration/test chia theo đợt; giữ coverage, top-5 recall, rank, workload và lead time khi có giờ tin cậy. Không tạo forecast OpenWeather quá khứ giả, phân biệt ERA5-Land retrospective với IFS operational replay.
+Kiểm chứng theo file phương pháp: bốn cấu hình gốc (mưa 3h/P99 chỉ là baseline nghiên cứu, không phải B0–B3 cũ), thêm multi-window và adaptive refinement. Calibration/test chia theo đợt; giữ coverage, top-5 recall, rank, workload và lead time khi có giờ tin cậy. Không tạo forecast Tomorrow.io quá khứ giả, phân biệt ERA5-Land retrospective với IFS operational replay.
 
 ## 6. REST API đề xuất
 
@@ -680,9 +693,9 @@ Tất cả checkbox là công việc dự kiến, không phải hạng mục đ�
 
 ### Phase 6 — Theo dõi tăng cường và DataOps (P2)
 
-Luồng streaming mưa Live phục vụ giai đoạn Live theo kế hoạch cập nhật. Phần dưới mở rộng giám sát theo nhu cầu bằng OpenWeather.
+Luồng streaming mưa Live phục vụ giai đoạn Live theo kế hoạch cập nhật. Phần dưới mở rộng giám sát theo nhu cầu bằng Tomorrow.io.
 
-- [ ] Thực hiện pilot OpenWeather One Call theo file adaptive streaming: coverage, sampling, actual refresh, precipitation semantics, quota/hard cap và chất lượng.
+- [ ] Thực hiện pilot Tomorrow.io theo file adaptive streaming: coverage, sampling, actual refresh, precipitation semantics, quota/hard cap và chất lượng.
 - [ ] Tích hợp assessment event → adaptive controller → session → forecast → Spark provisional → impact DAG/KG → Gold impact/manifest → reconciliation; UI chỉ nhận release đã publish.
 - [ ] Thêm monitoring overlay, session tab, point coverage, minutely forecast/revision charts, expiry, quota waiting/degraded; primary và provisional tách riêng.
 - [ ] Kiểm tra API/UI khi 179 basin cùng trigger, quota cạn, source stale, forecast V1/V2 out of order, primary rebase; không ghi đè primary.
@@ -727,7 +740,7 @@ Kịch bản demo P0:
 
 Nếu dữ liệu thật không đủ cho một bước, dùng fixture có nhãn DEMO để trình diễn interaction và báo cáo rõ hạng mục chưa kiểm chứng; không xem đó là nghiệm thu nghiệp vụ thật.
 
-Kịch bản demo P2: primary/IFS đánh giá một basin dự kiến vượt ngưỡng → monitoring session ACTIVE (hoặc WAITING_FOR_QUOTA) → OpenWeather forecast mới → panel provisional 15/30/60p và multi-window projection → GSMaP update/rebase → cooldown/stop. Hiển thị quota, source/target times, coverage và expiry; nếu provider chưa kiểm chứng chỉ dùng fixture DEMO và ghi limitation. Không tự tạo cảnh báo thật hoặc tuyên bố tuyến an toàn.
+Kịch bản demo P2: primary/IFS đánh giá một basin dự kiến vượt ngưỡng → monitoring session ACTIVE (hoặc WAITING_FOR_QUOTA) → Tomorrow.io forecast mới → panel provisional 15/30/60p và multi-window projection → GSMaP update/rebase → cooldown/stop. Hiển thị quota, source/target times, coverage và expiry; nếu provider chưa kiểm chứng chỉ dùng fixture DEMO và ghi limitation. Không tự tạo cảnh báo thật hoặc tuyên bố tuyến an toàn.
 
 Definition of Done P0:
 
@@ -757,7 +770,7 @@ Definition of Done P2 (không chặn P0):
 | KG/routing | Hard exclusion MONITOR/PRIORITY_REVIEW, strict unknown; base cost trên graph còn lại; cần kiểm tra graph, road attributes, mapping và coverage thật |
 | Exposure | Chỉ là khả năng phơi nhiễm; không có mô hình inundation/thiệt hại đã được xác thực trong phạm vi plan |
 | Historical Replay | Retrospective theo slot một giờ và cửa sổ 3 giờ cho demo. Chọn event qua coverage và provenance. Operational as-of bổ sung khi có archive thời gian tiếp nhận/công bố và version lịch sử. |
-| Streaming | PDIR và GSMaP NOW đưa mưa tạm lên web qua Kafka, Redis và SSE. OpenWeather dùng chung hạ tầng khi có phiên theo dõi |
+| Streaming | PDIR và GSMaP NOW đưa mưa tạm lên web qua Kafka, Redis và SSE. GFS dùng luồng này cho runoff dự báo. Tomorrow.io dùng chung hạ tầng khi có phiên theo dõi |
 | DataOps | Không build admin UI sớm; dùng Airflow/SQL/CLI trước |
 | Lịch triển khai | Theo phase và gate, chưa ước lượng ngày hoặc nhân lực |
 

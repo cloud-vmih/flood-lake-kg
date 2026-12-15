@@ -57,6 +57,20 @@ class GfsSurfaceProvider:
         self.stream = stream
         self.client = client
 
+    def cycle_available(self, cycle: datetime, *, forecast_hours: int) -> bool:
+        """Probe the last required lead before downloading the cycle."""
+        if not self.stream.endpoint:
+            raise ValueError("GFS requires an archive endpoint")
+        base = self.stream.endpoint.rstrip("/")
+        index = f"{base}/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.sfluxgrbf{forecast_hours:03d}.grib2.idx"
+        session = nullcontext(self.client) if self.client is not None else httpx.Client(timeout=10)
+        with session as client:
+            response = client.head(index)
+            if response.status_code in (403, 404):
+                return False
+            response.raise_for_status()
+        return True
+
     def fetch(self, planned: PlannedWeatherObject, target_dir: Path) -> FetchedWeatherObject:
         cycle = planned.model_run_time
         if (

@@ -4,7 +4,16 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from flashflood_data.serving.impact.api import basin_detail, basin_map, latest_release
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from flashflood_data.serving.impact.api import (
+    basin_detail,
+    basin_map,
+    get_repository,
+    latest_release,
+    router,
+)
 from flashflood_data.serving.impact.repository import ReleaseRepository, UnknownRelease
 
 RELEASE = {
@@ -95,3 +104,16 @@ def test_missing_live_release_and_target_are_explicit():
     assert latest_release(repository, "basins-sonla") == {"status": "NO_DATA", "release": None}
     with pytest.raises(UnknownRelease):
         basin_map(repository, "risk-release-a", datetime(2025, 7, 26, 18, tzinfo=UTC))
+
+
+def test_basin_map_binds_supported_window_from_http_query():
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_repository] = lambda: ReleaseRepository(Reader())
+    client = TestClient(app)
+    params = {"release_id": "risk-release-a", "target_time": "2025-07-26T19:00:00Z"}
+    for hours in (1, 3, 6):
+        response = client.get("/api/v1/map/layers/basins", params={**params, "window_hours": str(hours)})
+        assert response.status_code == 200
+        assert response.json()["window_hours"] == hours
+    assert client.get("/api/v1/map/layers/basins", params={**params, "window_hours": "2"}).status_code == 422

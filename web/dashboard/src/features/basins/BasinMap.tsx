@@ -5,21 +5,27 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import "maplibre-gl/dist/maplibre-gl.css";
-import type { BasinLayer, RoutingPoint, RoutingResult } from "../../api/client";
+import type { BasinGeometry, RoutingPoint, RoutingResult } from "../../api/client";
 import { basinPriority, levels } from "./priority";
+import type { Metric, PriorityFilter } from "./Overview";
 
 const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };
 const BASINS = "basins";
 const ROUTES = "release-routes";
+const OVERLAY = "release-context";
 
-export default function BasinMap({ layer, version, selected, onSelect, origin, destination, route }: {
-  layer: BasinLayer | null;
+export default function BasinMap({ layer, version, selected, onSelect, origin, destination, route, metric, filter, overlay, overlays }: {
+  layer: BasinGeometry | null;
   version?: string;
   selected: string;
   onSelect: (basin: string) => void;
   origin?: RoutingPoint;
   destination?: RoutingPoint;
   route?: RoutingResult;
+  metric: Metric;
+  filter: PriorityFilter;
+  overlay?: FeatureCollection;
+  overlays: string[];
 }) {
   const host = useRef<HTMLDivElement>(null);
   const map = useRef<MapLibreMap | null>(null);
@@ -44,7 +50,7 @@ export default function BasinMap({ layer, version, selected, onSelect, origin, d
         }] },
       });
     } catch {
-      setError("Trình duyệt chưa bật WebGL. M vẫn có thể chọn lưu vực và xem số liệu bên cạnh.");
+      setError("Trình duyệt chưa bật WebGL. Bạn vẫn có thể chọn lưu vực trong danh sách.");
       return;
     }
     map.current = instance;
@@ -74,7 +80,25 @@ export default function BasinMap({ layer, version, selected, onSelect, origin, d
         filter: ["==", ["get", "basin_id"], ""],
         paint: { "line-color": "#e8fafa", "line-width": 2.6 },
       });
+      instance.addSource(OVERLAY, { type: "geojson", data: EMPTY });
+      instance.addLayer({
+        id: "context-rivers", source: OVERLAY, type: "line", filter: ["==", ["get", "kind"], "river"],
+        paint: { "line-width": 2, "line-color": "#67c6ed" },
+      });
+      instance.addLayer({
+        id: "context-roads", source: OVERLAY, type: "line", filter: ["==", ["get", "kind"], "road"],
+        paint: { "line-width": 3, "line-color": ["case", ["==", ["get", "field_status"], "CONFIRMED_CLOSED"],
+          "#f25e62", "#edbd6f"] },
+      });
+      instance.addLayer({
+        id: "context-facilities", source: OVERLAY, type: "circle", filter: ["==", ["get", "kind"], "facility"],
+        paint: { "circle-radius": 5, "circle-color": "#f2dbad", "circle-stroke-width": 1, "circle-stroke-color": "#182834" },
+      });
       instance.addSource(ROUTES, { type: "geojson", data: EMPTY });
+      instance.addLayer({
+        id: "route-baseline", source: ROUTES, type: "line", filter: ["==", ["get", "kind"], "baseline"],
+        paint: { "line-width": 3, "line-color": "#edf0f3", "line-dasharray": [1.6, 1.6] },
+      });
       instance.addLayer({
         id: "route-outline", type: "line", source: ROUTES,
         filter: ["==", ["get", "kind"], "main"],
@@ -115,11 +139,22 @@ export default function BasinMap({ layer, version, selected, onSelect, origin, d
     const source = instance.getSource<GeoJSONSource>(BASINS);
     source?.setData(layer ? {
       type: "FeatureCollection",
-      features: layer.features.map((feature) => ({
+      features: layer.features.filter(({ properties }) => filter === "ALL" || basinPriority(properties) === filter).map((feature) => ({
         ...feature,
         properties: { ...feature.properties, display_priority: basinPriority(feature.properties) },
       })),
     } : EMPTY);
+    if (metric === "priority") {
+      instance.setPaintProperty("basin-fill", "fill-color", ["match", ["get", "display_priority"],
+        "PRIORITY_REVIEW", levels.PRIORITY_REVIEW.color, "MONITOR", levels.MONITOR.color,
+        "NOT_FLAGGED", levels.NOT_FLAGGED.color, levels.UNKNOWN.color]);
+    } else {
+      const high = Math.max(0.001, ...(layer?.features ?? []).map(({ properties }) => properties[metric] ?? 0));
+      instance.setPaintProperty("basin-fill", "fill-color", ["case", ["has", metric],
+        ["case", ["==", ["get", metric], null], levels.UNKNOWN.color,
+          ["interpolate", ["linear"], ["to-number", ["get", metric]], 0, "#244e65", high, "#6fe2d8"]],
+        levels.UNKNOWN.color]);
+    }
     if (!layer || !version || lastFit.current === version) return;
     const bounds = new LngLatBounds();
     for (const feature of layer.features) {
@@ -134,7 +169,15 @@ export default function BasinMap({ layer, version, selected, onSelect, origin, d
       instance.fitBounds(bounds, { padding: 45, duration: 0, maxZoom: 11 });
       lastFit.current = version;
     }
-  }, [ready, layer, version]);
+  }, [ready, layer, version, filter, metric]);
+
+  useEffect(() => {
+    if (!ready) return;
+    map.current?.getSource<GeoJSONSource>(OVERLAY)?.setData(overlay ? {
+      ...overlay,
+      features: overlay.features.filter((feature) => overlays.includes(String(feature.properties?.kind))),
+    } : EMPTY);
+  }, [ready, overlay, overlays]);
 
   useEffect(() => {
     if (ready) map.current?.setFilter("basin-selected", ["==", ["get", "basin_id"], selected]);
@@ -146,7 +189,7 @@ export default function BasinMap({ layer, version, selected, onSelect, origin, d
     const routes: FeatureCollection<MultiLineString> = { type: "FeatureCollection", features: [] };
     const bounds = new LngLatBounds();
     for (const [kind, path] of [
-      ["alternative", route?.alternative ?? route?.detour], ["main", route?.risk_aware],
+      ["baseline", route?.baseline], ["alternative", route?.alternative ?? route?.detour], ["main", route?.risk_aware],
     ] as const) {
       if (!path) continue;
       routes.features.push({ type: "Feature", geometry: path.geometry, properties: { kind } });

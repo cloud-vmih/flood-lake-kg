@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from threading import Lock
 
@@ -369,10 +369,18 @@ class ReleaseRoadService:
         query = ReleaseRouteRequest.model_validate(body)
         vehicle = query.vehicle_profile_id
         target = query.target_time.astimezone(UTC)
+        lookahead_missing = []
+        future_states = []
         with self._load_lock:
             manifest, states = self._load(query.release_id, target, vehicle)
             network, points, terrain, terrain_version, _ = self._route_data(query.release_id, vehicle)
             warnings, basins = self._route_warnings(manifest, states, target)
+            if query.lookahead_hours:
+                targets = {stamp.astimezone(UTC) for stamp in manifest["target_times"]}
+                requested = [target + timedelta(hours=lead) for lead in range(1, query.lookahead_hours + 1)]
+                lookahead_missing = [stamp.isoformat() for stamp in requested if stamp not in targets]
+                if not lookahead_missing:
+                    future_states = [self._load(query.release_id, stamp, vehicle)[1] for stamp in requested]
         start, end = points.get(query.origin), points.get(query.destination)
         if (
             start is None or end is None or start == end
@@ -380,11 +388,23 @@ class ReleaseRoadService:
         ):
             raise ValueError("select two distinct road access points in the release")
         closed = {key for key in states.graph_keys if states.routing_status(key, warnings).startswith("EXCLUDED_")}
+        if query.policy_mode == "strict":
+            closed.update(warnings)
+        for future in future_states:
+            # No warning downgrade in the lookahead: coverage is required in every published frame.
+            closed.update(key for key in future.graph_keys if future.routing_status(key, {}).startswith("EXCLUDED_"))
+        confirmed_closed = {
+            key for key, detail in states.exceptions.items() if detail.get("field_status") == "CONFIRMED_CLOSED"
+        }
+        baseline = network.route(
+            start, end, metric="distance", closed=confirmed_closed,
+            travel_multipliers=self._travel_multipliers(manifest, states, confirmed_closed),
+        )
         arc_exposure = basin_exposure(warnings, basins) if warnings else None
         factors = self._travel_multipliers(manifest, states, closed)
         options = {"closed": closed, "penalties": factors, "travel_multipliers": factors, "arc_exposure": arc_exposure}
-        main = network.route(start, end, metric="time", **options)
-        if main is None or main.get("warning_distance_m", 0) > 0:
+        main = None if lookahead_missing else network.route(start, end, metric="time", **options)
+        if not lookahead_missing and (main is None or main.get("warning_distance_m", 0) > 0):
             shortest_exposure = network.route(
                 start, end, metric="distance", closed=closed, travel_multipliers=factors, arc_exposure=arc_exposure,
             )
@@ -414,12 +434,12 @@ class ReleaseRoadService:
                 longest = max(main["ordered_edge_refs"], key=lambda ref: ref["length_m"])
                 excluded = (longest["edge_id"], longest["direction"])
                 detour = network.route(start, end, closed=closed | {excluded}, **detour_options)
-        samples = terrain.samples((main, alternative, detour))
+        samples = terrain.samples((baseline, main, alternative, detour))
         routing_basis = "experimental" if manifest["routing_policy_id"] == EXPERIMENTAL_BASIN_EXCLUSION else "validated"
-        for route in (main, alternative, detour):
+        for route in (baseline, main, alternative, detour):
             if route is None:
                 continue
-            route["comparison_context"] = "release"
+            route["comparison_context"] = "baseline" if route is baseline else "release"
             route["routing_basis"] = routing_basis
             route.setdefault("warning_distance_m", 0.0)
             route.setdefault("priority_review_distance_m", 0.0)
@@ -430,7 +450,7 @@ class ReleaseRoadService:
             ]
             route["terrain"] = {**terrain.summarize(route), "profile_samples": elevation_samples(route, samples)}
         return {
-            "status": "OK" if main else "NO_VERIFIED_ROUTE",
+            "status": "NO_RELIABLE_ROUTE" if lookahead_missing else ("OK" if main else "NO_VERIFIED_ROUTE"),
             "release_id": query.release_id, "target_time": target.isoformat(),
             "vehicle_profile_id": vehicle, "road_version": manifest["road_version"],
             "graph_version": manifest["graph_version"], "routing_aoi_version": manifest["routing_aoi_version"],
@@ -438,9 +458,12 @@ class ReleaseRoadService:
             "access_build_version": manifest["access_build_version"], "terrain_version": terrain_version,
             "routing_policy_id": manifest["routing_policy_id"], "run_mode": manifest["run_mode"],
             "route_selection_policy": _ROUTE_SELECTION_POLICY,
+            "policy_mode": query.policy_mode, "lookahead_hours": query.lookahead_hours,
+            "lookahead_missing": lookahead_missing, "excluded_direction_count": len(closed),
             "routing_basis": routing_basis,
             "origin": query.origin, "destination": query.destination,
             "freshness_deadline": manifest["freshness_deadline"].isoformat(),
             "is_stale": manifest["run_mode"] == "operational" and datetime.now(UTC) >= manifest["freshness_deadline"],
-            "risk_aware": main, "alternative": alternative, "alternative_reason": reason, "detour": detour,
+            "baseline": baseline, "risk_aware": main, "alternative": alternative,
+            "alternative_reason": reason, "detour": detour,
         }

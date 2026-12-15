@@ -1617,7 +1617,7 @@ class WeatherRuntime:
                 *plan.get("pdir_object_ids", ()),
                 *(str(outcome["object_id"]) for outcome in outcomes if outcome.get("object_id")),
             )))}
-        if plan["mode"] == "live":
+        if plan["mode"] in {"live", "ingest_manifest"}:
             progress = plan.get("now_progress")
             if progress is not None:
                 objects_by_asset = {
@@ -1643,7 +1643,7 @@ class WeatherRuntime:
                     },
                 }
             return {
-                "mode": "live", "watermarks_updated": 0, "now_progress": progress,
+                "mode": plan["mode"], "watermarks_updated": 0, "now_progress": progress,
                 "live_object_ids": list(dict.fromkeys((
                     *plan["existing_object_ids"],
                     *(str(outcome["object_id"]) for outcome in outcomes if outcome.get("object_id")),

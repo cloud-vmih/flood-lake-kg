@@ -5,8 +5,9 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter
 
-from flashflood_data.serving.impact.api import Identifier, Repository
+from flashflood_data.serving.impact.api import BasinId, Identifier, Repository
 from flashflood_data.serving.impact.repository import UnknownRelease
+from flashflood_data.serving.replay.series import replay_basin_series
 from flashflood_data.serving.trino import ServingUnavailable, TrinoTableMissing, sql_text
 from flashflood_data.shared.replay_contract import REPLAY_RAINFALL_POLICY
 
@@ -42,7 +43,7 @@ def replay_timeline(repository: Repository, replay_run_id: Identifier) -> dict:
     condition = "replay_run_id = " + sql_text(replay_run_id)
     try:
         runs = repository.trino.query(f"""
-            SELECT {_PROJECTION}, exposure_context FROM {_RUNS}
+            SELECT {_PROJECTION}, exposure_context, input_snapshot_refs FROM {_RUNS}
             WHERE {_PUBLISHED_REPLAY} AND {condition} LIMIT 2
         """, max_rows=2)
     except TrinoTableMissing as error:
@@ -73,4 +74,10 @@ def replay_timeline(repository: Repository, replay_run_id: Identifier) -> dict:
         for field in ("assessment_set_refs", "release_refs", "coverage_summary"):
             row[field] = json.loads(row[field])
     run["exposure_context"] = json.loads(run["exposure_context"])
+    run["input_snapshot_refs"] = json.loads(run["input_snapshot_refs"])
     return {"run": run, "slots": rows}
+
+
+@router.get("/{replay_run_id}/basins/{basin_id}")
+def replay_basin(repository: Repository, replay_run_id: Identifier, basin_id: BasinId) -> dict:
+    return replay_basin_series(repository, replay_timeline(repository, replay_run_id), basin_id)

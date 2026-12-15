@@ -1,0 +1,150 @@
+"""Read reviewed flood events and their evidence from audited Silver snapshots."""
+
+import json
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter
+
+from flashflood_data.serving.impact.api import BasinId, Identifier, Repository
+from flashflood_data.serving.impact.repository import UnknownRelease
+from flashflood_data.serving.replay.api import list_replays, replay_timeline
+from flashflood_data.serving.trino import ServingUnavailable, sql_text
+
+router = APIRouter(prefix="/api/v1/events")
+_EVENT = "silver.observed_flood_event"
+_BASIN = "silver.event_basin"
+_EVIDENCE = "silver.event_evidence"
+_MENTION = "silver.flood_event_mention"
+_DOCUMENT = "silver.source_document"
+
+
+def _pins(repository, job, tables):
+    rows = repository.trino.query(f"""
+        WITH builds AS (
+            SELECT p.pipeline_run_id FROM lakehouse.meta.pipeline_runs p
+            WHERE p.job_name = {sql_text(job)} AND p.status IN ('succeeded', 'succeeded_with_warning')
+              AND EXISTS (SELECT 1 FROM lakehouse.meta.table_snapshot_ref s
+                WHERE s.pipeline_run_id = p.pipeline_run_id AND s.role = 'output'
+                  AND s.table_name = {sql_text(tables[0])})
+            ORDER BY p.published_at DESC NULLS LAST LIMIT 1
+        )
+        SELECT table_name, iceberg_snapshot_id FROM lakehouse.meta.table_snapshot_ref
+        WHERE pipeline_run_id IN (SELECT pipeline_run_id FROM builds) AND role = 'output'
+          AND table_name IN ({', '.join(map(sql_text, tables))})
+    """, max_rows=len(tables))
+    pins = {row["table_name"]: int(row["iceberg_snapshot_id"]) for row in rows}
+    if pins.keys() != set(tables):
+        raise ServingUnavailable("Audited event data is unavailable")
+    return pins
+
+
+def _event_rows(repository, pins, basin_version, *, event_id=None, basin_id=None):
+    conditions = ["e.review_status = 'accepted'", "e.quality_status IN ('passed', 'warning')"]
+    if event_id:
+        conditions.append("e.flood_event_id = " + sql_text(event_id))
+    else:
+        conditions.append("e.is_current")
+    if basin_id:
+        conditions.append("b.basin_id = " + sql_text(basin_id))
+    return repository.trino.query(f"""
+        SELECT e.flood_event_id, e.event_revision, e.event_type,
+               to_iso8601(e.start_time) AS start_time, to_iso8601(e.end_time) AS end_time,
+               e.time_precision, e.admin_id, e.geometry_kind, e.footprint_verified,
+               e.casualties, e.affected_population, count(DISTINCT b.basin_id) AS basins
+        FROM lakehouse.{_EVENT} FOR VERSION AS OF {pins[_EVENT]} e
+        LEFT JOIN lakehouse.{_BASIN} FOR VERSION AS OF {pins[_BASIN]} b
+          ON e.flood_event_id = b.flood_event_id AND e.event_revision = b.event_revision
+          AND b.basin_version = {sql_text(basin_version)}
+        WHERE {' AND '.join(conditions)}
+        GROUP BY 1,2,3,4,5,6,7,8,9,10,11 ORDER BY start_time DESC NULLS LAST, e.event_revision DESC, e.flood_event_id
+        LIMIT 51
+    """, max_rows=51)
+
+
+@router.get("")
+def events(repository: Repository, scope_id: Identifier, basin_id: BasinId | None = None):
+    context = repository.basin_scope(scope_id)
+    version = context["basin_version"]
+    pins = _pins(repository, "silver_flood_events", (_EVENT, _BASIN, _EVIDENCE))
+    rows = _event_rows(repository, pins, version, basin_id=basin_id)
+    runs = defaultdict_runs(list_replays(repository, scope_id)["runs"])
+    for row in rows:
+        row["replay_runs"] = runs.get((row["flood_event_id"], row["event_revision"]), [])
+    return {"events": rows[:50], "truncated": len(rows) > 50}
+
+
+def defaultdict_runs(runs):
+    indexed = {}
+    for run in runs:
+        indexed.setdefault((run["flood_event_id"], run["event_revision"]), []).append(run["replay_run_id"])
+    return indexed
+
+
+def safe_source_url(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return None
+    return value if url.scheme in ("http", "https") and url.hostname and not url.username and not url.password else None
+
+
+def _source_evidence(row):
+    fields = row.pop("source_fields_json", None)
+    if row.pop("document_type") == "historical":
+        original = json.loads(fields or "{}").get("original_fields", {})
+        excerpt = (row["excerpt"] or "").split('{"original_fields":', 1)[0].strip()
+        source_name = original.get("Nguồn tin")
+        row["excerpt"] = excerpt
+        row["source_url"] = row["source_url"] or original.get("Link minh chứng")
+        if not row["title"] and isinstance(source_name, str):
+            row["title"] = source_name
+    row["source_url"] = safe_source_url(row["source_url"])
+    return row
+
+
+@router.get("/{event_id}")
+def event_detail(
+    repository: Repository, event_id: Identifier, scope_id: Identifier, replay_run_id: Identifier | None = None,
+):
+    if replay_run_id:
+        timeline = replay_timeline(repository, replay_run_id)["run"]
+        if timeline["flood_event_id"] != event_id or timeline["spatial_scope_id"] != scope_id:
+            raise UnknownRelease("Event does not belong to the replay")
+        pins = {item["table_name"]: int(item["iceberg_snapshot_id"]) for item in timeline["input_snapshot_refs"]}
+        version = timeline["exposure_context"]["basin_version"]
+        revision = timeline["event_revision"]
+    else:
+        version = repository.basin_scope(scope_id)["basin_version"]
+        pins = {
+            **_pins(repository, "silver_flood_events", (_EVENT, _BASIN, _EVIDENCE)),
+            **_pins(repository, "flood_event_mentions", (_MENTION, _DOCUMENT)),
+        }
+        revision = None
+    if not {_EVENT, _BASIN, _EVIDENCE, _MENTION, _DOCUMENT}.issubset(pins):
+        raise ServingUnavailable("Event evidence snapshots are unavailable")
+    rows = _event_rows(repository, pins, version, event_id=event_id)
+    event = next((row for row in rows if revision is None or revision == row["event_revision"]), None)
+    if event is None:
+        raise UnknownRelease("Reviewed event is unavailable")
+    condition = f"e.flood_event_id = {sql_text(event_id)} AND e.event_revision = {int(event['event_revision'])}"
+    evidence = repository.trino.query(f"""
+        SELECT e.evidence_role, e.match_confidence, m.place_text, m.time_text,
+               substr(m.evidence_text, 1, 700) AS excerpt, d.title, d.source_url,
+               d.document_type, d.source_fields_json,
+               to_iso8601(d.published_at) AS published_at
+        FROM lakehouse.{_EVIDENCE} FOR VERSION AS OF {pins[_EVIDENCE]} e
+        JOIN lakehouse.{_MENTION} FOR VERSION AS OF {pins[_MENTION]} m ON m.mention_id = e.mention_id
+        JOIN lakehouse.{_DOCUMENT} FOR VERSION AS OF {pins[_DOCUMENT]} d
+          ON m.document_id = d.document_id AND m.document_version = d.document_version
+        WHERE {condition}
+        ORDER BY e.match_confidence DESC, m.mention_id LIMIT 24
+    """, max_rows=24)
+    basins = repository.trino.query(f"""
+        SELECT e.basin_id, e.relation_type, e.confidence, e.footprint_verified, e.affected_area_km2
+        FROM lakehouse.{_BASIN} FOR VERSION AS OF {pins[_BASIN]} e
+        WHERE {condition} AND e.basin_version = {sql_text(version)}
+        ORDER BY e.confidence DESC, e.basin_id LIMIT 179
+    """, max_rows=179)
+    return {"event": event, "evidence": [_source_evidence(row) for row in evidence], "basins": basins}

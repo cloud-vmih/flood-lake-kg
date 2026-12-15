@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { ReplayRun, ReplayTimeline } from "../../api/client";
 
-export function ReplayControls({ timeline, runs, index, onIndex, onRun, loading, localTime }: {
+export function ReplayControls({ timeline, runs, index, onIndex, onRun, loading, localTime, playReset }: {
   timeline: ReplayTimeline;
   runs: ReplayRun[];
   index: number;
@@ -10,11 +10,14 @@ export function ReplayControls({ timeline, runs, index, onIndex, onRun, loading,
   onRun: (id: string) => void;
   loading: boolean;
   localTime: (stamp: string) => string;
+  playReset: number;
 }) {
   const [playing, setPlaying] = useState(false);
   const [delay, setDelay] = useState(2000);
   const last = timeline.slots.length - 1;
   const slot = timeline.slots[index];
+
+  useEffect(() => setPlaying(false), [playReset]);
 
   useEffect(() => {
     if (!playing || loading || index >= last) return;

@@ -51,6 +51,7 @@ def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions
             {"table_name": BASINS, "iceberg_snapshot_id": 20},
         ]),
         "assessment_set_ids": ["test-set"], "run_mode": "retrospective", "freshness_deadline": TARGET,
+        "target_times": [TARGET],
         **{key: "v1" for key in (
             "basin_version", "road_version", "graph_version", "routing_aoi_version",
             "routing_profile_version", "access_build_version",
@@ -91,6 +92,17 @@ def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions
     assert output["alternative"] is None
     assert output["detour"]["edge_ids"] == ["east", "reenter"]
     assert output["detour"]["priority_review_distance_m"] > output["risk_aware"]["priority_review_distance_m"]
+    assert "closed" not in output["baseline"]["edge_ids"]
+    assert output["baseline"]["comparison_context"] == "baseline"
+
+    strict = service.compare({**request, "policy_mode": "strict"})
+    assert strict["status"] == "NO_VERIFIED_ROUTE"
+    assert strict["baseline"]["edge_ids"] == output["baseline"]["edge_ids"]
+
+    future = service.compare({**request, "lookahead_hours": 1})
+    assert future["status"] == "NO_RELIABLE_ROUTE"
+    assert future["lookahead_missing"] == ["2025-07-26T19:00:00+00:00"]
+    assert future["risk_aware"] is None
 
     inbound = service.compare({**request, "origin": "b", "destination": "a"})
     assert inbound["status"] == "OK"

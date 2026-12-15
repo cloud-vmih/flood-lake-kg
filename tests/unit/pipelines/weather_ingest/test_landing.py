@@ -3,9 +3,11 @@ import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from flashflood_data.live.grid_receipts import load_receipt, restore_scoped, stage_receipt
 from flashflood_data.pipelines.static_landing.models import RegisteredBatch
 from flashflood_data.pipelines.weather_ingest.landing import WeatherLandingService
 from flashflood_data.pipelines.weather_ingest.lifecycle import ObjectLifecycleStore
@@ -165,6 +167,37 @@ def _service(object_store, inventory, meta, lifecycle_backend, retention_class="
         retention_class=retention_class,
         license_id="provider-terms",
     )
+
+
+def test_grid_receipt_handoff_reuses_canonical_raw_object_and_checks_checksum(tmp_path):
+    class DownloadStore(MemoryObjectStore):
+        def download(self, key, path):
+            path.write_bytes(self.data[key])
+
+    store = DownloadStore()
+    inventory = MemoryInventory()
+    service = _service(store, inventory, MemoryMeta(), MemoryLifecycleBackend())
+    runtime = SimpleNamespace(
+        object_store=store, landing_service=lambda: service, settings=SimpleNamespace(raw_bucket="raw"),
+        config=SimpleNamespace(source_id="pdir_now", source_version="v1",
+                               streams=[SimpleNamespace(product="pdir_now_hourly")]),
+    )
+    before = _scoped(tmp_path)
+    planned = before.planned.model_copy(update={"product": "pdir_now_hourly", "source_id": "pdir_now"})
+    scoped = before.model_copy(update={"planned": planned})
+    receipt = stage_receipt(runtime, "pdir_now", scoped, "collector-one")
+    duplicate = stage_receipt(runtime, "pdir_now", scoped, "collector-two")
+    assert duplicate.event() == receipt.event()
+    assert inventory.rows == {}
+
+    restored = restore_scoped(runtime, load_receipt(runtime, receipt.uri), tmp_path / "archive")
+    (landed,) = service.publish_many([restored], run_id="airflow")
+    assert landed.reused and landed.object_id == receipt.row.object_id
+    assert len(inventory.rows) == 1
+
+    store.data[receipt.row.object_uri.removeprefix("s3://")] = b"modified"
+    with pytest.raises(ValueError, match="checksum or size"):
+        restore_scoped(runtime, receipt, tmp_path / "corrupt")
 
 
 def test_publish_registers_dynamic_raw_payload_and_credential_free_manifest(tmp_path: Path) -> None:

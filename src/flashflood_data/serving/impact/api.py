@@ -1,6 +1,7 @@
 """HTTP endpoints for published basin assessments and map layers."""
 
 from datetime import UTC, datetime
+from enum import IntEnum
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -18,6 +19,12 @@ def get_repository(request: Request) -> ReleaseRepository:
 
 
 Repository = Annotated[ReleaseRepository, Depends(get_repository)]
+
+
+class AssessmentWindow(IntEnum):
+    ONE_HOUR = 1
+    THREE_HOURS = 3
+    SIX_HOURS = 6
 
 
 def _release_response(release: Release | None) -> dict:
@@ -47,6 +54,7 @@ def pinned_release(repository: Repository, release_id: Identifier) -> dict:
 @router.get("/map/layers/basins")
 def basin_map(
     repository: Repository, release_id: Identifier, target_time: AwareDatetime | None = None,
+    window_hours: AssessmentWindow = AssessmentWindow.THREE_HOURS,
 ) -> dict:
     release = repository.get(release_id)
     target = release.target(target_time)
@@ -55,7 +63,19 @@ def basin_map(
         "release_id": release.release_id,
         "target_time": target.isoformat(),
         "status": release.status_at(datetime.now(UTC)),
-        "features": repository.basin_map(release, target),
+        "window_hours": window_hours,
+        "features": repository.basin_map(release, target, window_hours),
+    }
+
+
+@router.get("/map/layers/basins/base")
+def basin_base(repository: Repository, scope_id: Identifier, reference_release_id: Identifier | None = None) -> dict:
+    release = repository.get(reference_release_id) if reference_release_id else None
+    context = repository.basin_scope(scope_id, release, geometry=True)
+    return {
+        "type": "FeatureCollection", "scope_id": scope_id,
+        "basin_version": context["basin_version"], "snapshot_id": str(context["snapshot_id"]),
+        "features": repository.basin_features(context["rows"]),
     }
 
 
