@@ -1,0 +1,31 @@
+contract_version: "2.0"
+source_id: gfs_surface
+source_version: noaa-gfs-ssrun-n768-v1
+provider: gfs_surface
+schedule: "20 4,10,16,22 * * *"
+aoi_path: dataset/harmonized/aoi/hydrological_aoi.geoparquet
+grid_scope_path: dataset/harmonized/aoi/vietnam_hydrological_aoi.geoparquet
+spatial_scope_name: sonla-l12-h1
+retention_class: transient_7d
+retention_days: 7
+parser_version: gfs-ssrun-gaussian-slice-v1
+license_id: noaa-nodd-public
+license_uri: https://registry.opendata.aws/noaa-gfs-bdp-pds/#license
+max_objects_per_run: 4
+backfill_max_objects_per_run: 4
+bronze_task_batch_size: 4
+streams:
+  - stream_id: surface_flux_cycle
+    product: noaa_gfs_surface_flux
+    start_at: 2026-12-13T18:00:00Z
+    archive_start_at: 2021-03-22T12:00:00Z
+    step_minutes: 360
+    chunk_minutes: 360
+    availability_lag_minutes: 240
+    variables: [surface_runoff]
+    media_type: application/x-grib2
+    filename_suffix: .grib2
+    endpoint: https://noaa-gfs-bdp-pds.s3.amazonaws.com
+    options:
+      forecast_hours: 12
+      grid_resolution_degrees: 0.1171875

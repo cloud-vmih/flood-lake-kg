@@ -83,6 +83,28 @@ def test_era5_deaccumulates_only_with_exact_previous_hour_and_aligned_cells() ->
     assert "normalization_previous_slice_id" in spark.query
 
 
+def test_era5_deaccumulation_uses_separate_precipitation_trace_tolerance() -> None:
+    spark = _Spark()
+    normalize_weather_slices(spark, _Frame(spark.views), CONFIG)
+
+    assert CONFIG.era5_precipitation_rounding_tolerance_mm == 0.00002
+    assert (
+        "CASE WHEN c.variable = 'total_precipitation' THEN -2e-08 ELSE -1e-9 END"
+    ) in spark.query
+    assert "v IS NULL OR previous_v IS NULL" in spark.query
+
+
+def test_gfs_runoff_preserves_resets_and_requires_same_cycle_and_revision() -> None:
+    spark = _Spark()
+    normalize_weather_slices(spark, _Frame(spark.views), CONFIG)
+
+    assert "c.source_id = 'gfs_surface'" in spark.query
+    assert "c.valid_time = c.window_start + INTERVAL 1 HOUR" in spark.query
+    assert "p.source_cycle_id = c.source_cycle_id AND p.model_run_time = c.model_run_time" in spark.query
+    assert "p.window_start = c.window_start AND p.value_kind = c.value_kind" in spark.query
+    assert "p.source_revision = c.source_revision" in spark.query
+
+
 def test_ifs_runoff_and_soil_layers_are_preserved_without_false_split() -> None:
     spark = _Spark()
     normalize_weather_slices(spark, _Frame(spark.views), CONFIG)

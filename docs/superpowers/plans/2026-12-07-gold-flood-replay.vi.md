@@ -1,6 +1,6 @@
 # Pipeline Gold Historical Replay
 
-**Mục tiêu.** Phát lại một sự kiện lũ Sơn La theo slot, dùng cùng kết quả assessment, tác động và định tuyến như Live. [Roadmap](2026-12-07-gold-serving-kg-rollout.vi.md) · [Contract Replay](../../schema_contract/data.md#historical-replay--run-và-slot-đề-xuất)
+**Mục tiêu.** Phát lại một sự kiện lũ Sơn La theo slot, dùng cùng kết quả assessment, tác động và định tuyến như Live. [Roadmap](2026-12-07-gold-serving-kg-rollout.vi.md) · [Contract Replay](../../schema_contract/data.md#historical-replay--run-và-slot)
 
 **Đầu vào.** `silver.observed_flood_event`, revision và evidence sự kiện, khoảng replay, bước slot, policy và snapshot ghi rõ dữ liệu dùng cho hồi cứu. **Đầu ra.** `gold.flood_replay_run` và `gold.flood_replay_slot` chứa refs tới assessment/release theo từng slot. `web/dashboard` mở slot để đọc bản đồ và gọi route theo release đó.
 

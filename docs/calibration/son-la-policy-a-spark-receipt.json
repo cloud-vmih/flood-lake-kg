@@ -1,0 +1,131 @@
+{
+  "artifact_sha256": "dadf3f1cc1c58346e1b4e1e6a4c2b35b8ec71417168bc167779b3c932f2111c3",
+  "build_signature": "309532c39d9057638bab10ce70e13ea4dd2e59028c8b6a3634a9927fda72e2b5",
+  "candidate_basin": [
+    {
+      "excess_mm": 0.9338000252084839,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "NOT_FLAGGED",
+      "runoff_mm": 0.1485243659558093,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T13:00:00+00:00"
+    },
+    {
+      "excess_mm": 1.1238730728232191,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "NOT_FLAGGED",
+      "runoff_mm": 0.1901216930943958,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T14:00:00+00:00"
+    },
+    {
+      "excess_mm": 1.2062524918974304,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "NOT_FLAGGED",
+      "runoff_mm": 0.21234071305099184,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T15:00:00+00:00"
+    },
+    {
+      "excess_mm": 1.2670825369492213,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "NOT_FLAGGED",
+      "runoff_mm": 0.2245715952747864,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T16:00:00+00:00"
+    },
+    {
+      "excess_mm": 1.6875513181760446,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "NOT_FLAGGED",
+      "runoff_mm": 0.30749960880894084,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T17:00:00+00:00"
+    },
+    {
+      "excess_mm": 2.2782666547379193,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "MONITOR",
+      "runoff_mm": 0.44226824848256385,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T18:00:00+00:00"
+    },
+    {
+      "excess_mm": 9.076395359032869,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "PRIORITY_REVIEW",
+      "runoff_mm": 6.551977851720178,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T19:00:00+00:00"
+    },
+    {
+      "excess_mm": 15.861206780328445,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "PRIORITY_REVIEW",
+      "runoff_mm": 11.386924183118598,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T20:00:00+00:00"
+    },
+    {
+      "excess_mm": 22.10438402133894,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "PRIORITY_REVIEW",
+      "runoff_mm": 14.636272750013731,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T21:00:00+00:00"
+    },
+    {
+      "excess_mm": 20.438177472864915,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "PRIORITY_REVIEW",
+      "runoff_mm": 10.100654672893207,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T22:00:00+00:00"
+    },
+    {
+      "excess_mm": 17.21696759983861,
+      "excess_threshold_mm": 1.8672144685736654,
+      "priority_level": "PRIORITY_REVIEW",
+      "runoff_mm": 7.035565572830064,
+      "runoff_threshold_mm": 0.7085649499751031,
+      "target": "2025-07-26T23:00:00+00:00"
+    }
+  ],
+  "candidate_basin_id": "4121027490",
+  "classification_status": "experimental",
+  "compute_checkpoint": {
+    "checksum": "75cc7bd1f84ed50e26d4832c03dc76fcf8e400ae5c0133947cc067574de3aefe",
+    "path": "gold-basin-assessment/309532c39d9057638bab10ce70e13ea4dd2e59028c8b6a3634a9927fda72e2b5/compute_assessment/637b69b6fad741cd924b2746f7a75521/assessments",
+    "row_count": 5907,
+    "schema_hash": "64363ed68c64c42f355935b992b16e76171df845603280e14d145c2c78cbb334"
+  },
+  "configuration_id": "scs-cn-multi-window-retrospective-v2-77e23f2e708cd308",
+  "data_status": {
+    "OK": 1871,
+    "PARTIAL": 98
+  },
+  "levels": {
+    "MONITOR": 137,
+    "NOT_FLAGGED": 1443,
+    "PRIORITY_REVIEW": 389
+  },
+  "output_status": "staging_only",
+  "pins": {
+    "silver.basin_curve_number": 6953583125825904357,
+    "silver.basin_weather_value": 3136145827116157398,
+    "silver.dim_basin": 8428447966213941176
+  },
+  "request": {
+    "as_of_time": "2026-12-09T11:33:54.170589Z",
+    "basin_ids": null,
+    "basin_version": "basin-0a49319fd6108824",
+    "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+    "end": "2025-07-27T00:00:00Z",
+    "reference_set_id": null,
+    "run_mode": "retrospective",
+    "start": "2025-07-26T13:00:00Z",
+    "warmup_start": "2025-07-19T13:00:00Z",
+    "weather_snapshot_id": 3136145827116157398
+  },
+  "version": "son-la-policy-a-441318d68d5be2ae-f1e3a4fb3380"
+}

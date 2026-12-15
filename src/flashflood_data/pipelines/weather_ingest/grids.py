@@ -87,6 +87,7 @@ class GridRegistration:
             "cell_index_by_grid_id": dict(self.cell_index_by_grid_id),
             "definition": {
                 name: getattr(self.definition, name) for name in GridDefinition.__dataclass_fields__
+                if getattr(self.definition, name) is not None
             },
         }
 
@@ -119,6 +120,14 @@ class _GridWriter(Protocol):
 
 def grid_definition_for_provider(provider: str, resolution: float) -> GridDefinition:
     """Return the approved global alignment for one weather provider."""
+    if provider == "gfs_surface":
+        step = 360.0 / 3072
+        if not math.isclose(resolution, step, abs_tol=1e-12):
+            raise ValueError("GFS surface flux requires the native N768 Gaussian grid")
+        return GridDefinition.create(
+            source_id=provider, resolution_x=step, resolution_y=step,
+            north=90.0, west=-step / 2, width=3072, height=1536, gaussian_order=768,
+        )
     if provider == "pdir_now":
         if not math.isclose(resolution, 0.04, abs_tol=1e-12):
             raise ValueError("PDIR-Now requires its native 0.04-degree grid")

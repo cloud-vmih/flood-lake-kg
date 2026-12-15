@@ -8,6 +8,7 @@ DAGS = {
     "era5_land_ingest.py": ("era5_land_ingest", "era5_land.yaml"),
     "ifs_ingest.py": ("ifs_ingest", "ifs.yaml"),
     "pdir_now_ingest.py": ("pdir_now_ingest", "pdir_now.yaml"),
+    "gfs_surface_ingest.py": ("gfs_surface_ingest", "gfs_surface.yaml"),
 }
 
 

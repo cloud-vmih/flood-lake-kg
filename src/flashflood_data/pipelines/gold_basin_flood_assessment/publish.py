@@ -13,24 +13,29 @@ from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, LessThanOrEqual
 
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
+    ASSESSMENT_SIGNALS,
     HOUR,
     JOB,
     OUTPUT,
+    REFERENCE,
     WINDOW_HOURS,
     AssessmentRequest,
     assessment_scope_id,
     canonical,
     digest,
+    has_complete_signals,
 )
+from flashflood_data.pipelines.gold_basin_flood_assessment.policy_a import apply_policy_a
+from flashflood_data.pipelines.gold_basin_flood_assessment.seasonal import SeasonalReferences
 from flashflood_data.shared.metadata.service import MetaRecorder
 from flashflood_data.shared.spark.audit import SparkAudit, SparkAuditRequest, SparkAuditSuccess
 from flashflood_data.shared.spark.models import PinnedSnapshot, PublishedSnapshot
+from flashflood_data.storage.iceberg import require_snapshot
 from flashflood_data.storage.iceberg_schemas import table_schema
 from flashflood_data.storage.iceberg_tables import IcebergTableStore
 
 _TABLE = tuple(OUTPUT.split("."))
 _SUCCESS = ("succeeded", "succeeded_with_warning")
-_SIGNALS = ("rainfall_mm", "excess_rainfall_mm", "runoff_mm")
 _HISTORY_CONTEXT = (
     "spatial_scope_id", "configuration_id", "run_mode", "assessment_type",
 )
@@ -57,12 +62,12 @@ def _candidate(row):
     cutoff = _timestamp(row.get("observation_cutoff"))
     if target is None or (cutoff is not None and cutoff > target):
         raise ValueError("Gold assessment time domain is invalid")
-    for signal in _SIGNALS:
+    for signal in ASSESSMENT_SIGNALS:
         value = row[signal]
         if value is not None and (not isfinite(value) or value < 0):
             raise ValueError(f"Gold assessment signal outside domain: {signal}")
-    available = sum(row[signal] is not None for signal in _SIGNALS)
-    status = "NO_DATA" if not available else "OK" if available == len(_SIGNALS) else "PARTIAL"
+    available = sum(row[signal] is not None for signal in ASSESSMENT_SIGNALS)
+    status = "NO_DATA" if not available else "OK" if available == len(ASSESSMENT_SIGNALS) else "PARTIAL"
     if row["data_status"] != status or row["quality_status"] not in {"passed", "warning"}:
         raise ValueError("Gold assessment status does not match signal availability")
     for name in ("cn_base", "cn_selected"):
@@ -91,9 +96,30 @@ def _plan_windows(plan) -> tuple[int, ...]:
     return tuple(plan.get("config", {}).get("window_hours", (WINDOW_HOURS,)))
 
 
-def prepare_sets(plan, candidates) -> tuple[AssessmentSet, ...]:
+def _rank_policy_results(rows):
+    groups = defaultdict(list)
+    for row in rows:
+        if row.get("ranking_ratio") is None:
+            continue
+        evidence = row["source_refs"]["classification"]
+        comparable = [
+            [signal, ref["source_profile"], ref["threshold"]["quantile"]]
+            for signal, ref in evidence["signals"].items()
+            if row["excess_ratio" if signal == "excess_rainfall_mm" else "runoff_ratio"] is not None
+        ]
+        groups[canonical(comparable)].append(row)
+    for group in groups.values():
+        for rank, row in enumerate(
+            sorted(group, key=lambda row: (-row["ranking_ratio"], row["basin_id"])), start=1,
+        ):
+            row["priority_rank"] = rank
+
+
+def prepare_sets(plan, candidates, *, thresholds=None, seasonal=None) -> tuple[AssessmentSet, ...]:
     """Hash the whole selected basin set, independently from order and snapshot metadata."""
     request = AssessmentRequest.model_validate(plan["request"])
+    if request.run_mode == "operational" and thresholds is not None and thresholds.validation_status == "experimental":
+        thresholds = None
     expected_basins = set(plan["basin_ids"])
     scope = assessment_scope_id(plan["basin_version"], expected_basins)
     expected_groups = {(target, window) for target in request.targets for window in _plan_windows(plan)}
@@ -109,6 +135,12 @@ def prepare_sets(plan, candidates) -> tuple[AssessmentSet, ...]:
             raise ValueError(f"duplicate Gold assessment candidate for {basin} at {target} ({window}h)")
         if selected["basin_version"] != plan["basin_version"]:
             raise ValueError("Gold assessment candidate uses a different basin version")
+        if seasonal is not None:
+            selected = seasonal.apply_rain(selected, request)
+        if (seasonal is not None or thresholds is not None) and window == WINDOW_HOURS:
+            selected = apply_policy_a(selected, plan, request, seasonal or thresholds, seasonal=seasonal is not None)
+            if threshold_ref := plan.get("classification_threshold_ref"):
+                selected["source_refs"]["classification"]["threshold_sha256"] = threshold_ref["sha256"]
         groups[target, window][basin] = selected
     if (
         not expected_basins
@@ -121,6 +153,7 @@ def prepare_sets(plan, candidates) -> tuple[AssessmentSet, ...]:
     batches = []
     for (target, window), by_basin in sorted(groups.items()):
         inputs = [by_basin[key] for key in sorted(by_basin)]
+        _rank_policy_results(inputs)
         revision = digest([plan["cn_build_version"], inputs])
         context = {
             "spatial_scope_id": scope,
@@ -149,9 +182,9 @@ def prepare_sets(plan, candidates) -> tuple[AssessmentSet, ...]:
                     "source_refs": canonical(row["source_refs"]),
                     "coverage_by_signal": canonical(row["coverage_by_signal"]),
                     "cn_fallback": row.get("cn_fallback", False),
-                    "priority_level": None,
-                    "priority_rank": None,
-                    "calibration_status": "uncalibrated",
+                    "priority_level": row.get("priority_level"),
+                    "priority_rank": row.get("priority_rank"),
+                    "calibration_status": row.get("calibration_status", "uncalibrated"),
                     "pipeline_run_id": set_id,
                 }
             )
@@ -193,12 +226,26 @@ def _quality(policy, set_id, snapshot_id, count, warnings, now):
 class AssessmentPublisher:
     """Commit new rows together, then record audit evidence for each set."""
 
-    def __init__(self, catalog, policy):
+    def __init__(self, catalog, policy, *, thresholds=None):
         self.catalog = catalog
         self.tables = IcebergTableStore(catalog)
         self.meta = MetaRecorder(self.tables)
         self.audit = SparkAudit(self.meta)
         self.policy = policy
+        self.thresholds = thresholds
+
+    def prepare(self, plan, candidates) -> tuple[AssessmentSet, ...]:
+        seasonal = None
+        if "seasonal_reference" in plan:
+            table = self.catalog.load_table(tuple(REFERENCE.split(".")))
+            snapshot = plan["pins"][REFERENCE]
+            require_snapshot(table, snapshot, REFERENCE)
+            rows = table.scan(
+                snapshot_id=snapshot,
+                row_filter=And(EqualTo("reference_set_id", plan["reference_set_id"]), In("basin_id", plan["basin_ids"])),
+            ).to_arrow().to_pylist()
+            seasonal = SeasonalReferences(plan, rows)
+        return prepare_sets(plan, candidates, thresholds=self.thresholds, seasonal=seasonal)
 
     def _published_runs(self, set_ids):
         if not set_ids:
@@ -313,13 +360,20 @@ class AssessmentPublisher:
             registry_rows=registry_rows,
         )
 
-    def publish_many(self, publications, *, orchestrator_run_id, registry_rows=()):
+    def publish_many(self, publications, *, orchestrator_run_id, registry_rows=(),
+                     require_complete_3h=False):
         """Publish all completed targets in one assessment context."""
         started = monotonic()
         prepared = [
             (batch, plan) for plan, candidates in publications
-            for batch in prepare_sets(plan, candidates)
+            for batch in self.prepare(plan, candidates)
         ]
+        if require_complete_3h:
+            eligible = {
+                batch.target for batch, _ in prepared if batch.window_hours == WINDOW_HOURS
+                and any(has_complete_signals(row) for row in batch.rows)
+            }
+            prepared = [(batch, plan) for batch, plan in prepared if batch.target in eligible]
         if not prepared:
             return {"status": "skipped", "sets": []}
         batches = [batch for batch, _ in prepared]
@@ -411,10 +465,16 @@ class AssessmentPublisher:
                         "scope_id": batch.rows[0]["spatial_scope_id"],
                         "is_full_scope": plan["is_full_scope"],
                         "configuration_id": plan["configuration_id"],
+                        **({"rainfall_source_policy": plan["rainfall_source_policy"]}
+                           if "rainfall_source_policy" in plan else {}),
+                        **({"classification_threshold_ref": plan["classification_threshold_ref"]}
+                           if plan.get("classification_threshold_ref") else {}),
                         **(
                             {"reference_set_id": plan["reference_set_id"]}
                             if plan.get("reference_set_id") else {}
                         ),
+                        **({"selection_end": plan["seasonal_reference"]["selection_end"]}
+                           if "seasonal_reference" in plan else {}),
                         **(
                             {"live_input_receipt": plan["live_input_receipt"]}
                             if "live_input_receipt" in plan else {}

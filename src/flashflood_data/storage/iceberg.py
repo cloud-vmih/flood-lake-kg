@@ -10,6 +10,7 @@ from pyiceberg.expressions import And, EqualTo, In, Or
 
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.shared.contracts import RegisteredBatch, SourceObjectRow
+from flashflood_data.shared.iceberg_maintenance import MANIFEST_MERGE_PROPERTY
 
 DEFAULT_TABLE_IDENTIFIER = ("meta", "source_objects")
 _IDENTITY_FIELDS = ("object_id", "checksum", "object_uri", "manifest_uri")
@@ -94,7 +95,10 @@ class SourceObjectInventory:
         self.table = self.catalog.create_table_if_not_exists(
             table_identifier,
             schema=source_objects_arrow_schema(),
-            properties={"format-version": "2", "write.format.default": "parquet"},
+            properties={
+                "format-version": "2", "write.format.default": "parquet",
+                MANIFEST_MERGE_PROPERTY: "true",
+            },
         )
 
     @staticmethod
@@ -146,13 +150,14 @@ class SourceObjectInventory:
         *,
         object_ids: Sequence[str] | None = None,
         valid_times: Sequence[str] | None = None,
+        products: Sequence[str] | None = None,
         snapshot_id: int | None = None,
         selected_fields: Sequence[str] | None = None,
     ) -> tuple[SourceObjectRow, ...]:
         """Discover verified raw objects eligible for source-specific Bronze parsing."""
         scan = self._available_objects_scan(
             source_id, object_ids=object_ids, valid_times=valid_times,
-            snapshot_id=snapshot_id, selected_fields=selected_fields,
+            products=products, snapshot_id=snapshot_id, selected_fields=selected_fields,
         )
         if scan is None:
             return ()
@@ -171,9 +176,20 @@ class SourceObjectInventory:
                     if row["source_id"] == source_id and row["status"] == "available":
                         yield SourceObjectRow.model_validate(row)
 
+    def available_weather_ids(self, source_id: str, products: Sequence[str]) -> tuple[str, ...]:
+        """Read the IDs for one DAG's products without loading Raw selection JSON."""
+        scan = self._available_objects_scan(
+            source_id, products=products, source_type="dynamic", selected_fields=("object_id",),
+        )
+        if scan is None:
+            return ()
+        return tuple(value for batch in scan.to_arrow_batch_reader() for value in batch[0].to_pylist())
+
     def _available_objects_scan(
         self, source_id: str, *, object_ids: Sequence[str] | None = None,
-        valid_times: Sequence[str] | None = None, snapshot_id: int | None = None,
+        valid_times: Sequence[str] | None = None, products: Sequence[str] | None = None,
+        source_type: str | None = None,
+        snapshot_id: int | None = None,
         selected_fields: Sequence[str] | None = None,
     ):
         requested_ids = tuple(dict.fromkeys(object_ids or ()))
@@ -185,6 +201,12 @@ class SourceObjectInventory:
         row_filter = And(
             EqualTo("source_id", source_id), EqualTo("status", "available")
         )
+        if products is not None:
+            if not products:
+                return None
+            row_filter = And(row_filter, In("product", products))
+        if source_type is not None:
+            row_filter = And(row_filter, EqualTo("source_type", source_type))
         selectors = []
         for field, values in (("object_id", requested_ids), ("valid_time", requested_times)):
             if not values:

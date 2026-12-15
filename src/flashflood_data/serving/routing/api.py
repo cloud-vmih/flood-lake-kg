@@ -1,10 +1,9 @@
 """Routing service over audited lakehouse scenarios."""
 
-import json
 from functools import lru_cache
 
 from pydantic import BaseModel, ConfigDict, Field
-from pyiceberg.expressions import And, EqualTo, In
+from pyiceberg.expressions import And, EqualTo
 
 from flashflood_data.pipelines.gold_road_accessibility.runtime import (
     DISRUPTION,
@@ -16,6 +15,7 @@ from flashflood_data.pipelines.gold_road_accessibility.runtime import (
     point_ref,
 )
 from flashflood_data.serving.routing.graph import Network
+from flashflood_data.serving.routing.terrain import RoadTerrain, elevation_samples, less_steep_route
 from flashflood_data.shared.spark.models import PinnedSnapshot
 
 
@@ -30,6 +30,7 @@ class RoutingService:
     def __init__(self, runtime=None):
         self.runtime = runtime or build_road_scenario_runtime()
         self._load = lru_cache(maxsize=2)(self._load_scenario)
+        self._terrain = lru_cache(maxsize=2)(self._load_terrain)
 
     def scenarios(self):
         output = []
@@ -52,6 +53,22 @@ class RoutingService:
                 road_conditions[(row["road_edge_id"], row["direction"])] = row
         network = Network(roads, points.values())
         return plan, pins, network, points, request, rows, road_conditions
+
+    def _load_terrain(self, scenario_id):
+        plan, pins, _, _, request, _, _ = self._load(scenario_id)
+        versions = set()
+        if TERRAIN in pins:
+            versions = {row["terrain_version"] for row in self.runtime.rows(
+                pins[PROFILE], And(
+                    EqualTo("road_version", plan["road_version"]),
+                    EqualTo("routing_profile_version", plan["routing_profile_version"]),
+                    EqualTo("vehicle_profile_id", request.vehicle_profile_id),
+                ), fields=("terrain_version",),
+            )}
+        return RoadTerrain(
+            self.runtime.rows, pins.get(TERRAIN), plan["road_version"],
+            versions.pop() if len(versions) == 1 else None,
+        )
 
     def points(self, scenario_id):
         _, _, _, points, _, rows, _ = self._load(scenario_id)
@@ -76,7 +93,7 @@ class RoutingService:
 
     def compare(self, body):
         query = RouteRequest.model_validate(body)
-        plan, pins, network, points, request, rows, conditions = self._load(query.scenario_id)
+        plan, _, network, points, request, rows, conditions = self._load(query.scenario_id)
         if query.origin not in points or query.destination not in points or query.origin == query.destination:
             raise ValueError("select two distinct road access points in this scenario")
         closed = {
@@ -88,7 +105,15 @@ class RoutingService:
             arc.key: conditions.get(arc.key, {}).get("risk_cost_multiplier", default_penalty)
             for outgoing in network.outgoing.values() for arc in outgoing
         }
-        result = network.compare(points[query.origin], points[query.destination], closed=closed, penalties=penalties)
+        multipliers = {key: row["travel_time_multiplier"] for key, row in conditions.items()}
+        start, end = points[query.origin], points[query.destination]
+        routing_options = {"closed": closed, "penalties": penalties, "travel_multipliers": multipliers}
+        result = network.compare(start, end, **routing_options)
+        terrain = self._terrain(query.scenario_id)
+        alternative, reason = less_steep_route(
+            network, start, end, result["risk_aware"], terrain, **routing_options,
+        )
+        result.update(alternative=alternative, alternative_reason=reason)
         if result["risk_aware"] is None:
             gateways = [point_ref(row) for row in rows if row["point_type"] == "external_gateway"]
             distance_to_gateway, _, _ = network.distances_to(gateways, closed=closed)
@@ -100,10 +125,12 @@ class RoutingService:
             "as_of": request.as_of.isoformat(), "target": (request.target or request.as_of).isoformat(),
             "accessibility": self.accessibility(query.scenario_id, query.origin),
         })
-        for name in ("shortest", "fastest", "risk_aware"):
+        route_names = ("shortest", "fastest", "risk_aware", "alternative")
+        samples = terrain.samples(result[name] for name in route_names)
+        for name in route_names:
             route = result[name]
             if route:
-                route["comparison_context"] = "scenario" if name == "risk_aware" else "baseline"
+                route["comparison_context"] = "scenario" if name in {"risk_aware", "alternative"} else "baseline"
                 route["closed_segments"] = [
                     {
                         **ref,
@@ -111,8 +138,13 @@ class RoutingService:
                     }
                     for ref in route["ordered_edge_refs"] if (ref["edge_id"], ref["direction"]) in closed
                 ]
+                route["reported_segments"] = [
+                    {**ref, "state": condition["passability_state"], "evidence_id": condition["evidence_id"]}
+                    for ref in route["ordered_edge_refs"]
+                    if (condition := conditions.get((ref["edge_id"], ref["direction"]), {})).get("evidence_id")
+                ]
                 route["unknown_passability_length_m"] = self._unknown_length(route, network, conditions)
-                route["terrain"] = self._summarize_terrain(route, plan, pins, request)
+                route["terrain"] = self._summarize_terrain(route, terrain, samples)
         return result
 
     @staticmethod
@@ -125,55 +157,6 @@ class RoutingService:
             ) == "unknown"
         )
 
-    def _summarize_terrain(self, route, plan, pins, request):
-        if TERRAIN not in pins or not route["edge_ids"]:
-            return None
-        edge_filter = In("road_edge_id", route["edge_ids"])
-        road_filter = EqualTo("road_version", plan["road_version"])
-        profiles = self.runtime.rows(pins[PROFILE], And(
-            road_filter, edge_filter,
-            EqualTo("routing_profile_version", plan["routing_profile_version"]),
-            EqualTo("vehicle_profile_id", request.vehicle_profile_id),
-        ), fields=("terrain_version",))
-        versions = {row["terrain_version"] for row in profiles}
-        if len(versions) != 1:
-            return None
-        rows = self.runtime.rows(pins[TERRAIN], And(
-            road_filter, edge_filter, EqualTo("terrain_version", versions.pop()),
-        ))
-        by_edge = {row["road_edge_id"]: row for row in rows}
-        covered_m = mountain_m = dem_m = traversed = 0.0
-        samples = []
-        for ref in route["ordered_edge_refs"]:
-            partial = abs(ref["to"] - ref["from"])
-            row = by_edge.get(ref["edge_id"])
-            if row is None:
-                # The profile has no terrain row for this traversed edge.
-                samples.extend(([traversed, None], [traversed + ref["length_m"], None]))
-                traversed += ref["length_m"]
-                continue
-            length = row["road_length_m"] * partial
-            # Clip continuous elevation samples exactly. Edge aggregate fractions are
-            # proportional approximations on artificial partial links.
-            if row["mountain_fraction"] is not None:
-                supported = length * row["mountain_coverage_fraction"]
-                covered_m += supported
-                mountain_m += supported * row["mountain_fraction"]
-            dem_m += length * row["dem_coverage_fraction"]
-            raw = row.get("profile_samples_json")
-            points = json.loads(raw) if raw else []
-            if ref["to"] < ref["from"]:
-                points = list(reversed(points))
-            for fraction, elevation in points:
-                if min(ref["from"], ref["to"]) <= fraction <= max(ref["from"], ref["to"]):
-                    samples.append([traversed + abs(fraction - ref["from"]) * row["road_length_m"], elevation])
-            if not raw:
-                samples.extend(([traversed, None], [traversed + length, None]))
-            traversed += length
-        total = route["length_m"]
-        return {
-            "mountain_fraction_of_covered": mountain_m / covered_m if covered_m else None,
-            "mountain_coverage_fraction": min(1.0, covered_m / total) if total else None,
-            "dem_coverage_fraction": min(1.0, dem_m / total) if total else None,
-            "profile_samples": samples,
-        }
+    @staticmethod
+    def _summarize_terrain(route, terrain, samples):
+        return {**terrain.summarize(route), "profile_samples": elevation_samples(route, samples)}

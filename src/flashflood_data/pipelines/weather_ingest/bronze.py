@@ -33,7 +33,7 @@ from flashflood_data.shared.quality import (
     quality_rows,
 )
 
-_SOURCES = frozenset({"gsmap", "era5_land", "ifs_openmeteo", "pdir_now"})
+_SOURCES = frozenset({"gsmap", "era5_land", "ifs_openmeteo", "pdir_now", "gfs_surface"})
 _PHASES = (
     "inventory_lookup",
     "source_grid_lookup",
@@ -129,6 +129,7 @@ class WeatherBronzeService:
     def _published(
         self, object_ids: tuple[str, ...], parser_version: str,
         *, snapshot_refs: dict[str, int | None] | None = None,
+        products: tuple[str, ...] | None = None,
     ) -> set[str]:
         if not object_ids:
             return set()
@@ -230,11 +231,9 @@ class WeatherBronzeService:
             return set()
         table.refresh()
         bronze_ids = tuple(sorted(candidates_with_published_runs))
-        expression = (
-            EqualTo("object_id", bronze_ids[0])
-            if len(bronze_ids) == 1
-            else In("object_id", bronze_ids)
-        )
+        expression = And(In("object_id", bronze_ids), EqualTo("parser_version", parser_version))
+        if products is not None:
+            expression = And(expression, In("source_product", products))
         rows = (
             table.scan(
                 row_filter=expression, selected_fields=("object_id", "parser_version"),
@@ -256,18 +255,23 @@ class WeatherBronzeService:
         *,
         parser_version: str,
         force_reprocess: bool = False,
+        products: tuple[str, ...] | None = None,
     ) -> tuple[str, ...]:
         if source_id not in _SOURCES:
             raise ValueError(f"unsupported dynamic weather source: {source_id}")
-        candidates = tuple(
-            row.object_id
-            for row in self.inventory.available_objects(source_id)
-            if row.source_type == "dynamic"
+        candidates = (
+            self.inventory.available_weather_ids(source_id, products) if products is not None else tuple(
+                row.object_id for row in self.inventory.available_objects(source_id)
+                if row.source_type == "dynamic"
+            )
         )
-        return self.unparsed_objects(candidates, parser_version, force_reprocess=force_reprocess)
+        return self.unparsed_objects(
+            candidates, parser_version, force_reprocess=force_reprocess, products=products,
+        )
 
     def unparsed_objects(
         self, candidates: tuple[str, ...], parser_version: str, *, force_reprocess: bool = False,
+        products: tuple[str, ...] | None = None,
     ) -> tuple[str, ...]:
         if not candidates:
             return ()
@@ -275,7 +279,7 @@ class WeatherBronzeService:
         candidates = tuple(item for item in candidates if item not in expired)
         if force_reprocess:
             return candidates
-        published = self._published(candidates, parser_version)
+        published = self._published(candidates, parser_version, products=products)
         return tuple(object_id for object_id in candidates if object_id not in published)
 
     def _parse_registered_object(

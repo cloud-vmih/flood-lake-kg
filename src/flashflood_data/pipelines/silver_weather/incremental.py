@@ -47,7 +47,7 @@ def _canonical(group):
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"invalid weather change group field {name}")
         row[name] = value
-    if row["source_id"] not in {"gsmap", "era5_land", "ifs_openmeteo", "pdir_now"}:
+    if row["source_id"] not in {"gsmap", "era5_land", "ifs_openmeteo", "pdir_now", "gfs_surface"}:
         raise ValueError("unsupported weather change source")
     for name in _TIMESTAMPS:
         value = group.get(name)
@@ -157,6 +157,9 @@ def delta_selectors(scope) -> list[dict]:
             if time.strftime("%Y-%m") != month:
                 continue
             anchor = time == _time(group["valid_time"])
+            if group["source_id"] == "gfs_surface" and time - _time(group["window_start"]) > _HOUR:
+                predecessor = _iso(time - _HOUR)
+                add({**group, "valid_time": predecessor, "window_end": predecessor}, False)
             if group["source_id"] == "era5_land" and group["variable"] in _ERA5_FLUX:
                 fields = {
                     key: group[key]
@@ -218,6 +221,10 @@ def filter_delta_slices(spark, weather, scope):
                 predicate &= f.col(field).isin(sorted({r[field] for r in rows}))
         pushdown |= predicate
     keys = (*_TEXT, *_TIMESTAMPS)
+    # A GFS predecessor has an exact cycle for differencing, but may be
+    # outside this month's set of changed anchors.
+    anchors = [_json(_canonical(group)) for group in scope["groups"]]
+    anchor_keys = {payload: sha256(payload.encode()).hexdigest() for payload in anchors}
     schema = ", ".join(f"{k} {'timestamp' if k in _TIMESTAMPS else 'string'}" for k in keys)
     schema += ", exact_model_run boolean, is_output boolean, anchor_key string"
     records = []
@@ -228,7 +235,7 @@ def filter_delta_slices(spark, weather, scope):
         )
         exact = "model_run_time" in row
         anchor_key = (
-            sha256(_json({k: row[k] for k in keys}).encode()).hexdigest() if exact else None
+            anchor_keys.get(_json({key: row[key] for key in keys})) if exact else None
         )
         records.append((*values, exact, row["is_output"], anchor_key))
     patterns = f.broadcast(spark.createDataFrame(records, schema)).alias("s")

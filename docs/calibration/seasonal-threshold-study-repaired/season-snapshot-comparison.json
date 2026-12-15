@@ -1,0 +1,596 @@
+{
+  "status": "experimental",
+  "scope": {
+    "basins": 179,
+    "reference_years": [
+      2022,
+      2023
+    ],
+    "selection_year": 2024,
+    "holdout_year": 2025,
+    "months": [
+      6,
+      7,
+      8,
+      9
+    ],
+    "timezone": "Asia/Ho_Chi_Minh",
+    "warmup_days": 7,
+    "original_context": {
+      "config": {
+        "contract_version": "v1",
+        "algorithm_version": "scs-cn-multi-window-retrospective-v2",
+        "policy_id": "gold-basin-flood-assessment-v1",
+        "dry_gap_hours": 6,
+        "retrospective_dry_gap": {
+          "hourly_max_mm": 0.2,
+          "total_max_mm": 0.8
+        },
+        "initial_abstraction_ratio": 0.2,
+        "minimum_weather_coverage": 0.8,
+        "minimum_cn_coverage": 0.95,
+        "allow_era5_precipitation_fallback": true,
+        "allow_pdir_now_fallback": true,
+        "window_hours": [
+          1,
+          3,
+          6
+        ],
+        "moisture_enabled": true,
+        "moisture_max_age_hours": 6
+      },
+      "configuration_id": "scs-cn-multi-window-retrospective-v2-77e23f2e708cd308",
+      "basin_version": "basin-0a49319fd6108824",
+      "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+      "weather_snapshot": 3136145827116157398,
+      "as_of_time": "2026-12-09T09:56:06Z",
+      "basin_snapshot": 8428447966213941176,
+      "cn_snapshot": 6953583125825904357
+    },
+    "refreshed_context": {
+      "config": {
+        "contract_version": "v1",
+        "algorithm_version": "scs-cn-multi-window-retrospective-v2",
+        "policy_id": "gold-basin-flood-assessment-v1",
+        "dry_gap_hours": 6,
+        "retrospective_dry_gap": {
+          "hourly_max_mm": 0.2,
+          "total_max_mm": 0.8
+        },
+        "initial_abstraction_ratio": 0.2,
+        "minimum_weather_coverage": 0.8,
+        "minimum_cn_coverage": 0.95,
+        "allow_era5_precipitation_fallback": true,
+        "allow_pdir_now_fallback": true,
+        "window_hours": [
+          1,
+          3,
+          6
+        ],
+        "moisture_enabled": false,
+        "moisture_max_age_hours": 6
+      },
+      "configuration_id": "scs-cn-multi-window-retrospective-v2-9935b1ba2ccb8553",
+      "basin_version": "basin-0a49319fd6108824",
+      "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+      "weather_snapshot": 7078671543843506352,
+      "as_of_time": "2026-12-09T09:56:06Z",
+      "cn_mode": "cn_ii",
+      "basin_snapshot": 8428447966213941176,
+      "cn_snapshot": 6953583125825904357
+    },
+    "repair_receipt_before_snapshot": 1806917826978458349
+  },
+  "weather_snapshot_lineage": {
+    "sql": "SELECT CAST(snapshot_id AS VARCHAR) AS snapshot_id, CAST(parent_id AS VARCHAR) AS parent_id, to_iso8601(committed_at) AS committed_at, operation, summary['app-name'] AS app_name FROM lakehouse.silver.\"basin_weather_value$snapshots\" WHERE committed_at BETWEEN from_iso8601_timestamp('2026-12-09T08:47:21Z') AND from_iso8601_timestamp('2026-12-10T07:05:58Z') ORDER BY committed_at",
+    "query_id": "20261211_101236_00027_y84kw",
+    "rows": [
+      {
+        "snapshot_id": "3136145827116157398",
+        "parent_id": "4419375869992840027",
+        "committed_at": "2026-12-09T08:47:21.038Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-6ba65bdb9a86bd9e1ae4ca2c"
+      },
+      {
+        "snapshot_id": "2590846837064184920",
+        "parent_id": "3136145827116157398",
+        "committed_at": "2026-12-09T09:18:38.011Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-cfe69b0909945eec285f4e6b"
+      },
+      {
+        "snapshot_id": "31336604891851596",
+        "parent_id": "2590846837064184920",
+        "committed_at": "2026-12-09T09:57:27.623Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-4b1b17187427ae6db51b8753"
+      },
+      {
+        "snapshot_id": "6165360246700697320",
+        "parent_id": "31336604891851596",
+        "committed_at": "2026-12-09T09:59:54.846Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-13455f4156654740942b46f2"
+      },
+      {
+        "snapshot_id": "7084545577594356457",
+        "parent_id": "6165360246700697320",
+        "committed_at": "2026-12-09T10:02:27.303Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-03b17b90195f714dd1724bda"
+      },
+      {
+        "snapshot_id": "7848945940981475089",
+        "parent_id": "7084545577594356457",
+        "committed_at": "2026-12-09T10:16:29.940Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-1c844ba15d29471c37e24835"
+      },
+      {
+        "snapshot_id": "5645455769665887536",
+        "parent_id": "7848945940981475089",
+        "committed_at": "2026-12-09T10:31:36.577Z",
+        "operation": "append",
+        "app_name": "silver-weather-delta-50b465d121ef04c57a9bddbe"
+      },
+      {
+        "snapshot_id": "159267299509173553",
+        "parent_id": "5645455769665887536",
+        "committed_at": "2026-12-09T10:46:25.095Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-299b6b00ea9301df0f8caf96"
+      },
+      {
+        "snapshot_id": "4640722853469572634",
+        "parent_id": "159267299509173553",
+        "committed_at": "2026-12-09T10:48:55.491Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-5a2d78fe2ad0ab76b0ec1d00"
+      },
+      {
+        "snapshot_id": "4024867477151408821",
+        "parent_id": "4640722853469572634",
+        "committed_at": "2026-12-09T11:01:45.513Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-5de6d0baefe61bf12dd7291a"
+      },
+      {
+        "snapshot_id": "4237680393093844186",
+        "parent_id": "4024867477151408821",
+        "committed_at": "2026-12-09T11:27:11.993Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-5549a29c5bcf66922da686cf"
+      },
+      {
+        "snapshot_id": "1806917826978458349",
+        "parent_id": "4237680393093844186",
+        "committed_at": "2026-12-09T11:48:53.085Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-b9640b5f9945578c9c6f0b3e"
+      },
+      {
+        "snapshot_id": "5771047445792972105",
+        "parent_id": "1806917826978458349",
+        "committed_at": "2026-12-10T05:40:32.261Z",
+        "operation": "overwrite",
+        "app_name": "silver-era5-rounding-f80320f8569900f252cead"
+      },
+      {
+        "snapshot_id": "6769895057957067186",
+        "parent_id": "5771047445792972105",
+        "committed_at": "2026-12-10T06:26:51.388Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-e0b3a4064b38e064d8ad8f73"
+      },
+      {
+        "snapshot_id": "997414714951196555",
+        "parent_id": "6769895057957067186",
+        "committed_at": "2026-12-10T06:29:48.056Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-a751f8045656ad54062f67f3"
+      },
+      {
+        "snapshot_id": "7171861049002898670",
+        "parent_id": "997414714951196555",
+        "committed_at": "2026-12-10T06:34:04.977Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-138fca0b152448681c747ae5"
+      },
+      {
+        "snapshot_id": "4603228979959747388",
+        "parent_id": "7171861049002898670",
+        "committed_at": "2026-12-10T06:50:53.835Z",
+        "operation": "overwrite",
+        "app_name": "silver-era5-rounding-52986ab8711c24a6fa8beb"
+      },
+      {
+        "snapshot_id": "6847402849156911377",
+        "parent_id": "4603228979959747388",
+        "committed_at": "2026-12-10T06:53:57.225Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-8b96056b6f6d1ba58005f404"
+      },
+      {
+        "snapshot_id": "1819666883877227326",
+        "parent_id": "6847402849156911377",
+        "committed_at": "2026-12-10T07:01:43.909Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-3ebd0d5a94b25db23f8886c7"
+      },
+      {
+        "snapshot_id": "7078671543843506352",
+        "parent_id": "1819666883877227326",
+        "committed_at": "2026-12-10T07:05:57.815Z",
+        "operation": "overwrite",
+        "app_name": "silver-weather-delta-aa3e549be088ab2b3f9ea313"
+      }
+    ]
+  },
+  "checkpoint": {
+    "basin_id": "4121027490",
+    "target_utc": "2022-06-25T12:00:00Z",
+    "eligible_source_query_id": "20261211_101024_00026_y84kw",
+    "eligible_source_available_at": "2026-11-27T08:23:45.000000Z",
+    "eligible_source_coverage": 1.0,
+    "original_rows": [
+      {
+        "window_hours": 1,
+        "rainfall": null,
+        "rain_profile": null
+      },
+      {
+        "window_hours": 3,
+        "rainfall": null,
+        "rain_profile": "[[\"era5_land\", \"reanalysis-era5-land\", \"regular-grid-660f1e4240e3ba60\"]]"
+      },
+      {
+        "window_hours": 6,
+        "rainfall": null,
+        "rain_profile": "[[\"era5_land\", \"reanalysis-era5-land\", \"regular-grid-660f1e4240e3ba60\"]]"
+      }
+    ],
+    "refreshed_rows": [
+      {
+        "window_hours": 1,
+        "rainfall": 1.579606182235217e-06,
+        "rain_profile": "[[\"era5_land\", \"reanalysis-era5-land\", \"regular-grid-660f1e4240e3ba60\"]]"
+      },
+      {
+        "window_hours": 3,
+        "rainfall": 0.38252692867922033,
+        "rain_profile": "[[\"era5_land\", \"reanalysis-era5-land\", \"regular-grid-660f1e4240e3ba60\"]]"
+      },
+      {
+        "window_hours": 6,
+        "rainfall": 0.7726759639356507,
+        "rain_profile": "[[\"era5_land\", \"reanalysis-era5-land\", \"regular-grid-660f1e4240e3ba60\"]]"
+      }
+    ]
+  },
+  "calibration_2024": {
+    "choices_before": {
+      "rainfall_1h": "pooled",
+      "rainfall_3h": "pooled",
+      "rainfall_6h": "pooled",
+      "policy_a_3h": "pooled"
+    },
+    "choices_after": {
+      "rainfall_1h": "pooled",
+      "rainfall_3h": "pooled",
+      "rainfall_6h": "pooled",
+      "policy_a_3h": "pooled"
+    },
+    "pooled_complete_coverage": {
+      "rainfall_1h": {
+        "before": 520409,
+        "after": 520409,
+        "before_fraction": 0.9929347162438563,
+        "after_fraction": 0.9929347162438563,
+        "old_total_targets": 524112,
+        "new_total_targets": 524112
+      },
+      "rainfall_3h": {
+        "before": 513631,
+        "after": 513631,
+        "before_fraction": 0.9800023659065238,
+        "after_fraction": 0.9800023659065238,
+        "old_total_targets": 524112,
+        "new_total_targets": 524112
+      },
+      "rainfall_6h": {
+        "before": 503987,
+        "after": 503987,
+        "before_fraction": 0.9616017187166102,
+        "after_fraction": 0.9616017187166102,
+        "old_total_targets": 524112,
+        "new_total_targets": 524112
+      },
+      "policy_a_3h": {
+        "before": 454182,
+        "after": 476826,
+        "before_fraction": 0.8665743199926733,
+        "after_fraction": 0.9097788258998076,
+        "old_total_targets": 524112,
+        "new_total_targets": 524112
+      }
+    }
+  },
+  "held_out_2025": {
+    "pooled_complete_coverage": {
+      "rainfall_1h": {
+        "before": 519560,
+        "after": 519560,
+        "before_fraction": 0.9913148334707086,
+        "after_fraction": 0.9913148334707086,
+        "old_total_targets": 524112,
+        "new_total_targets": 524112
+      },
+      "rainfall_3h": {
+        "before": 512060,
+        "after": 512060,
+        "before_fraction": 0.9770049149800043,
+        "after_fraction": 0.9770049149800043,
+        "old_total_targets": 524112,
+        "new_total_targets": 524112
+      },
+      "rainfall_6h": {
+        "before": 501917,
+        "after": 501917,
+        "before_fraction": 0.9576521812131759,
+        "after_fraction": 0.9576521812131759,
+        "old_total_targets": 524112,
+        "new_total_targets": 524112
+      },
+      "policy_a_3h": {
+        "before": 445758,
+        "after": 467439,
+        "before_fraction": 0.8505014195439142,
+        "after_fraction": 0.8918685319168422,
+        "old_total_targets": 524112,
+        "new_total_targets": 524112
+      }
+    },
+    "original_selection_digest": "f4404bb41fadf2f7d9ef89af67ad6842e013eadb92102dbb12d34aea661546a2",
+    "refreshed_selection_digest": "924288003128d84fa4eacfcb1d0be8e9e1b3170eb4895051669a0af3e2b5c7d4"
+  },
+  "pooled_thresholds": {
+    "rainfall_1h": {
+      "rainfall": {
+        "eligible_before": 179,
+        "eligible_after": 179,
+        "newly_eligible": 0,
+        "no_longer_eligible": 0,
+        "value_changed_on_common_contexts": 179,
+        "minimum_value_change_mm": -0.05586088682223611,
+        "maximum_value_change_mm": -3.0122955241296268e-06
+      }
+    },
+    "rainfall_3h": {
+      "rainfall": {
+        "eligible_before": 179,
+        "eligible_after": 179,
+        "newly_eligible": 0,
+        "no_longer_eligible": 0,
+        "value_changed_on_common_contexts": 179,
+        "minimum_value_change_mm": -0.26456752239386105,
+        "maximum_value_change_mm": -0.00034793979424030397
+      }
+    },
+    "rainfall_6h": {
+      "rainfall": {
+        "eligible_before": 179,
+        "eligible_after": 179,
+        "newly_eligible": 0,
+        "no_longer_eligible": 0,
+        "value_changed_on_common_contexts": 179,
+        "minimum_value_change_mm": -1.1104805894660998,
+        "maximum_value_change_mm": -0.0002453604401182474
+      }
+    },
+    "policy_a_3h": {
+      "excess": {
+        "eligible_before": 169,
+        "eligible_after": 178,
+        "newly_eligible": 9,
+        "no_longer_eligible": 0,
+        "value_changed_on_common_contexts": 169,
+        "minimum_value_change_mm": -0.08444257926833498,
+        "maximum_value_change_mm": 0.5630429105212369
+      },
+      "runoff": {
+        "eligible_before": 179,
+        "eligible_after": 179,
+        "newly_eligible": 0,
+        "no_longer_eligible": 0,
+        "value_changed_on_common_contexts": 0,
+        "minimum_value_change_mm": null,
+        "maximum_value_change_mm": null
+      }
+    }
+  },
+  "replay_extracted_row_field_changes": {
+    "2022": {
+      "1": {
+        "event_id": 930,
+        "excess": 0,
+        "excess_profile": 0,
+        "excess_start": 0,
+        "rain_profile": 349,
+        "rainfall": 513,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 1281
+      },
+      "3": {
+        "event_id": 1012,
+        "excess": 2944,
+        "excess_profile": 55,
+        "excess_start": 2418,
+        "rain_profile": 0,
+        "rainfall": 1416,
+        "runoff": 1,
+        "runoff_profile": 0,
+        "any_field": 3417
+      },
+      "6": {
+        "event_id": 1053,
+        "excess": 0,
+        "excess_profile": 0,
+        "excess_start": 0,
+        "rain_profile": 0,
+        "rainfall": 2757,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 3474
+      }
+    },
+    "2023": {
+      "1": {
+        "event_id": 6211,
+        "excess": 0,
+        "excess_profile": 0,
+        "excess_start": 0,
+        "rain_profile": 1477,
+        "rainfall": 2253,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 7985
+      },
+      "3": {
+        "event_id": 6651,
+        "excess": 14537,
+        "excess_profile": 44,
+        "excess_start": 12006,
+        "rain_profile": 44,
+        "rainfall": 5989,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 16575
+      },
+      "6": {
+        "event_id": 6816,
+        "excess": 0,
+        "excess_profile": 0,
+        "excess_start": 0,
+        "rain_profile": 0,
+        "rainfall": 11024,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 16714
+      }
+    },
+    "2024": {
+      "1": {
+        "event_id": 0,
+        "excess": 0,
+        "excess_profile": 0,
+        "excess_start": 0,
+        "rain_profile": 0,
+        "rainfall": 0,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 0
+      },
+      "3": {
+        "event_id": 0,
+        "excess": 0,
+        "excess_profile": 0,
+        "excess_start": 0,
+        "rain_profile": 0,
+        "rainfall": 0,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 0
+      },
+      "6": {
+        "event_id": 0,
+        "excess": 0,
+        "excess_profile": 0,
+        "excess_start": 0,
+        "rain_profile": 0,
+        "rainfall": 0,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 0
+      }
+    },
+    "2025": {
+      "1": {
+        "event_id": 0,
+        "excess": 0,
+        "excess_profile": 0,
+        "excess_start": 0,
+        "rain_profile": 0,
+        "rainfall": 0,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 0
+      },
+      "3": {
+        "event_id": 0,
+        "excess": 0,
+        "excess_profile": 0,
+        "excess_start": 0,
+        "rain_profile": 0,
+        "rainfall": 0,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 0
+      },
+      "6": {
+        "event_id": 0,
+        "excess": 0,
+        "excess_profile": 0,
+        "excess_start": 0,
+        "rain_profile": 0,
+        "rainfall": 0,
+        "runoff": 0,
+        "runoff_profile": 0,
+        "any_field": 0
+      }
+    }
+  },
+  "sha256": {
+    "original": {
+      "reports": {
+        "season-calibration-comparison.csv": "71d2f5eab77b7ef44d7e825a00bf30ede55d591a7703838176846b935b8d77b4",
+        "season-frozen-thresholds.json": "42566b625a47ef5aaf847481d7bd198b8a7241061e61fd343cc2b3193c08eb3c",
+        "season-held-out-comparison.csv": "5a2e529e04071090a03bf747f3a64a85798abdc261e15b4f230f71eb610b43d5",
+        "season-held-out.json": "e49a132e192ac04549efd9b02628dae8dfee27e82faa5e7204b7d573287f5747",
+        "season-selection.json": "a738dff5bb3dd73c8fea15ad3cbd6a1f15cf22ccbff8cb8634e872cfd7b752c1",
+        "season-thresholds-by-basin.csv": "e4adcf6e7d6f7f7296d60c155e5dd21181e859539a3a2e4f3bace2a0c86c5fae"
+      },
+      "staged_inputs": {
+        "season-2022.json": "f8f0b2b4707ab080aba83ecf965d641feb57422d1902fe42ed4d7fb07b16a626",
+        "season-2022.parquet": "b8a255ce965c23c6466b3c0d57fb4ef4beac632ac3b337c0a7677902a99a6725",
+        "season-2023.json": "37d456ceb68190f885f9b5cf6207ced02c3e5933f0cbdbdd8ca3d64b072f56db",
+        "season-2023.parquet": "98d9f839b506ad95452ff5999e10b9e94543e57dec559b3fa6c8ba9d60a61d1e",
+        "season-2024.json": "464540c294fbdc4d25384ae4d08e9a31d05ab475e5b2484db69d4f980009a179",
+        "season-2024.parquet": "774a41f3894610b465d61212a5e552c5a43114ff9f048eac61a6e39244429f9f",
+        "season-2025.json": "4e0bd470f8949dad5f4562898bdc0f1cdf952ced8c90a7e857b81c59c9ed2ba1",
+        "season-2025.parquet": "41acd3cbc0ab30c54411c5f860b86cb65efb88bf1f37491d5fb5686701dd48ba"
+      }
+    },
+    "refreshed": {
+      "reports": {
+        "season-calibration-comparison.csv": "5cda0d8fc79d885b6cd4048d49cc9ce83867289896669953f35e349859bf95b3",
+        "season-frozen-thresholds.json": "5253ce33a87318b7fc27774dcb41d3bb0641da018bfd234a98e8333d79f77bfc",
+        "season-held-out-comparison.csv": "25dfb7ae2d2dc9c62da1e809e947c43c6325af9fec107728993e7edfe403bcbb",
+        "season-held-out.json": "8908af8ecb3839610ed285d5ec50db454e987185abf8031aafb512d539b17838",
+        "season-selection.json": "030b37d5fb30d7ff7380d650e666fe736bf5e4ca3e1fdf6b7ac004ff2b2d48b7",
+        "season-thresholds-by-basin.csv": "5659938959dd08acdfdfc93439864261abb6060216fa06159271af2a31e36293"
+      },
+      "staged_inputs": {
+        "season-2022.json": "1cb4435c2a5981e3ab1409940d6499d5035275f795698c4a68f29804d34a1fc6",
+        "season-2022.parquet": "90f3c974c5855b89b0610246ca5f1aa8adf45ee511036d24674b07b2ab5854af",
+        "season-2023.json": "4ca004f7ce2848205393901ebe96fe59a8cbf572fdf14bef466dd36386fb64de",
+        "season-2023.parquet": "c120a1fb826e60e155b2344dc99cea53dc68a3d2941b7eee8bdda6c7c52f0e23",
+        "season-2024.json": "f6c0e7d28f65e09fa017a093a33ec9cf6ed9dcf578b6bd36ee615d01588c8e7a",
+        "season-2024.parquet": "774a41f3894610b465d61212a5e552c5a43114ff9f048eac61a6e39244429f9f",
+        "season-2025.json": "b2f115bc20bc67d248bda0a18f56191d04bd2967aa120ab01fb2f1a2b318d2d9",
+        "season-2025.parquet": "41acd3cbc0ab30c54411c5f860b86cb65efb88bf1f37491d5fb5686701dd48ba"
+      }
+    }
+  }
+}

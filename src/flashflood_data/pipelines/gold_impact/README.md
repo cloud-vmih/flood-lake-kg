@@ -38,11 +38,16 @@ Task chuyển tham chiếu có checksum qua Airflow. Dữ liệu trung gian nằ
 MinIO. Worker nội bộ thực hiện tính toán, ghi và kiểm snapshot, với một tác vụ đang
 xử lý và mặc định tối đa 3 GiB RAM (`GOLD_IMPACT_WORKER_MEMORY`). Log chi tiết xem bằng
 `docker compose logs gold-impact-worker`. Báo cáo `OPEN` cập nhật trạng thái hiện trường theo chiều; căn cứ né đường
-do các basin đóng góp vẫn giữ riêng. `avoid_levels` mặc định rỗng đến khi
-ngưỡng được kiểm chứng. Assessment chưa có mức ưu tiên sẽ tạo trạng thái
-`UNKNOWN` cho phần nguy cơ tương ứng. Khả năng tiếp cận vẫn có baseline để đối
-chiếu. Luồng hiện tại dùng phơi nhiễm theo lưu vực và quan hệ hạ lưu khi đủ căn
-cứ. Footprint ngập đã xác minh cần nguồn được audit trước khi đưa vào tính.
+do các basin đóng góp vẫn giữ riêng. Adapter `assessment.py` đưa các dòng
+CURRENT 3h về contract quyết định để Impact đọc. KG kiểm tra phơi nhiễm trực
+tiếp cho `MONITOR` và `PRIORITY_REVIEW`. Chỉ `PRIORITY_REVIEW` mở rộng thêm
+một bước hạ lưu. Policy đồ án `experimental_basin_exclusion_v1` cho phép
+Assessment `experimental` hoặc `validated` tham gia định tuyến khi dữ liệu
+và kết quả phân loại đều `OK`. Cả hai mức `MONITOR` và `PRIORITY_REVIEW`
+đều loại chiều đường giao basin. Policy `strict_basin_exclusion_v1` yêu cầu
+ngưỡng `validated`. Thiếu mapping hoặc kết quả `PARTIAL` vẫn giữ trạng thái
+`UNKNOWN` khi chưa có căn cứ khác. API đánh dấu tuyến đồ án với
+`routing_basis=experimental`. Khả năng tiếp cận có baseline để đối chiếu.
 
 ## Đọc kết quả
 
@@ -61,6 +66,11 @@ Ba đầu ra là `gold.basin_impact`, `gold.road_segment_impact` và
 `gold.release_settlement_accessibility`. Với bảng đường lưu thưa, cần kiểm tra
 khóa của cạnh, chiều và profile trong artifact `coverage_ref` khi không có dòng
 impact tương ứng. Đọc đúng `coverage_sha256` để xác nhận artifact.
+
+Endpoint `GET /api/v1/routing/release-road-states` ghim snapshot Gold trong
+manifest và đọc ngoại lệ theo batch qua Trino. Nó đối chiếu các khóa với graph
+và coverage trước khi phục dựng toàn bộ chiều đường của mỗi target và profile.
+Xem [ví dụ gọi API](../../../../docs/runbooks/road_routing_accessibility.md).
 
 Lịch operational mặc định tắt. Đặt `enable_operational_schedule: true` trong
 `config/pipelines/gold/impact.yaml` để nghe asset assessment, báo cáo đường và

@@ -1,0 +1,148 @@
+# Kiểm tra nguồn đầu vào cho đánh giá lũ live
+
+Gold Operational v3 đã kiểm tra với runoff GFS trong Silver. Kết quả cập
+nhật, cách chọn cycle và quy trình hiệu chỉnh P95 nằm trong
+[GFS SSRUN cho Gold Live](gfs-runoff-live.md).
+
+Live cần cùng nhóm kết quả với replay. P99 mưa dùng cho cửa sổ 1, 3 và 6 giờ.
+Policy A dùng P95 mưa dư SCS–CN và P95 runoff bề mặt ở cửa sổ CURRENT 3 giờ.
+Bản replay đã kiểm tra dùng CN II. Q33/Q67 cần thêm khi live chọn CN theo độ ẩm.
+
+## Phép thử Live ngày 14/12/2026
+
+Chọn giờ đích **10:00 Việt Nam** (`03:00Z`) với cutoff **12:10 Việt Nam**
+(`05:10Z`). Snapshot Weather `690719010064792465` đã được Silver audit lúc
+`05:06:46.813Z`. Assessment ghim thêm snapshot Basin `8428447966213941176`
+và Curve Number `6953583125825904357`. Khoảng đọc lùi bắt đầu tại
+`2026-12-12T03:00:00Z`.
+
+Spark kiểm đủ 179 basin và chọn 8.592 giá trị GSMaP NOW trong 48 giờ đọc lùi.
+Kết quả staging có 537 dòng. Mỗi cửa sổ có cùng độ phủ như sau.
+
+| Cửa sổ | Mưa | Mưa dư SCS–CN | Surface runoff | P99 mưa | Trạng thái |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 giờ | 179/179 | 178/179 | 0/179 | 0/179 | 179 `PARTIAL` |
+| 3 giờ | 179/179 | 178/179 | 0/179 | 0/179 | 179 `PARTIAL` |
+| 6 giờ | 179/179 | 178/179 | 0/179 | 0/179 | 179 `PARTIAL` |
+
+Basin `4121027110` thiếu CN II. Trên cùng giờ đích, toàn bộ số liệu mưa đến từ
+GSMaP NOW và đều có giá trị 0 mm trong các cửa sổ đã chọn. Đây là một lượt
+kiểm tra trên mẫu khô. Surface runoff ERA5-Land trong Silver dừng tại
+`2026-11-30T23:00:00Z`. Bronze có 144 cửa sổ runoff sau mốc Silver, tới
+`2026-12-07T23:00:00Z`. Phần Bronze đã có chỉ bù được lịch sử.
+Gold Reference hiện có các bộ hồi cứu. Assessment Operational chưa ghim bộ
+tham chiếu hoặc file ngưỡng Policy A.
+
+Lập kế hoạch mất 47,97 giây, chuẩn bị thời tiết mất 47,21 giây và tính
+Assessment mất 34,42 giây. Tổng lượt thử mất 129,61 giây từ lúc gọi planner
+đến lúc đọc kết quả staging. Phép đo kết thúc ở staging. API discovery Live
+trả `NO_DATA` với `release: null`. Để công bố cần runoff bề mặt cùng giờ
+và bộ ngưỡng Live khớp nguồn trước khi kiểm Impact và dashboard.
+
+Chạy lại bằng [live_shadow.py](../../tools/calibration/live_shadow.py).
+
+```bash
+docker compose exec -T -w /opt/flashflood airflow-scheduler \
+  python -m tools.calibration.live_shadow \
+  --target 2026-12-14T03:00:00Z --as-of 2026-12-14T05:10:00Z \
+  --weather-snapshot-id 690719010064792465
+```
+
+Build signature của lượt thử là
+`655d11dfdeb6f322a1e7132a6b6e1e18ae503c98ecf0b251c8963247fb79af85`.
+SHA-256 của checkpoint Assessment là
+`ee4615b22ee030cf983d1ed5eaa398c7adbc13a430a0740804b31ab2b2da5a4c`.
+
+### Đối chiếu GFS cho cùng cửa sổ 3 giờ
+
+Hai cycle NOAA GFS đều có `SSRUN` cho khoảng `00:00–03:00Z`. Tính hiệu các
+bản tích lũy đúng gốc của từng cycle rồi giao lưới với cùng snapshot basin
+cho kết quả đạt ngưỡng phủ 80% ở **179/179 basin**. Độ phủ thấp nhất xấp xỉ
+100%. Runoff của cả hai mẫu nằm trong khoảng 0–0,000369 mm.
+
+| Cycle UTC | Lead dùng để tính | Mốc muộn nhất của index NOAA | Đối chiếu hạn `03:15Z` |
+| --- | --- | --- | --- |
+| 13/12 18:00 | f007–f009 | 13/12 21:36:51Z | Kịp |
+| 14/12 00:00 | f001–f003 | 14/12 03:48:55Z | Trễ 33 phút 55 giây |
+
+Thời điểm trên lấy từ `Last-Modified` của index trong kho NOAA. Phép thử
+đọc dải byte từ kho và tính riêng để đánh giá nguồn. Đây là căn cứ chọn
+**cycle mới nhất có đủ bước đã khả dụng trước cutoff** cho Gold. [Index f008 của cycle 18Z](https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261213/18/atmos/gfs.t18z.sfluxgrbf008.grib2.idx) · [Index f003 của cycle 00Z](https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261214/00/atmos/gfs.t00z.sfluxgrbf003.grib2.idx)
+
+```bash
+.venv/bin/python -m tools.calibration.pilot_gfs_basin_runoff \
+  --cycle 2026-12-13T18:00:00Z --forecast-hour 9
+.venv/bin/python -m tools.calibration.pilot_gfs_basin_runoff \
+  --cycle 2026-12-14T00:00:00Z --forecast-hour 3
+```
+
+## Kiểm tra mưa PDIR-Now
+
+Run `pdir_live_calibration_pilot_20250726` tải đủ 12 file PDIR-Now từ `2025-07-26T12:00:00Z`
+đến `2025-07-27T00:00:00Z` và đã ghi 12 cửa sổ Bronze. Trino xác nhận Silver có
+2.148 dòng hợp lệ trên 179 basin qua 12 giờ. Tại giờ đích `2025-07-26T19:00:00Z`,
+cả 179 basin đủ mưa ba giờ và tổng mưa basin lớn nhất là 17,515 mm.
+Dữ liệu backfill có
+`available_at` theo ngày hệ thống thực sự nhận file. Dùng các bản ghi này để
+hiệu chỉnh theo lịch sử sản phẩm. Dùng bằng chứng phát hành riêng để đánh giá
+độ trễ trong một phép thử operational as-of. [Kho giờ CHRS](https://persiann.eng.uci.edu/CHRSdata/PDIRNow/PDIRNow1hourly/)
+
+## Mẫu runoff và độ ẩm NOAA GFS
+
+ERA5-Land trong lần đối chiếu trước cung cấp `surface_runoff` đến cuối tháng
+11/2026. IFS Open-Meteo ánh xạ `runoff` sang tham số ECMWF `ro`, gồm dòng
+chảy bề mặt và thoát nước tầng sâu. Nếu dùng cho một chỉ số riêng thì phải
+hiệu chỉnh riêng. [Ánh xạ Open-Meteo](https://github.com/open-meteo/open-meteo/blob/main/Sources/App/Ecmwf/EcmwfVariable.swift) · [Định nghĩa `ro` của ECMWF](https://confluence.ecmwf.int/pages/viewpage.action?pageId=371034720)
+
+Hai cycle GFS đọc được `SSRUN` (`paramId=260175`, kg/m²) và `SOILW` 0–10 cm
+(`paramId=260185`, m³/m³) từ file `sfluxgrb`. Mỗi trường có 304 giá trị
+hợp lệ trong 306 tâm ô nằm trong bounding box thủy văn Sơn La. Đây là kiểm
+tra ô lưới. Độ phủ theo diện tích của 179 basin cần đo khi tính trọng số.
+[Inventory NOAA](https://www.nco.ncep.noaa.gov/pmb/products/gfs/gfs.t00z.sfluxgrbf003.grib2.shtml) · [Kho dữ liệu NOAA](https://registry.opendata.aws/noaa-gfs-bdp-pds/)
+
+| Cycle UTC | Khoảng SSRUN | Min/max runoff trong bbox | Min/max `SOILW` tại cuối khoảng | Thời điểm `Last-Modified` của index |
+| --- | --- | --- | --- | --- |
+| 26/07/2025 12:00 | 12:00–15:00 | 0–2,432 kg/m² | 0,297–0,428 | 15:34:59 UTC |
+| 11/12/2026 00:00 | 00:00–03:00 | 0–0 kg/m² | 0,151–0,336 | 03:33:54 UTC |
+
+Kiểm tra cycle lịch sử cho thấy các forecast hour 1–6 cộng dồn từ đầu cycle.
+Forecast hour 7–9 cộng dồn từ forecast hour 6. Công thức phải dựa trên
+`stepRange` từng record. Ở ô có đủ dữ liệu, lấy hiệu hai record liên tiếp
+cùng gốc tích lũy. Khi record biểu diễn trực tiếp một giờ, dùng giá trị của
+khoảng đó. Giữ thiếu nếu thiếu record trước hoặc chỉ số giờ hiệu lực lệch.
+Giữ riêng `cycle`, `valid_time`, giờ quan sát khả dụng tại ingest và bằng chứng
+object từ nhà cung cấp. `Last-Modified` của index ghi thời gian lưu trữ phía
+nhà cung cấp. Giữ dấu thời gian này riêng với thời điểm hệ thống nhận file.
+
+Chạy lại bộ kiểm tra từ thư mục project bằng môi trường có `eccodes`. Script
+đọc `.idx` rồi tải đúng từng bản ghi cần thiết bằng HTTP Range.
+
+```bash
+.venv/bin/python -m tools.calibration.probe_noaa_surface_flux 2025-07-26T12:00:00Z \
+  --forecast-hour 1 --forecast-hour 2 --forecast-hour 3 --forecast-hour 6
+.venv/bin/python -m tools.calibration.probe_noaa_surface_flux 2026-12-11T00:00:00Z \
+  --forecast-hour 3
+.venv/bin/python -m tools.calibration.pilot_gfs_basin_runoff
+```
+
+Script cuối đọc geometry từ snapshot Basin `8428447966213941176` qua Trino.
+Nó tính SSRUN cho 16:00–19:00 UTC ngày 26/07/2025 từ các record
+`0–4`, `0–5`, `0–6` và `6–7` của cycle 12 UTC. Sau khi giao cell Gaussian
+với diện tích basin trong EPSG:32648, cả 179 basin đạt độ phủ xấp xỉ 100%.
+Runoff trung bình diện tích theo basin nằm trong khoảng 0–0,930 mm. Đây là
+giá trị dự báo dùng cho một mẫu kiểm tra kỹ thuật. Việc đối chiếu với ERA5-Land
+và hiệu chỉnh trên các đợt giữ riêng vẫn cần thực hiện trước khi dùng ngưỡng.
+
+## Đưa nguồn mới vào luồng live
+
+1. Lấy `SSRUN` và `SOILW` theo cycle, giữ khoảng gốc từ GRIB và cắt AOI.
+   Dựng cell theo tọa độ lưới Gaussian, tính giao diện tích với từng basin,
+   rồi kiểm độ phủ và số basin đủ cả cửa sổ tại thời điểm khả dụng.
+2. Hiệu chỉnh P99 và mưa dư theo nguồn mưa PDIR-Now. Hiệu chỉnh runoff theo
+   GFS `SSRUN` sau chuẩn hóa, ghim đúng cách chọn cycle. Giữ phần `SOILW`
+   0–10 cm độc lập với ngưỡng ẩm ERA5-Land 0–7 cm. Nếu chọn dùng CN động,
+   tính Q33/Q67 trên đúng nguồn và độ sâu cùng cách lấy mẫu trước mưa.
+3. Kiểm thử trên các đợt giữ riêng, công bố bộ tham chiếu operational có
+   phiên bản và ghim trong Assessment. Kiểm chứng kết quả CURRENT 3 giờ
+   trong Impact trước khi bật lịch. Kết quả từ hai mẫu NOAA chỉ xác nhận
+   khả năng truy cập và giải mã, nên lịch Gold live đang giữ trạng thái tắt.

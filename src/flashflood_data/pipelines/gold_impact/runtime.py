@@ -16,7 +16,12 @@ from pyiceberg.expressions import And, EqualTo, In
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.gold_impact.accessibility import build_accessibility
-from flashflood_data.pipelines.gold_impact.exposure import build_basin_impacts
+from flashflood_data.pipelines.gold_impact.assessment import (
+    ASSESSMENT,
+    DECISION_FIELDS,
+    current_assessment,
+)
+from flashflood_data.pipelines.gold_impact.exposure import build_basin_impacts, classify_assessment
 from flashflood_data.pipelines.gold_impact.inputs import ImpactInputs
 from flashflood_data.pipelines.gold_impact.models import (
     ACCESSIBILITY,
@@ -40,10 +45,10 @@ from flashflood_data.pipelines.gold_road_accessibility.runtime import make_roads
 from flashflood_data.pipelines.knowledge_graph.repository import GraphRepository
 from flashflood_data.shared.metadata.registry import load_dataset_registry
 from flashflood_data.shared.quality import load_quality_policy
+from flashflood_data.shared.routing_policy import EXPERIMENTAL_BASIN_EXCLUSION
 from flashflood_data.storage.iceberg import load_polaris_catalog
 from flashflood_data.storage.object_store import PyArrowS3ObjectStore
 
-ASSESSMENT = "gold.basin_flood_assessment"
 BASINS = "silver.dim_basin"
 ROAD = "silver.dim_road_edge"
 PROFILE = "silver.road_edge_travel_profile"
@@ -169,9 +174,14 @@ class ImpactRuntime:
         }
         road_filter = EqualTo("road_version", plan.road_version)
         basin_filter = EqualTo("basin_version", plan.basin_version)
-        assessment = read(document, ASSESSMENT, row_filter=In(
-            "assessment_set_id", plan.assessment_set_ids,
-        ))
+        assessment = [
+            current_assessment(
+                row, allow_experimental_routing=policy.routing_policy_id == EXPERIMENTAL_BASIN_EXCLUSION,
+            )
+            for row in read(document, ASSESSMENT, row_filter=In(
+                "assessment_set_id", plan.assessment_set_ids,
+            ), selected_fields=DECISION_FIELDS)
+        ]
         basin_ids = sorted({key[1] for key in plan.expected_basin_keys})
         basin_shapes = _geometry_by_id(read(document, BASINS, row_filter=basin_filter,
             selected_fields=("basin_id", "geometry_wkb", "crs")), "basin_id")
@@ -211,17 +221,25 @@ class ImpactRuntime:
                     "graph_keys": [], "covered_keys": []}
         for target in plan.target_times:
             target_rows = [row for row in assessment if row["target_time"] == target]
-            if {row["basin_id"] for row in target_rows} != set(basin_ids):
+            if (
+                len(target_rows) != len(basin_ids)
+                or {row["basin_id"] for row in target_rows} != set(basin_ids)
+                or any(row["basin_version"] != plan.basin_version for row in target_rows)
+            ):
                 raise ValueError("Pinned Gold assessment does not cover the release basin scope")
-            flagged = sorted(row["basin_id"] for row in target_rows if row["priority_level"]
-                             in {"PRIORITY_REVIEW", "MONITOR"})
+            flagged = sorted(row["basin_id"] for row in target_rows
+                             if classify_assessment(row) == "POTENTIAL_EXPOSURE")
+            downstream_review = sorted(row["basin_id"] for row in target_rows
+                                       if row["priority_level"] == "PRIORITY_REVIEW")
             related = _batched_query(
                 lambda keys: kg.related_entities(plan.graph_version, keys),
                 flagged, self.config.kg_batch_size,
             )
             downstream = _batched_query(
-                lambda keys: kg.downstream_entities(plan.graph_version, keys, policy.downstream_max_hops),
-                flagged, self.config.kg_batch_size,
+                lambda keys: kg.downstream_entities(
+                    plan.graph_version, keys, policy.downstream_max_hops,
+                ),
+                downstream_review, self.config.kg_batch_size,
             )
             outputs[BASIN_IMPACT].extend(build_basin_impacts(
                 release_id=plan.release_id, target_time=target, basin_version=plan.basin_version,

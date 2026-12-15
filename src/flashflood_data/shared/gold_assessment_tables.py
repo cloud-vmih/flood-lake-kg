@@ -30,8 +30,8 @@ GOLD_ASSESSMENT_SCHEMAS = {
         rainfall_mm double ?
         excess_rainfall_mm double ?
         runoff_mm double ?
-        excess_threshold_mm double ?
-        runoff_threshold_mm double ?
+        excess_threshold_ref_id string ?
+        runoff_threshold_ref_id string ?
         excess_ratio double ?
         runoff_ratio double ?
         ranking_ratio double ?

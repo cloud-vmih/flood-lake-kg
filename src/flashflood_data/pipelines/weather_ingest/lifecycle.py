@@ -1,6 +1,6 @@
 """Guarded lifecycle transitions for transient dynamic Raw objects."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -26,6 +26,18 @@ def _utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         raise ValueError("lifecycle timestamps must be timezone-aware")
     return value.astimezone(UTC)
+
+
+def _can_expire(row: ObjectLifecycleRow, now: datetime) -> bool:
+    return (
+        row.retention_class == "transient_7d"
+        and row.storage_status != "expired"
+        and row.expires_at is not None
+        and row.expires_at <= now
+        and row.bronze_snapshot_id is not None
+        and row.quality_status in {"passed", "warning"}
+        and bool(row.lineage_edge_id)
+    )
 
 
 class ObjectLifecycleStore:
@@ -210,38 +222,42 @@ class ObjectLifecycleStore:
             }
         )
 
-    def eligible(self, now: datetime) -> tuple[ObjectLifecycleRow, ...]:
-        """Return and mark transient rows whose time and Bronze evidence gates pass."""
+    def expiry_candidates(self, now: datetime) -> tuple[str, ...]:
+        """Read expired-retention candidates before resolving their owning source."""
         now = _utc(now)
         candidates = self.store.get_keyed_rows(self.IDENTIFIER, {"retention_class": "transient_7d"})
-        eligible: list[ObjectLifecycleRow] = []
-        for document in candidates:
-            row = ObjectLifecycleRow.model_validate(document)
-            if (
-                row.storage_status == "expired"
-                or row.expires_at is None
-                or row.expires_at > now
-                or row.bronze_snapshot_id is None
-                or row.quality_status not in {"passed", "warning"}
-                or not row.lineage_edge_id
-            ):
-                continue
-            marked = row.model_copy(
-                update={
-                    "storage_status": "eligible_for_expiry",
-                    "last_checked_at": now,
-                    "reason": None,
-                }
-            )
-            self._save(marked)
-            eligible.append(marked)
-        return tuple(sorted(eligible, key=lambda item: item.object_id))
+        rows = (ObjectLifecycleRow.model_validate(document) for document in candidates)
+        return tuple(sorted(row.object_id for row in rows if _can_expire(row, now)))
+
+    def mark_eligible(self, object_ids: Sequence[str], now: datetime) -> tuple[str, ...]:
+        """Persist the first expiry attempt for a source's candidates in one write."""
+        if not object_ids:
+            return ()
+        checked_at = _utc(now)
+        documents = self.store.get_meta_rows(self.IDENTIFIER, "object_id", object_ids)
+        candidates = [ObjectLifecycleRow.model_validate(document) for document in documents]
+        eligible = [row for row in candidates if _can_expire(row, checked_at)]
+        rows = [
+            row.model_copy(update={
+                "storage_status": "eligible_for_expiry",
+                "last_checked_at": checked_at,
+                "reason": None,
+            }).model_dump(mode="python")
+            for row in eligible
+            if row.storage_status == "available"
+        ]
+        if rows:
+            self.store.upsert_meta_rows(self.IDENTIFIER, self.KEY_FIELDS, rows)
+        return tuple(sorted(row.object_id for row in eligible))
 
     def expired_object_ids(self, object_ids) -> set[str]:
         """Return candidate IDs whose Raw payload has already been deleted."""
         requested = set(map(str, object_ids))
         if not requested:
             return set()
+        if len(requested) <= 512:
+            rows = self.store.get_meta_rows(self.IDENTIFIER, "object_id", sorted(requested))
+            return {str(row["object_id"]) for row in rows if row["storage_status"] == "expired"}
         rows = self.store.get_keyed_rows(self.IDENTIFIER, {"storage_status": "expired"})
         return {str(row["object_id"]) for row in rows if str(row["object_id"]) in requested}
 
@@ -249,36 +265,24 @@ class ObjectLifecycleStore:
         row = self.store.get_meta_row(self.IDENTIFIER, {"object_id": object_id})
         return row is not None and row["storage_status"] == "expired"
 
-    def mark_expired(self, object_id: str, deleted_at: datetime) -> int:
-        """Confirm the Raw payload is absent after a successful object-store delete."""
-        current = self._load(object_id)
-        if current.storage_status not in {"eligible_for_expiry", "delete_failed"}:
-            raise ValueError("object is not eligible for expiry")
-        deleted_at = _utc(deleted_at)
-        return self._save(
-            current.model_copy(
-                update={
-                    "storage_status": "expired",
-                    "deleted_at": deleted_at,
-                    "last_checked_at": deleted_at,
-                    "reason": None,
-                }
-            )
-        )
-
-    def mark_delete_failed(self, object_id: str, checked_at: datetime, reason: str) -> int:
-        """Record a retryable deletion failure without dropping Bronze evidence."""
-        current = self._load(object_id)
-        if current.storage_status not in {"eligible_for_expiry", "delete_failed"}:
-            raise ValueError("object is not eligible for deletion")
-        if not reason:
-            raise ValueError("delete failure requires a reason")
-        return self._save(
-            current.model_copy(
-                update={
-                    "storage_status": "delete_failed",
-                    "last_checked_at": _utc(checked_at),
-                    "reason": reason,
-                }
-            )
-        )
+    def record_expiry_results(self, outcomes: Mapping[str, str | None], now: datetime) -> None:
+        """Commit confirmed deletions and retryable failures together."""
+        if not outcomes:
+            return
+        checked_at = _utc(now)
+        documents = self.store.get_meta_rows(self.IDENTIFIER, "object_id", tuple(outcomes))
+        current_rows = {
+            row["object_id"]: ObjectLifecycleRow.model_validate(row) for row in documents
+        }
+        rows = []
+        for object_id, reason in outcomes.items():
+            current = current_rows[object_id]
+            if current.storage_status not in {"eligible_for_expiry", "delete_failed"}:
+                raise ValueError("object is not eligible for expiry")
+            rows.append(current.model_copy(update={
+                "storage_status": "expired" if reason is None else "delete_failed",
+                "deleted_at": checked_at if reason is None else None,
+                "last_checked_at": checked_at,
+                "reason": reason,
+            }).model_dump(mode="python"))
+        self.store.upsert_meta_rows(self.IDENTIFIER, self.KEY_FIELDS, rows)

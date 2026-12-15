@@ -396,6 +396,7 @@ class WeatherSilverRuntime:
 
 
 def build_weather_silver_runtime(root: Path | None = None) -> WeatherSilverRuntime:
+    os.environ.setdefault("PYICEBERG_MAX_WORKERS", "4")
     paths = ProjectPaths.discover(root)
     settings = LakehouseSettings(_env_file=paths.root / ".env", project_root=paths.root)
     config_path = paths.root / "config/pipelines/silver/weather_aggregation.yaml"

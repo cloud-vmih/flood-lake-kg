@@ -62,19 +62,20 @@ def test_gold_published_scenario_and_read_only_api(tmp_path):
 
     road = {"road_version": "rv"}
     edges = [
-        {**road, "road_edge_id": "main", "from_node_id": "a", "to_node_id": "b", "length_m": 100},
-        {**road, "road_edge_id": "side", "from_node_id": "a", "to_node_id": "b", "length_m": 160},
+        {**road, "road_edge_id": "main", "from_node_id": "a", "to_node_id": "b", "length_m": 2000},
+        {**road, "road_edge_id": "side", "from_node_id": "a", "to_node_id": "b", "length_m": 2400},
     ]
     audit("silver_road_network", {ROAD: append(ROAD, *edges), BASIN: append(BASIN, road)}, **road)
     terrain = {**road, "terrain_version": "tv"}
     audit("silver_road_edge_terrain", {TERRAIN: append(TERRAIN, *[
         {**terrain, "road_edge_id": e["road_edge_id"], "road_length_m": e["length_m"],
-         "profile_samples_json": "[[0,310],[1,325]]"} for e in edges
+         "forward_uphill_grade_p95_pct": 9 if e["road_edge_id"] == "main" else 2,
+         "dem_coverage_fraction": 1, "profile_samples_json": "[[0,310],[1,325]]"} for e in edges
     ])}, **terrain)
     profile = {**terrain, "routing_profile_version": "pv"}
     audit("silver_road_routing_profile", {PROFILE: append(PROFILE, *[
         {**profile, "road_edge_id": e["road_edge_id"], "direction": "forward", "vehicle_profile_id": "car",
-         "access_status": "allowed", "base_travel_time_s": 20}
+         "access_status": "allowed", "base_travel_time_s": 20 if e["road_edge_id"] == "main" else 380}
         for e in edges
     ])}, **profile)
     access = {**road, "access_build_version": "av", "road_edge_id": "main", "snap_status": "snapped"}
@@ -100,7 +101,23 @@ def test_gold_published_scenario_and_read_only_api(tmp_path):
     assert served["shortest"]["comparison_context"] == "baseline"
     assert served["shortest"]["closed_segments"][0]["state"] == "closed_hypothetical"
     assert served["risk_aware"]["edge_ids"] == ["side"]
-    assert served["risk_aware"]["terrain"]["profile_samples"] == [[0.0, 310], [160.0, 325]]
+    assert served["risk_aware"]["terrain"]["profile_samples"] == [[0.0, 310], [2400.0, 325]]
     assert {row["destination_group"]: row["access_status"] for row in served["accessibility"]} == {
         "healthcare": "detour", "shelter": "unknown", "evacuation_verified": "unknown",
     }
+    assert served["alternative"] is None
+    assert served["alternative_reason"] == "NO_MEASURABLE_IMPROVEMENT"
+
+    open_plan = runtime.plan(ScenarioRequest(as_of=now, risk_factor=0))
+    runtime.execute(open_plan, orchestrator_run_id="fixture-open")
+    open_routes = RoutingService(runtime).compare({
+        "scenario_id": open_plan["scenario_id"], "origin": "origin", "destination": "clinic",
+    })
+    main, alternative = open_routes["risk_aware"], open_routes["alternative"]
+    assert main["terrain"]["steep_length_m"] == 2000
+    assert alternative["edge_ids"] == ["side"]
+    assert alternative["travel_time_s"] == 380
+    assert alternative["delta_travel_time_s"] == 360
+    assert alternative["terrain"]["steep_length_m"] == 0
+    assert alternative["terrain"]["mountain_fraction_of_covered"] is None
+    assert alternative["terrain"]["mountain_unclassified_fraction"] == 1

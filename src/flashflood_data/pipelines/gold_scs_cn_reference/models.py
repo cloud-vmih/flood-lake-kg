@@ -14,6 +14,14 @@ VIETNAM = timezone(timedelta(hours=7))
 _UTC = timezone.utc  # noqa: UP017 - compatible with Spark workers running Python 3.10.
 HOUR = timedelta(hours=1)
 ALGORITHM_VERSION = "scs-cn-reference-percentiles-v1"
+SEASONAL_ALGORITHM_VERSION = "scs-cn-reference-seasonal-v1"
+SEASONAL_MODE = "publish_seasonal"
+SEASONAL_KIND = "seasonal_era5_v1"
+SEASONAL_GROUP = "06-09"
+SEASONAL_MONTHS = (6, 7, 8, 9)
+SEASONAL_EXCESS_KIND = "excess_p95"
+SEASONAL_RUNOFF_KIND = "surface_runoff_p95"
+SEASONAL_SOURCE_POLICY = "era5-land-exact-profile-v1"
 POLICY_PATH = "config/quality/gold_basin_scs_cn_reference.yaml"
 
 
@@ -60,3 +68,11 @@ class ReferenceRequest(BaseModel):
         if self.reference_end - self.reference_start < (max(RAIN_WINDOWS) + 1) * HOUR:
             raise ValueError("reference period must contain at least one complete six-hour window")
         return self
+
+
+class SeasonalPublishRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    mode: Literal["publish_seasonal"]
+    artifact_dir: str = Field(default="dataset/lakehouse/staging/seasonal-threshold-study-repaired", min_length=1)
+    artifact_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

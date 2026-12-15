@@ -1,11 +1,15 @@
 """GSMaP Standard and Gauge NOW file acquisition."""
 
+import errno
+import logging
 import os
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
-from ftplib import FTP, all_errors, error_perm
+from ftplib import FTP, all_errors, error_perm, error_temp
+from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
+from socket import gaierror
 from urllib.parse import SplitResult, urlsplit
 
 import httpx
@@ -22,6 +26,18 @@ from flashflood_data.pipelines.weather_ingest.providers.base import target_path
 
 _LISTING_URL_ENV = "GSMAP_NOW_LATEST_URL"
 ARCHIVE_TRANSPORT_ERRORS = (*all_errors, httpx.HTTPError)
+_LOG = logging.getLogger(__name__)
+
+
+class _DirectoryLinks(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.filenames: list[str] = []
+
+    def handle_starttag(self, tag, attrs) -> None:
+        href = dict(attrs).get("href")
+        if tag == "a" and href and "/" not in href:
+            self.filenames.append(href)
 
 
 class GsmapProvider:
@@ -46,9 +62,39 @@ class GsmapProvider:
         template = self.stream.endpoint
         if template is None and self.stream.endpoint_env is not None:
             template = self.environment.get(self.stream.endpoint_env)
+        if not template and (base := self._fallback_base):
+            return (
+                f"{base}/now/half_hour_G/{{year}}/{{month}}/{{day}}/"
+                "gsmap_gauge_now.{year}{month}{day}.{hour}{minute}.dat.gz"
+            )
         if not template:
             raise RuntimeError(f"missing endpoint environment: {self.stream.endpoint_env}")
         return template
+
+    @property
+    def _fallback_base(self) -> str | None:
+        return self.stream.https_fallback_base if self.stream.stream_id == "gauge_now" else None
+
+    def _fallback_listing(self) -> SplitResult | None:
+        if base := self._fallback_base:
+            return urlsplit(f"{base}/now/latest")
+        return None
+
+    def _fallback_url(self, planned: PlannedWeatherObject, primary: SplitResult) -> str:
+        base = self._fallback_base
+        if planned.options.get("provider_asset_url"):
+            return f"{base}/now/latest/{PurePosixPath(primary.path).name}"
+        start = planned.window.start
+        return f"{base}/now/half_hour_G/{start:%Y/%m/%d}/gsmap_gauge_now.{start:%Y%m%d.%H%M}.dat.gz"
+
+    @staticmethod
+    def _ftp_unavailable(error: Exception) -> bool:
+        if isinstance(error, error_perm):
+            return str(error)[:3] in {"530", "550"}
+        return isinstance(error, (ConnectionError, TimeoutError, EOFError, gaierror, error_temp)) or (
+            isinstance(error, OSError)
+            and error.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN}
+        )
 
     def _now_directory(self) -> SplitResult:
         if self.stream.stream_id != "gauge_now":
@@ -58,12 +104,13 @@ class GsmapProvider:
             listing = urlsplit(configured)
         else:
             archive = urlsplit(self._archive_template())
-            if not archive.path.startswith("/now/half_hour_G/"):
+            prefix, separator, _ = archive.path.partition("/now/half_hour_G/")
+            if not separator:
                 raise ValueError(f"{_LISTING_URL_ENV} is required for this GSMaP archive URL")
-            listing = archive._replace(path="/now/latest")
+            listing = archive._replace(path=f"{prefix}/now/latest")
         directory = listing.path.rstrip("/")
         if (
-            listing.scheme != "ftp"
+            listing.scheme not in {"ftp", "https"}
             or not listing.hostname
             or listing.username is not None
             or listing.password is not None
@@ -74,7 +121,7 @@ class GsmapProvider:
             or any(char in directory for char in "*{}\r\n")
         ):
             raise ValueError(
-                "GSMaP NOW listing requires an absolute, credential-free FTP directory"
+                "GSMaP NOW listing requires an absolute, credential-free FTP or HTTPS directory"
             )
         return listing._replace(path=directory)
 
@@ -92,16 +139,37 @@ class GsmapProvider:
             ftp.login(username, password)
             yield ftp
 
-    def list_now_windows(self) -> tuple[GsmapNowAsset, ...]:
-        """List currently downloadable Gauge NOW files without retrieving the payloads."""
-        listing = self._now_directory()
+    def _ftp_listing(self, listing: SplitResult) -> list[tuple[str, dict]]:
         with self._ftp(listing) as ftp:
             try:
-                entries = list(ftp.mlsd(listing.path))
+                return list(ftp.mlsd(listing.path))
             except error_perm as error:
                 if str(error)[:3] not in {"500", "501", "502", "504"}:
                     raise
-                entries = [(name, {}) for name in ftp.nlst(listing.path)]
+                return [(name, {}) for name in ftp.nlst(listing.path)]
+
+    def _https_listing(self, listing: SplitResult) -> list[tuple[str, dict]]:
+        response = self.client.get(listing.geturl() + "/", auth=None, follow_redirects=False)
+        response.raise_for_status()
+        links = _DirectoryLinks()
+        links.feed(response.text)
+        return [(name, {}) for name in links.filenames]
+
+    def list_now_windows(self) -> tuple[GsmapNowAsset, ...]:
+        """List currently downloadable Gauge NOW files without retrieving the payloads."""
+        listing = self._now_directory()
+        if listing.scheme == "ftp":
+            try:
+                entries = self._ftp_listing(listing)
+            except all_errors as error:
+                fallback = self._fallback_listing()
+                if fallback is None or not self._ftp_unavailable(error):
+                    raise
+                listing = fallback
+                _LOG.info("Using GSMaP NOW HTTPS listing after FTP error: %s", type(error).__name__)
+                entries = self._https_listing(listing)
+        else:
+            entries = self._https_listing(listing)
         assets: dict[datetime, GsmapNowAsset] = {}
         for name, facts in sorted(entries, key=lambda entry: entry[0]):
             asset = parse_now_asset(PurePosixPath(name).name, listing.geturl(), facts)
@@ -117,12 +185,14 @@ class GsmapProvider:
     def _url(self, planned: PlannedWeatherObject) -> str:
         direct_url = planned.options.get("provider_asset_url")
         if direct_url is not None:
-            listing = self._now_directory()
             if isinstance(direct_url, str):
                 name = PurePosixPath(urlsplit(direct_url).path).name
-                asset = parse_now_asset(name, listing.geturl(), {})
-                if asset is not None and asset.url == direct_url and asset.window == planned.window:
-                    return direct_url
+                for listing in (self._now_directory(), self._fallback_listing()):
+                    if listing is None:
+                        continue
+                    asset = parse_now_asset(name, listing.geturl(), {})
+                    if asset is not None and asset.url == direct_url and asset.window == planned.window:
+                        return direct_url
             raise ValueError("GSMaP NOW asset URL does not match its listing and window")
         template = self._archive_template()
         value = planned.window.start.astimezone(UTC)
@@ -146,24 +216,40 @@ class GsmapProvider:
         """Probe a single missing Gauge NOW archive file before scheduling a download."""
         url = self._validated_url(self._url(planned))
         if url.scheme == "ftp":
-            with self._ftp(url) as ftp:
-                try:
-                    return bool(ftp.nlst(url.path))
-                except error_perm as error:
-                    if not str(error).startswith("550"):
-                        raise
-                    return False
+            try:
+                with self._ftp(url) as ftp:
+                    if ftp.nlst(url.path):
+                        return True
+            except all_errors as error:
+                missing = isinstance(error, error_perm) and str(error).startswith("550")
+                if not missing and (not self._fallback_base or not self._ftp_unavailable(error)):
+                    raise
+            if self._fallback_base:
+                return self._http_exists(self._fallback_url(planned, url), anonymous=True)
+            return False
         if url.scheme in {"http", "https"}:
-            username = self.environment.get("GSMAP_USERNAME", "")
-            password = self.environment.get("GSMAP_PASSWORD", "")
-            response = self.client.head(
-                url.geturl(), auth=(username, password) if username or password else None,
-            )
-            if response.status_code == 404:
-                return False
-            response.raise_for_status()
-            return True
+            return self._http_exists(url.geturl(), anonymous=self._is_public_https(planned, url))
         raise ValueError("GSMaP archive requires FTP or HTTP(S)")
+
+    def _is_public_https(self, planned: PlannedWeatherObject, url: SplitResult) -> bool:
+        return url.scheme == "https" and self.stream.stream_id == "gauge_now" and (
+            bool(planned.options.get("provider_asset_url"))
+            or bool(self._fallback_base and url.geturl().startswith(self._fallback_base + "/"))
+        )
+
+    def _http_auth(self, anonymous: bool) -> tuple[str, str] | None:
+        if anonymous:
+            return None
+        username = self.environment.get("GSMAP_USERNAME", "")
+        password = self.environment.get("GSMAP_PASSWORD", "")
+        return (username, password) if username or password else None
+
+    def _http_exists(self, url: str, *, anonymous: bool) -> bool:
+        response = self.client.head(url, auth=self._http_auth(anonymous))
+        if response.status_code == 404:
+            return False
+        response.raise_for_status()
+        return True
 
     def archive_available_for_recovery(self, planned: PlannedWeatherObject) -> bool:
         """Defer supplemental archive retrieval when its endpoint is unavailable."""
@@ -208,28 +294,45 @@ class GsmapProvider:
             ftp.retrbinary(f"RETR {source_path}", destination.write)
         return url._replace(path=source_path).geturl()
 
-    def fetch(self, planned: PlannedWeatherObject, target_dir: Path) -> FetchedWeatherObject:
-        url = self._url(planned)
-        parsed = self._validated_url(url)
+    def _fetch_http(
+        self, planned: PlannedWeatherObject, url: str, target_dir: Path, *, anonymous: bool,
+    ) -> FetchedWeatherObject:
+        if "*" in urlsplit(url).path:
+            raise ValueError("GSMaP revision wildcards require an FTP endpoint")
         path = target_path(target_dir, planned, self.stream.filename_suffix)
-        if parsed.scheme == "ftp":
-            with self._ftp(parsed) as ftp:
-                url = self._download_ftp(ftp, parsed, path)
-        elif parsed.scheme in {"http", "https"}:
-            if "*" in parsed.path:
-                raise ValueError("GSMaP revision wildcards require an FTP endpoint")
-            username = self.environment.get("GSMAP_USERNAME", "")
-            password = self.environment.get("GSMAP_PASSWORD", "")
-            response = self.client.get(
-                url,
-                auth=(username, password) if username or password else None,
-                follow_redirects=True,
-            )
-            response.raise_for_status()
-            path.write_bytes(response.content)
-        else:
-            raise ValueError("GSMaP endpoint must use ftp, http, or https")
+        response = self.client.get(url, auth=self._http_auth(anonymous), follow_redirects=not anonymous)
+        response.raise_for_status()
+        path.write_bytes(response.content)
         return self._fetched(planned, path, url)
+
+    def fetch(self, planned: PlannedWeatherObject, target_dir: Path) -> FetchedWeatherObject:
+        with closing(self.fetch_many((planned,), target_dir)) as results:
+            return next(results)
+
+    def _fetch_ftp_batch(self, requests, target_dir):
+        hosts = {(url.hostname, url.port or 21) for _, url in requests}
+        if len(hosts) != 1:
+            raise ValueError("one GSMaP FTP batch must use exactly one host")
+        downloaded = 0
+        try:
+            with self._ftp(requests[0][1]) as ftp:
+                for planned, parsed in requests:
+                    path = target_path(target_dir, planned, self.stream.filename_suffix)
+                    url = self._download_ftp(ftp, parsed, path)
+                    downloaded += 1
+                    yield self._fetched(planned, path, url)
+        except all_errors as error:
+            if not self._fallback_base or not self._ftp_unavailable(error):
+                raise
+            _LOG.info("Using GSMaP NOW HTTPS for remaining batch after FTP error: %s", type(error).__name__)
+            for planned, parsed in requests[downloaded:]:
+                # An FTP listing revision does not describe the HTTPS copy.
+                options = {key: value for key, value in planned.options.items()
+                           if key != "provider_listing_revision"}
+                yield self._fetch_http(
+                    planned.model_copy(update={"options": options}),
+                    self._fallback_url(planned, parsed), target_dir, anonymous=True,
+                )
 
     def fetch_many(
         self, planned_objects: Iterable[PlannedWeatherObject], target_dir: Path
@@ -239,15 +342,15 @@ class GsmapProvider:
         if not plans:
             return
         requests = [(planned, self._validated_url(self._url(planned))) for planned in plans]
-        if any(url.scheme != "ftp" for _, url in requests):
-            for planned in plans:
-                yield self.fetch(planned, target_dir)
+        if all(url.scheme == "ftp" for _, url in requests):
+            yield from self._fetch_ftp_batch(requests, target_dir)
             return
-        hosts = {(url.hostname, url.port or 21) for _, url in requests}
-        if len(hosts) != 1:
-            raise ValueError("one GSMaP FTP batch must use exactly one host")
-        with self._ftp(requests[0][1]) as ftp:
-            for planned, parsed in requests:
-                path = target_path(target_dir, planned, self.stream.filename_suffix)
-                url = self._download_ftp(ftp, parsed, path)
-                yield self._fetched(planned, path, url)
+        for planned, url in requests:
+            if url.scheme == "ftp":
+                yield from self._fetch_ftp_batch([(planned, url)], target_dir)
+            elif url.scheme in {"http", "https"}:
+                yield self._fetch_http(
+                    planned, url.geturl(), target_dir, anonymous=self._is_public_https(planned, url),
+                )
+            else:
+                raise ValueError("GSMaP endpoint must use ftp, http, or https")

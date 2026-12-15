@@ -7,6 +7,9 @@ dataset/
 .venv/
 venv/
 **/__pycache__/
+**/node_modules/
+**/test-results/
+**/playwright-report/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/

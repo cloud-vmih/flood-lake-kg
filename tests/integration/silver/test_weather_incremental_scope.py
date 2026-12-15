@@ -499,6 +499,62 @@ def test_pdir_and_gsmap_coexist_and_only_changed_pdir_hour_is_revised(tmp_path):
     _run(str(tmp_path), check_pdir=True)
 
 
+def _check_gfs_month_boundary():
+    from pyspark.sql import SparkSession
+
+    from flashflood_data.pipelines.silver_weather.incremental import (
+        filter_delta_slices,
+        plan_delta_scopes,
+    )
+
+    spark = (
+        SparkSession.builder.master("local[1]")
+        .appName("gfs-month-boundary")
+        .config("spark.ui.enabled", "false")
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.sql.shuffle.partitions", "1")
+        .getOrCreate()
+    )
+    try:
+        cycle = datetime(2022, 5, 31, 18, tzinfo=timezone.utc)  # noqa: UP017
+        predecessor_end = cycle + timedelta(hours=5)
+        anchor_end = cycle + timedelta(hours=6)
+        group = {
+            "source_id": "gfs_surface",
+            "source_product": "noaa_gfs_surface_flux",
+            "source_grid_version": "gfs-grid",
+            "spatial_scope_id": "sonla",
+            "source_cycle_id": "2022053118",
+            "variable": "surface_runoff",
+            "vertical_level": "surface",
+            "model_run_time": cycle,
+            "window_start": cycle,
+        }
+        predecessor = {
+            **group, "slice_id": "predecessor", "valid_time": predecessor_end,
+            "window_end": predecessor_end,
+        }
+        anchor = {
+            **group, "slice_id": "anchor", "valid_time": anchor_end, "window_end": anchor_end,
+        }
+        bronze = spark.createDataFrame([predecessor, anchor])
+        scope = plan_delta_scopes([predecessor, anchor])["2022-06"]
+        selected = {r.slice_id: r for r in filter_delta_slices(spark, bronze, scope).collect()}
+        assert set(selected) == {"anchor", "predecessor"}
+        assert selected["anchor"].is_output and selected["anchor"].anchor_key
+        assert not selected["predecessor"].is_output
+        assert selected["predecessor"].anchor_key is None
+    finally:
+        spark.stop()
+
+
+def test_gfs_previous_month_dependency_does_not_count_as_change():
+    import pytest
+
+    pytest.importorskip("pyspark")
+    _check_gfs_month_boundary()
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="silver-weather-delta-") as scratch:
         _run(scratch)

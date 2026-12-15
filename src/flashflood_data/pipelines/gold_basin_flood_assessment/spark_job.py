@@ -26,6 +26,7 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     WEATHER,
     AssessmentRequest,
 )
+from flashflood_data.shared.replay_contract import REPLAY_RAINFALL_POLICY
 from flashflood_data.shared.spark.manifest import put_json_manifest
 from flashflood_data.shared.spark.models import SparkApplicationResult, load_spark_runtime_config
 from flashflood_data.shared.spark.parquet_staging import (
@@ -128,7 +129,7 @@ def _stage_frames(spark, manager, pins, plan, request, config):
         (F.col("basin_version") == basin_version) & F.col("basin_id").isin(*allowed_ids)
     )
     moisture = None
-    if REFERENCE in pins:
+    if REFERENCE in pins and "seasonal_reference" not in plan:
         reference = manager.read(spark, pins[REFERENCE]).where(
             (F.col("reference_set_id") == plan["reference_set_id"])
             & (F.col("basin_version") == basin_version)
@@ -159,10 +160,11 @@ def _stage_frames(spark, manager, pins, plan, request, config):
             weather, **options, allow_pdir_now_fallback=config.allow_pdir_now_fallback,
         )
     else:
+        replay_weather = plan.get("rainfall_source_policy") == REPLAY_RAINFALL_POLICY
         weather = select_weather_intervals(
             weather, **options,
-            allow_era5_precipitation_fallback=config.allow_era5_precipitation_fallback,
-            allow_pdir_now_fallback=config.allow_pdir_now_fallback,
+            allow_era5_precipitation_fallback=replay_weather or config.allow_era5_precipitation_fallback,
+            allow_pdir_now_fallback=not replay_weather and config.allow_pdir_now_fallback,
         )
     if moisture is not None:
         weather = weather.unionByName(moisture)
@@ -178,7 +180,9 @@ def _json_datetime(value: object) -> str:
 
 
 def _score_partition(items, *, targets, dry_gap_hours, initial_abstraction_ratio, run_mode,
-                     window_hours, moisture_enabled, moisture_max_age_hours, as_of_time):
+                     window_hours, moisture_enabled, moisture_max_age_hours, as_of_time,
+                     minimum_weather_coverage,
+                     include_threshold_profile=False, dry_gap_policy=None, seasonal=False):
     from flashflood_data.pipelines.gold_basin_flood_assessment.scoring import score_basin
 
     for _, chunk in groupby(items, key=lambda row: row.basin_id):
@@ -210,19 +214,22 @@ def _score_partition(items, *, targets, dry_gap_hours, initial_abstraction_ratio
             targets,
             dry_gap_hours=dry_gap_hours,
             initial_abstraction_ratio=initial_abstraction_ratio,
+            dry_gap_policy=dry_gap_policy,
             run_mode=run_mode,
             window_hours=window_hours,
-            rain_references=rain_refs,
+            rain_references=None if seasonal else rain_refs,
             moisture_references=moisture_refs,
             moisture_enabled=moisture_enabled,
             moisture_max_age_hours=moisture_max_age_hours,
             as_of_time=as_of_time,
+            include_threshold_profile=include_threshold_profile,
+            minimum_weather_coverage=minimum_weather_coverage,
         )
         for row in outputs:
             yield (json.dumps(row, default=_json_datetime, sort_keys=True, allow_nan=False),)
 
 
-def _compute_frame(spark, basins, weather, request, config):
+def _compute_frame(spark, basins, weather, request, config, *, seasonal=False):
     from pyspark.sql import functions as F
 
     # Spark's Python timestamp converter uses the worker process timezone.
@@ -239,11 +246,15 @@ def _compute_frame(spark, basins, weather, request, config):
             targets=request.targets,
             dry_gap_hours=config.dry_gap_hours,
             initial_abstraction_ratio=config.initial_abstraction_ratio,
+            dry_gap_policy=config.retrospective_dry_gap,
             run_mode=request.run_mode,
             window_hours=config.window_hours,
             moisture_enabled=config.moisture_enabled,
             moisture_max_age_hours=config.moisture_max_age_hours,
             as_of_time=request.as_of_time,
+            minimum_weather_coverage=config.minimum_weather_coverage,
+            include_threshold_profile=seasonal or config.classification_thresholds_file is not None,
+            seasonal=seasonal,
         )
     )
     return spark.createDataFrame(payloads, "payload_json string")
@@ -264,6 +275,7 @@ def execute_stage(spark, manager, request, *, checkpoint_root=CHECKPOINT_ROOT):
         frames = {
             "assessments": _compute_frame(
                 spark, inputs["basins"], inputs["weather"], assessment_request, config,
+                seasonal="seasonal_reference" in plan,
             ),
         }
     receipts = {

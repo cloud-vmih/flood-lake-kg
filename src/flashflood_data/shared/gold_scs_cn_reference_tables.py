@@ -28,5 +28,16 @@ REFERENCE_SCHEMAS = {
         q67_m3m3 double ?
         quality_status string !
         pipeline_run_id string !
+        reference_set_kind string ?
+        source_profile_json string ?
+        p95_mm double ?
+        artifact_sha256 string ?
+        cn_build_version string ?
+        independent_storm_count long ?
+        tail_sample_count long ?
+        tail_storm_count long ?
+        stable_within_factor_two boolean ?
+        quality_flags_json string ?
+        selection_end timestamp ?
     """,
 }

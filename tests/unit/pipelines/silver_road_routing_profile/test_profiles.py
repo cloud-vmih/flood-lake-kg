@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from flashflood_data.shared.spark.models import PinnedSnapshot
@@ -100,6 +102,37 @@ def test_eta_is_based_on_length_and_class_speed_with_explicit_provenance():
     assert first["base_travel_time_s"] == 144
     assert second["base_travel_time_s"] > 144
     assert first["speed_source"] == "assumed:fixture"
+
+
+@pytest.mark.parametrize(
+    ("surface", "direction", "expected_seconds"),
+    [
+        ("gravel", "forward", 150),
+        ("unpaved", "forward", 120 / 0.85),
+        ("asphalt", "forward", 120),
+        (None, "forward", 120),
+        ("gravel", "reverse", None),
+    ],
+)
+def test_son_la_car_profile_adjusts_eta_on_supported_surfaces(surface, direction, expected_seconds):
+    from flashflood_data.pipelines.silver_road_routing_profile.config import (
+        CONFIG_PATH,
+        load_config,
+    )
+    from flashflood_data.pipelines.silver_road_routing_profile.speed import build_direction
+
+    profile = load_config(Path(__file__).resolve().parents[4] / CONFIG_PATH).vehicle_profiles["car"]
+    edge = {"length_m": 500, "highway_class": "service", "surface": surface, "oneway": True}
+    result = build_direction(edge, {"smoothness": "bad"}, {}, profile, direction)
+
+    if expected_seconds is None:
+        assert result["access_status"] == "prohibited"
+        assert result["adjusted_travel_time_s"] is None
+    else:
+        assert result["adjusted_travel_time_s"] == pytest.approx(expected_seconds)
+        assert result["base_travel_time_s"] == 120
+        if surface in {"gravel", "unpaved"}:
+            assert result["adjustment_sources"] == ["son_la_surface_assumed_v1"]
 
 
 def test_direction_uses_provider_tag_orientation_and_vehicle_access():

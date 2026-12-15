@@ -1,0 +1,118 @@
+{
+  "artifact": "son-la-policy-a-441318d68d5be2ae-f1e3a4fb3380.json",
+  "sha256": "dadf3f1cc1c58346e1b4e1e6a4c2b35b8ec71417168bc167779b3c932f2111c3",
+  "input": {
+    "period": [
+      "2025-07-01T00:00:00+00:00",
+      "2025-09-01T00:00:00+00:00"
+    ],
+    "rows": 266352,
+    "basin_query_id": "20261209_113131_00030_8gup5",
+    "weather_query_ids": [
+      "20261209_113131_00031_8gup5",
+      "20261209_113133_00032_8gup5",
+      "20261209_113136_00033_8gup5",
+      "20261209_113139_00034_8gup5",
+      "20261209_113142_00035_8gup5"
+    ]
+  },
+  "assessment": {
+    "total_targets": 266352,
+    "eligible": 265025,
+    "both_signals": 241433,
+    "partial": 23592,
+    "unclassified": 1327,
+    "not_flagged": 233736,
+    "monitor": 19577,
+    "priority_review": 11712,
+    "flagged_basin_events": 2683,
+    "level_changes_between_classified_hours": 13547,
+    "flagged_fraction_of_classified": 0.11806056032449769
+  },
+  "matched_runtime_cases": [
+    {
+      "signal_count": 0,
+      "priority_level": null
+    },
+    {
+      "signal_count": 1,
+      "priority_level": "NOT_FLAGGED"
+    },
+    {
+      "signal_count": 1,
+      "priority_level": "MONITOR"
+    },
+    {
+      "signal_count": 2,
+      "priority_level": "NOT_FLAGGED"
+    },
+    {
+      "signal_count": 2,
+      "priority_level": "MONITOR"
+    },
+    {
+      "signal_count": 2,
+      "priority_level": "PRIORITY_REVIEW"
+    }
+  ],
+  "basin_4121027490_diagnostic": [
+    {
+      "target": "2025-07-26T13:00:00+00:00",
+      "signals": 2,
+      "priority_level": "NOT_FLAGGED"
+    },
+    {
+      "target": "2025-07-26T14:00:00+00:00",
+      "signals": 2,
+      "priority_level": "NOT_FLAGGED"
+    },
+    {
+      "target": "2025-07-26T15:00:00+00:00",
+      "signals": 2,
+      "priority_level": "NOT_FLAGGED"
+    },
+    {
+      "target": "2025-07-26T16:00:00+00:00",
+      "signals": 2,
+      "priority_level": "NOT_FLAGGED"
+    },
+    {
+      "target": "2025-07-26T17:00:00+00:00",
+      "signals": 2,
+      "priority_level": "NOT_FLAGGED"
+    },
+    {
+      "target": "2025-07-26T18:00:00+00:00",
+      "signals": 2,
+      "priority_level": "MONITOR"
+    },
+    {
+      "target": "2025-07-26T19:00:00+00:00",
+      "signals": 2,
+      "priority_level": "PRIORITY_REVIEW"
+    },
+    {
+      "target": "2025-07-26T20:00:00+00:00",
+      "signals": 2,
+      "priority_level": "PRIORITY_REVIEW"
+    },
+    {
+      "target": "2025-07-26T21:00:00+00:00",
+      "signals": 2,
+      "priority_level": "PRIORITY_REVIEW"
+    },
+    {
+      "target": "2025-07-26T22:00:00+00:00",
+      "signals": 2,
+      "priority_level": "PRIORITY_REVIEW"
+    },
+    {
+      "target": "2025-07-26T23:00:00+00:00",
+      "signals": 2,
+      "priority_level": "PRIORITY_REVIEW"
+    }
+  ],
+  "event_recall": null,
+  "operational_lead_time": null,
+  "event_labels": "no verified temporal-spatial flood labels in this held-out assessment"
+}

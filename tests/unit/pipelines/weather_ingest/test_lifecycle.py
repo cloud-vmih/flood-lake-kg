@@ -52,7 +52,7 @@ def test_transient_object_becomes_eligible_only_with_complete_bronze_evidence() 
     published = datetime(2026, 9, 1, tzinfo=UTC)
     lifecycle.register("object-1", "transient_7d", published, "run-1")
 
-    assert lifecycle.eligible(published + timedelta(days=8)) == ()
+    assert lifecycle.expiry_candidates(published + timedelta(days=8)) == ()
     lifecycle.mark_bronze_evidence(
         "object-1",
         snapshot_id=42,
@@ -61,8 +61,11 @@ def test_transient_object_becomes_eligible_only_with_complete_bronze_evidence() 
         checked_at=published + timedelta(days=1),
     )
 
-    eligible = lifecycle.eligible(published + timedelta(days=8))
-    assert [row.object_id for row in eligible] == ["object-1"]
+    due_at = published + timedelta(days=8)
+    candidates = lifecycle.expiry_candidates(due_at)
+    assert candidates == ("object-1",)
+    assert backend.rows["object-1"]["storage_status"] == "available"
+    assert lifecycle.mark_eligible(candidates, due_at) == ("object-1",)
     assert backend.rows["object-1"]["storage_status"] == "eligible_for_expiry"
 
 
@@ -79,9 +82,9 @@ def test_warning_only_object_can_expire_but_rejected_slice_keeps_raw() -> None:
         "rejected-slice-object", 42, "failed", "edge-rejected", published + timedelta(days=1)
     )
 
-    eligible = lifecycle.eligible(published + timedelta(days=8))
+    eligible = lifecycle.expiry_candidates(published + timedelta(days=8))
 
-    assert [row.object_id for row in eligible] == ["warning-object"]
+    assert eligible == ("warning-object",)
     assert backend.rows["rejected-slice-object"]["storage_status"] == "available"
 
 
@@ -93,13 +96,15 @@ def test_lifecycle_expiry_and_delete_failure_preserve_evidence() -> None:
     lifecycle.mark_bronze_evidence(
         "object-1", 42, "passed", "edge-1", published + timedelta(days=1)
     )
-    lifecycle.eligible(published + timedelta(days=8))
+    lifecycle.mark_eligible(("object-1",), published + timedelta(days=8))
     failed_at = published + timedelta(days=8, minutes=1)
 
-    lifecycle.mark_delete_failed("object-1", failed_at, "MinIO timeout")
+    lifecycle.record_expiry_results({"object-1": "MinIO timeout"}, failed_at)
     assert backend.rows["object-1"]["bronze_snapshot_id"] == 42
     assert backend.rows["object-1"]["storage_status"] == "delete_failed"
-    lifecycle.mark_expired("object-1", failed_at + timedelta(minutes=1))
+    assert lifecycle.mark_eligible(("object-1",), failed_at) == ("object-1",)
+    assert backend.rows["object-1"]["storage_status"] == "delete_failed"
+    lifecycle.record_expiry_results({"object-1": None}, failed_at + timedelta(minutes=1))
     assert backend.rows["object-1"]["storage_status"] == "expired"
     assert backend.rows["object-1"]["deleted_at"] == failed_at + timedelta(minutes=1)
 
@@ -111,9 +116,9 @@ def test_durable_object_never_becomes_expiry_candidate() -> None:
     lifecycle.register("object-1", "durable", published, "run-1")
     lifecycle.mark_bronze_evidence("object-1", 42, "passed", "edge-1", published)
 
-    assert lifecycle.eligible(published + timedelta(days=365)) == ()
+    assert lifecycle.expiry_candidates(published + timedelta(days=365)) == ()
     with pytest.raises(ValueError, match="eligible"):
-        lifecycle.mark_expired("object-1", published + timedelta(days=365))
+        lifecycle.record_expiry_results({"object-1": None}, published + timedelta(days=365))
 
 
 def test_bronze_evidence_for_an_object_batch_uses_one_lifecycle_upsert() -> None:

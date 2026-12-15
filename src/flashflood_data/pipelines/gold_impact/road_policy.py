@@ -38,6 +38,20 @@ def _stamp(value):
     return stamp
 
 
+def road_travel_multiplier(value):
+    if value is None:
+        return 1.0
+    if isinstance(value, bool) or not isinstance(value, (float, int)):
+        raise TypeError("Invalid road status travel-time multiplier")
+    try:
+        multiplier = float(value)
+    except OverflowError as exc:
+        raise ValueError("Invalid road status travel-time multiplier") from exc
+    if not isfinite(multiplier) or multiplier < 1:
+        raise ValueError("Invalid road status travel-time multiplier")
+    return multiplier
+
+
 def select_road_evidence(rows, *, road_version, vehicle_profile_id, as_of, road_status_time):
     """Select the latest eligible report for each road direction and vehicle profile."""
     eligible = {}
@@ -98,7 +112,7 @@ def _spatial_coverage(context, assessments):
     ):
         reasons.add("ROAD_MAPPING_INCOMPLETE")
     if any(
-        classify_assessment(assessments.get(ref["basin_id"])) == "UNKNOWN"
+        not (assessments.get(ref["basin_id"]) or {}).get("routing_ready")
         for ref in context["basin_refs"]
     ):
         reasons.add("BASIN_ASSESSMENT_UNKNOWN")
@@ -161,8 +175,7 @@ def build_road_impacts(
         if any(classify_assessment(item) == "POTENTIAL_EXPOSURE" for item in basin_assessments):
             flags.add("POTENTIAL_EXPOSURE")
         if footprints or any(
-            classify_assessment(item) == "POTENTIAL_EXPOSURE"
-            and item["priority_level"] in avoid_levels
+            item.get("routing_ready") and item["priority_level"] in avoid_levels
             for item in basin_assessments
         ):
             flags.add("AVOID_BY_POLICY")
@@ -188,19 +201,18 @@ def build_road_impacts(
                 closed.add(key)
             report_refs = refs
             if report is not None:
-                report_refs = [
-                    *refs,
-                    iceberg_ref(
-                        report["evidence_id"],
-                        "ROAD_FIELD_STATUS",
-                        "silver.road_status_evidence",
-                        input_snapshots,
-                    ),
-                ]
-                multiplier = report.get("travel_time_multiplier")
-                multiplier = float(multiplier) if multiplier is not None else 1.0
-                if not isfinite(multiplier) or multiplier < 1:
-                    raise ValueError("Invalid road status travel-time multiplier")
+                source = iceberg_ref(
+                    report["evidence_id"],
+                    "ROAD_FIELD_STATUS",
+                    "silver.road_status_evidence",
+                    input_snapshots,
+                )
+                source["match_version"] = report["match_version"]
+                raw_multiplier = report.get("travel_time_multiplier")
+                multiplier = road_travel_multiplier(raw_multiplier)
+                if raw_multiplier is not None:
+                    source["travel_time_multiplier"] = multiplier
+                report_refs = [*refs, source]
                 if multiplier != 1:
                     multipliers[key] = multiplier
             if direction_flags or report is not None:

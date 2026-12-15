@@ -14,6 +14,13 @@ import pyarrow as pa
 from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo
 
+from flashflood_data.pipelines.gold_impact.coverage import (
+    DIRECTIONS,
+    KEY_COLUMNS,
+    coverage_key,
+    coverage_keys,
+    verified_coverage,
+)
 from flashflood_data.shared.gold_impact_tables import (
     ACCESSIBILITY,
     BASIN_IMPACT,
@@ -37,7 +44,6 @@ _JSON_FIELDS = {
     "coverage_summary", "evidence_refs", "input_snapshot_refs", "output_snapshot_refs",
 }
 _CONTEXT = ("scope_id", "run_mode", "product_view")
-_DIRECTIONS = {"forward", "reverse"}
 _RUN_SUCCESS = {"succeeded", "succeeded_with_warning"}
 _BASIN_STATUSES = {
     "POTENTIAL_EXPOSURE", "VERIFIED_FOOTPRINT_EXPOSURE", "REVIEW_DOWNSTREAM", "NOT_FLAGGED",
@@ -126,20 +132,6 @@ def _road_key(row):
     )
 
 
-def _coverage_keys(values, targets):
-    keys = set()
-    for value in values:
-        target, edge_id, direction, profile = value
-        target = _timestamp(target).isoformat()
-        if target not in targets or not edge_id or direction not in _DIRECTIONS or not profile:
-            raise ValueError("Gold Impact coverage key outside release scope")
-        key = target, edge_id, direction, profile
-        if key in keys:
-            raise ValueError("Gold Impact coverage contains duplicate keys")
-        keys.add(key)
-    return keys
-
-
 def _validate_row(table_id, row, inputs):
     for field in _NUMERIC_DOMAINS[table_id]:
         value = row.get(field)
@@ -154,7 +146,7 @@ def _validate_row(table_id, row, inputs):
         if (
             row["road_version"] != inputs["road_version"]
             or row["routing_policy_id"] != inputs["routing_policy_id"]
-            or row["direction"] not in _DIRECTIONS
+            or row["direction"] not in DIRECTIONS
             or row.get("field_status") not in _FIELD_STATES
             or set(row["hazard_flags"]) - _HAZARD_FLAGS
         ):
@@ -206,8 +198,8 @@ def _output_payloads(inputs, outputs):
 
 def _coverage_document(inputs, coverage, payloads):
     targets = {_timestamp(value).isoformat() for value in inputs["target_times"]}
-    graph_keys = _coverage_keys(coverage["graph_keys"], targets)
-    covered_keys = _coverage_keys(coverage["covered_keys"], targets)
+    graph_keys = coverage_keys(coverage["graph_keys"], targets)
+    covered_keys = coverage_keys(coverage["covered_keys"], targets)
     road_keys, unknown_keys = set(), set()
     columns = ("target_time", "road_edge_id", "direction", "vehicle_profile_id", "hazard_flags")
     for batch in payloads[ROAD_IMPACT].select(columns).to_batches(max_chunksize=5000):
@@ -262,7 +254,7 @@ def _coverage_document(inputs, coverage, payloads):
         "schema_version": "impact-coverage-v1",
         "release_id": inputs["release_id"],
         "road_version": inputs["road_version"],
-        "key_columns": ["target_time", "road_edge_id", "direction", "vehicle_profile_id"],
+        "key_columns": KEY_COLUMNS,
         "covered_keys": sorted(covered_keys),
     }
 
@@ -367,15 +359,12 @@ class ImpactPublisher:
             }
         raise CommitFailedException(f"Gold Impact output conflict in {_table_name(table_id)}")
 
-    def _coverage_key(self, release_id):
-        return f"gold/risk-releases/{release_id}/coverage.json"
-
     def _write_coverage(self, release_id, document):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "coverage.json"
             path.write_text(_json(document), encoding="utf-8")
             return self.coverage.publish_file(
-                path, final_key=self._coverage_key(release_id), run_id=release_id,
+                path, final_key=coverage_key(release_id), run_id=release_id,
                 media_type="application/json",
             )
 
@@ -440,20 +429,10 @@ class ImpactPublisher:
         return tuple(outputs)
 
     def _verify_coverage(self, inputs, receipt):
-        key = self._coverage_key(inputs["release_id"])
-        blob = self.coverage.read_existing(key)
-        if (
-            f"s3://{self.coverage.bucket}/{key}" != receipt["coverage_ref"]
-            or sha256(blob).hexdigest() != receipt["coverage_sha256"]
-        ):
-            raise ValueError("Gold Impact coverage checksum or reference mismatch")
-        document = json.loads(blob)
-        if (
-            document["release_id"] != inputs["release_id"]
-            or document["road_version"] != inputs["road_version"]
-            or len(document["covered_keys"]) != receipt["coverage_summary"]["covered_directions"]
-        ):
-            raise ValueError("Gold Impact coverage artifact differs from the release")
+        verified_coverage(
+            self.coverage, inputs["release_id"], inputs["road_version"],
+            {_timestamp(value).isoformat() for value in inputs["target_times"]}, receipt,
+        )
 
     def _quality_rows(self, release_id, outputs, receipt, now):
         summary = receipt["coverage_summary"]

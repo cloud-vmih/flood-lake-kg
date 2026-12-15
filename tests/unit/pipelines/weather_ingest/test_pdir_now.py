@@ -174,11 +174,26 @@ def test_pdir_scope_and_bronze_preserve_hourly_amount_nodata_and_zero(tmp_path, 
     assert slice_["valid_time"] == START + timedelta(hours=1)
 
 
-def test_scheduled_pdir_plan_keeps_recent_hours_even_after_long_outage(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("mode", "bounds", "inventory_size", "expected_hours"),
+    [
+        ("catchup", {}, 24, {"2026-12-15T21:00:00Z", "2026-12-15T22:00:00Z"}),
+        (
+            "backfill",
+            {"requested_start": "2025-07-26T17:00:00Z", "requested_end": "2025-07-26T19:00:00Z"},
+            2,
+            {"2025-07-26T17:00:00Z", "2025-07-26T18:00:00Z"},
+        ),
+    ],
+)
+def test_pdir_plan_uses_recent_catchup_or_explicit_archive_hours(
+    monkeypatch, tmp_path, mode, bounds, inventory_size, expected_hours,
+):
     config = _config()
     inventory_requests = []
 
-    def available_objects(source_id, *, valid_times):
+    def available_objects(source_id, *, valid_times, products):
+        assert products == ("pdir_now_hourly",)
         inventory_requests.extend(valid_times)
         return ()
 
@@ -200,13 +215,11 @@ def test_scheduled_pdir_plan_keeps_recent_hours_even_after_long_outage(monkeypat
     plan = runtime.plan_document(
         {},
         {"hourly": "2026-12-15T23:00:00Z"},
-        mode="catchup",
+        mode=mode,
         spatial_scope_id="sonla-test",
         requested_limit="2",
+        **bounds,
     )
 
-    assert len(inventory_requests) == 24
-    assert {item["window"]["start"] for item in plan["missing"]} == {
-        "2026-12-15T21:00:00Z",
-        "2026-12-15T22:00:00Z",
-    }
+    assert len(inventory_requests) == inventory_size
+    assert {item["window"]["start"] for item in plan["missing"]} == expected_hours

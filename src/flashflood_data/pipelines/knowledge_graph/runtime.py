@@ -23,6 +23,7 @@ from flashflood_data.pipelines.silver_road_access_points.reader import (
     pinned_rows,
     table,
 )
+from flashflood_data.pipelines.silver_road_routing_profile.plan import PROFILE_JOB, TERRAIN, TRAVEL
 from flashflood_data.shared.metadata.service import MetaRecorder
 from flashflood_data.shared.spark.models import PinnedSnapshot
 from flashflood_data.storage.iceberg import load_polaris_catalog
@@ -65,7 +66,11 @@ class GraphRuntime:
         _, basin_meta = audited("silver_basin_topology", "dim_basin", "basin_edge")
         _, crossing = audited("silver_river_crossings", "river_crossing", road_version=road_version)
         _, access = audited("silver_road_access_points", "road_access_point", road_version=road_version)
-        _, profile = audited("silver_road_routing_profile", "road_edge_travel_profile", road_version=road_version)
+        profile_refs = {(TRAVEL, "output"), (TERRAIN, "input")}
+        _, profile, references = latest_audited_build(
+            self.catalog, PROFILE_JOB, profile_refs, road_version=road_version,
+        )
+        pins.update({name: references[(name, role)].snapshot_id for name, role in profile_refs})
         if (
             crossing.get("basin_version") != basin_version
             or crossing.get("routing_aoi_version") != routing_aoi

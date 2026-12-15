@@ -1,0 +1,104 @@
+{
+  "storm_id": "son-la-2025-07-26-27",
+  "basin_version": "basin-0a49319fd6108824",
+  "basin_snapshot_id": 8428447966213941176,
+  "event_basin_snapshot_id": 2433006924618012152,
+  "sites": [
+    {
+      "place": "Mé Bon, Sông Mã",
+      "flood_event_id": "237dca39c7631a038f581c9f9419fc525ce1b9e4a3732bf9f2c4012f147671b2",
+      "event_revision": 1,
+      "evidence_url": "https://dantri.com.vn/doi-song/hanh-dong-dut-khoat-cua-nguoi-hung-o-son-la-cuu-nguoi-bi-nuoc-lu-cuon-20250728083942996.htm",
+      "name_history_url": "https://storage-vnportal.vnpt.vn/sla-ubnd/sitefolders/root/4858/nq-so-119.pdf#page=14",
+      "references": [
+        {
+          "name": "Bản Mé cũ, xã Nà Nghịu",
+          "reference_role": "historic_settlement_reference",
+          "source_url": "https://luatminhkhue.vn/van-ban/thong-tu-so-45-2013-tt-btnmt.aspx",
+          "source_crs": "EPSG:4756", "coordinate_kind": "dms",
+          "latitude": [21, 6, 37], "longitude": [103, 42, 1]
+        },
+        {
+          "name": "Đầu suối Huổi Mé, xã Nà Nghịu",
+          "reference_role": "watercourse_endpoint",
+          "source_url": "https://luatminhkhue.vn/van-ban/thong-tu-so-45-2013-tt-btnmt.aspx",
+          "source_crs": "EPSG:4756", "coordinate_kind": "dms",
+          "latitude": [21, 5, 49], "longitude": [103, 40, 44]
+        },
+        {
+          "name": "Cuối suối Huổi Mé, xã Nà Nghịu",
+          "reference_role": "watercourse_endpoint",
+          "source_url": "https://luatminhkhue.vn/van-ban/thong-tu-so-45-2013-tt-btnmt.aspx",
+          "source_crs": "EPSG:4756", "coordinate_kind": "dms",
+          "latitude": [21, 6, 50], "longitude": [103, 42, 3]
+        },
+        {
+          "name": "Đầu Huổi Mé, QĐ 241 dòng 436 theo CRS ghi trong bảng",
+          "reference_role": "declared_crs_check",
+          "source_url": "https://thuvienphapluat.vn/van-ban/Tai-nguyen-Moi-truong/Quyet-dinh-241-QD-UBND-2025-Danh-muc-nguon-nuoc-noi-tinh-nguon-nuoc-mat-Son-La-641892.aspx",
+          "source_crs": "EPSG:9206", "coordinate_kind": "projected_xy",
+          "east_m": 361971, "north_m": 2332843
+        },
+        {
+          "name": "Cuối Huổi Mé, QĐ 241 dòng 436 theo CRS ghi trong bảng",
+          "reference_role": "declared_crs_check",
+          "source_url": "https://thuvienphapluat.vn/van-ban/Tai-nguyen-Moi-truong/Quyet-dinh-241-QD-UBND-2025-Danh-muc-nguon-nuoc-noi-tinh-nguon-nuoc-mat-Son-La-641892.aspx",
+          "source_crs": "EPSG:9206", "coordinate_kind": "projected_xy",
+          "east_m": 365084, "north_m": 2335332
+        }
+      ]
+    },
+    {
+      "place": "Huổi Sài, Chiềng Sơ",
+      "flood_event_id": "6461f218d063ce397746dd0f182884036cdb2ef4199fd304132ba28101d4e327",
+      "event_revision": 1,
+      "evidence_url": "https://sonlatv.vn/huoi-sai-sau-con-lu-28997.html",
+      "related_debris_flow_study_url": "https://link.springer.com/article/10.1007/s10346-026-02835-5/figures/8",
+      "name_history_url": "https://dulieuphapluat.vn/van-ban/bo-may-hanh-chinh-van-ban/nghi-quyet-134nq-hdnd-nam-2022-ve-sap-nhap-va-dat-ten-ban-thon-tieu-khu-to-dan-pho-tren-dia-ban-tinh-son-la-dot-5-1130304.html",
+      "references": [
+        {
+          "name": "Bản Huổi Hịa cũ, xã Chiềng Sơ",
+          "reference_role": "historic_settlement_reference",
+          "source_url": "https://luatminhkhue.vn/van-ban/thong-tu-so-45-2013-tt-btnmt.aspx",
+          "source_crs": "EPSG:4756", "coordinate_kind": "dms",
+          "latitude": [21, 6, 24], "longitude": [103, 37, 0]
+        },
+        {
+          "name": "Bản Sài Lương 1 cũ, xã Chiềng Sơ",
+          "reference_role": "historic_settlement_reference",
+          "source_url": "https://luatminhkhue.vn/van-ban/thong-tu-so-45-2013-tt-btnmt.aspx",
+          "source_crs": "EPSG:4756", "coordinate_kind": "dms",
+          "latitude": [21, 5, 48], "longitude": [103, 37, 22]
+        },
+        {
+          "name": "Bản Sài Lương 2 cũ, xã Chiềng Sơ",
+          "reference_role": "historic_settlement_reference",
+          "source_url": "https://luatminhkhue.vn/van-ban/thong-tu-so-45-2013-tt-btnmt.aspx",
+          "source_crs": "EPSG:4756", "coordinate_kind": "dms",
+          "latitude": [21, 5, 44], "longitude": [103, 37, 3]
+        },
+        {
+          "name": "Đầu Nậm Khoa, xã Chiềng Sơ",
+          "reference_role": "nearby_watercourse_context",
+          "source_url": "https://luatminhkhue.vn/van-ban/thong-tu-so-45-2013-tt-btnmt.aspx",
+          "source_crs": "EPSG:4756", "coordinate_kind": "dms",
+          "latitude": [21, 6, 6], "longitude": [103, 36, 56]
+        },
+        {
+          "name": "Cuối Nậm Khoa, xã Chiềng Sơ",
+          "reference_role": "nearby_watercourse_context",
+          "source_url": "https://luatminhkhue.vn/van-ban/thong-tu-so-45-2013-tt-btnmt.aspx",
+          "source_crs": "EPSG:4756", "coordinate_kind": "dms",
+          "latitude": [21, 7, 28], "longitude": [103, 37, 52]
+        },
+        {
+          "name": "Bản Đứa, xã Chiềng Sơ",
+          "reference_role": "debris_flow_context",
+          "source_url": "https://luatminhkhue.vn/van-ban/thong-tu-so-45-2013-tt-btnmt.aspx",
+          "source_crs": "EPSG:4756", "coordinate_kind": "dms",
+          "latitude": [21, 7, 5], "longitude": [103, 37, 52]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1917 @@
+{
+  "status": "experimental",
+  "timezone": "Asia/Ho_Chi_Minh",
+  "groups": {
+    "pooled": [
+      [
+        6,
+        7,
+        8,
+        9
+      ]
+    ],
+    "split_june": [
+      [
+        6
+      ],
+      [
+        7,
+        8,
+        9
+      ]
+    ],
+    "split_september": [
+      [
+        6,
+        7,
+        8
+      ],
+      [
+        9
+      ]
+    ],
+    "split_both": [
+      [
+        6
+      ],
+      [
+        7,
+        8
+      ],
+      [
+        9
+      ]
+    ]
+  },
+  "reference_years": [
+    2022,
+    2023
+  ],
+  "calibration_year": 2024,
+  "holdout_year": 2025,
+  "context": {
+    "config": {
+      "contract_version": "v1",
+      "algorithm_version": "scs-cn-multi-window-retrospective-v2",
+      "policy_id": "gold-basin-flood-assessment-v1",
+      "dry_gap_hours": 6,
+      "retrospective_dry_gap": {
+        "hourly_max_mm": 0.2,
+        "total_max_mm": 0.8
+      },
+      "initial_abstraction_ratio": 0.2,
+      "minimum_weather_coverage": 0.8,
+      "minimum_cn_coverage": 0.95,
+      "allow_era5_precipitation_fallback": true,
+      "allow_pdir_now_fallback": true,
+      "window_hours": [
+        1,
+        3,
+        6
+      ],
+      "moisture_enabled": false,
+      "moisture_max_age_hours": 6
+    },
+    "configuration_id": "scs-cn-multi-window-retrospective-v2-9935b1ba2ccb8553",
+    "basin_version": "basin-0a49319fd6108824",
+    "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+    "weather_snapshot": 7078671543843506352,
+    "as_of_time": "2026-12-09T09:56:06Z",
+    "cn_mode": "cn_ii",
+    "basin_snapshot": 8428447966213941176,
+    "cn_snapshot": 6953583125825904357
+  },
+  "inputs": {
+    "rainfall_1h": [
+      {
+        "year": 2022,
+        "period": [
+          "2022-05-31T17:00:00+00:00",
+          "2022-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2022-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_100349_00000_y84kw",
+        "weather_query_ids": [
+          "20261211_100354_00001_y84kw",
+          "20261211_100411_00002_y84kw",
+          "20261211_100416_00003_y84kw",
+          "20261211_100422_00004_y84kw",
+          "20261211_100427_00005_y84kw",
+          "20261211_100438_00006_y84kw",
+          "20261211_100442_00007_y84kw",
+          "20261211_100446_00008_y84kw",
+          "20261211_100456_00010_y84kw",
+          "20261211_100501_00012_y84kw"
+        ],
+        "receipt_sha256": "1cb4435c2a5981e3ab1409940d6499d5035275f795698c4a68f29804d34a1fc6",
+        "parquet_sha256": "90f3c974c5855b89b0610246ca5f1aa8adf45ee511036d24674b07b2ab5854af"
+      },
+      {
+        "year": 2023,
+        "period": [
+          "2023-05-31T17:00:00+00:00",
+          "2023-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2023-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_100848_00014_y84kw",
+        "weather_query_ids": [
+          "20261211_100850_00015_y84kw",
+          "20261211_100904_00016_y84kw",
+          "20261211_100907_00017_y84kw",
+          "20261211_100912_00018_y84kw",
+          "20261211_100917_00019_y84kw",
+          "20261211_100921_00020_y84kw",
+          "20261211_100925_00021_y84kw",
+          "20261211_100930_00022_y84kw",
+          "20261211_100934_00023_y84kw",
+          "20261211_100939_00025_y84kw"
+        ],
+        "receipt_sha256": "4ca004f7ce2848205393901ebe96fe59a8cbf572fdf14bef466dd36386fb64de",
+        "parquet_sha256": "c120a1fb826e60e155b2344dc99cea53dc68a3d2941b7eee8bdda6c7c52f0e23"
+      },
+      {
+        "year": 2024,
+        "period": [
+          "2024-05-31T17:00:00+00:00",
+          "2024-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2024-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_101327_00028_y84kw",
+        "weather_query_ids": [
+          "20261211_101327_00029_y84kw",
+          "20261211_101331_00030_y84kw",
+          "20261211_101334_00031_y84kw",
+          "20261211_101337_00032_y84kw",
+          "20261211_101340_00033_y84kw",
+          "20261211_101344_00034_y84kw",
+          "20261211_101347_00035_y84kw",
+          "20261211_101349_00036_y84kw",
+          "20261211_101351_00037_y84kw",
+          "20261211_101354_00038_y84kw"
+        ],
+        "receipt_sha256": "f6c0e7d28f65e09fa017a093a33ec9cf6ed9dcf578b6bd36ee615d01588c8e7a",
+        "parquet_sha256": "774a41f3894610b465d61212a5e552c5a43114ff9f048eac61a6e39244429f9f"
+      }
+    ],
+    "rainfall_3h": [
+      {
+        "year": 2022,
+        "period": [
+          "2022-05-31T17:00:00+00:00",
+          "2022-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2022-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_100349_00000_y84kw",
+        "weather_query_ids": [
+          "20261211_100354_00001_y84kw",
+          "20261211_100411_00002_y84kw",
+          "20261211_100416_00003_y84kw",
+          "20261211_100422_00004_y84kw",
+          "20261211_100427_00005_y84kw",
+          "20261211_100438_00006_y84kw",
+          "20261211_100442_00007_y84kw",
+          "20261211_100446_00008_y84kw",
+          "20261211_100456_00010_y84kw",
+          "20261211_100501_00012_y84kw"
+        ],
+        "receipt_sha256": "1cb4435c2a5981e3ab1409940d6499d5035275f795698c4a68f29804d34a1fc6",
+        "parquet_sha256": "90f3c974c5855b89b0610246ca5f1aa8adf45ee511036d24674b07b2ab5854af"
+      },
+      {
+        "year": 2023,
+        "period": [
+          "2023-05-31T17:00:00+00:00",
+          "2023-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2023-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_100848_00014_y84kw",
+        "weather_query_ids": [
+          "20261211_100850_00015_y84kw",
+          "20261211_100904_00016_y84kw",
+          "20261211_100907_00017_y84kw",
+          "20261211_100912_00018_y84kw",
+          "20261211_100917_00019_y84kw",
+          "20261211_100921_00020_y84kw",
+          "20261211_100925_00021_y84kw",
+          "20261211_100930_00022_y84kw",
+          "20261211_100934_00023_y84kw",
+          "20261211_100939_00025_y84kw"
+        ],
+        "receipt_sha256": "4ca004f7ce2848205393901ebe96fe59a8cbf572fdf14bef466dd36386fb64de",
+        "parquet_sha256": "c120a1fb826e60e155b2344dc99cea53dc68a3d2941b7eee8bdda6c7c52f0e23"
+      },
+      {
+        "year": 2024,
+        "period": [
+          "2024-05-31T17:00:00+00:00",
+          "2024-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2024-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_101327_00028_y84kw",
+        "weather_query_ids": [
+          "20261211_101327_00029_y84kw",
+          "20261211_101331_00030_y84kw",
+          "20261211_101334_00031_y84kw",
+          "20261211_101337_00032_y84kw",
+          "20261211_101340_00033_y84kw",
+          "20261211_101344_00034_y84kw",
+          "20261211_101347_00035_y84kw",
+          "20261211_101349_00036_y84kw",
+          "20261211_101351_00037_y84kw",
+          "20261211_101354_00038_y84kw"
+        ],
+        "receipt_sha256": "f6c0e7d28f65e09fa017a093a33ec9cf6ed9dcf578b6bd36ee615d01588c8e7a",
+        "parquet_sha256": "774a41f3894610b465d61212a5e552c5a43114ff9f048eac61a6e39244429f9f"
+      }
+    ],
+    "rainfall_6h": [
+      {
+        "year": 2022,
+        "period": [
+          "2022-05-31T17:00:00+00:00",
+          "2022-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2022-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_100349_00000_y84kw",
+        "weather_query_ids": [
+          "20261211_100354_00001_y84kw",
+          "20261211_100411_00002_y84kw",
+          "20261211_100416_00003_y84kw",
+          "20261211_100422_00004_y84kw",
+          "20261211_100427_00005_y84kw",
+          "20261211_100438_00006_y84kw",
+          "20261211_100442_00007_y84kw",
+          "20261211_100446_00008_y84kw",
+          "20261211_100456_00010_y84kw",
+          "20261211_100501_00012_y84kw"
+        ],
+        "receipt_sha256": "1cb4435c2a5981e3ab1409940d6499d5035275f795698c4a68f29804d34a1fc6",
+        "parquet_sha256": "90f3c974c5855b89b0610246ca5f1aa8adf45ee511036d24674b07b2ab5854af"
+      },
+      {
+        "year": 2023,
+        "period": [
+          "2023-05-31T17:00:00+00:00",
+          "2023-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2023-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_100848_00014_y84kw",
+        "weather_query_ids": [
+          "20261211_100850_00015_y84kw",
+          "20261211_100904_00016_y84kw",
+          "20261211_100907_00017_y84kw",
+          "20261211_100912_00018_y84kw",
+          "20261211_100917_00019_y84kw",
+          "20261211_100921_00020_y84kw",
+          "20261211_100925_00021_y84kw",
+          "20261211_100930_00022_y84kw",
+          "20261211_100934_00023_y84kw",
+          "20261211_100939_00025_y84kw"
+        ],
+        "receipt_sha256": "4ca004f7ce2848205393901ebe96fe59a8cbf572fdf14bef466dd36386fb64de",
+        "parquet_sha256": "c120a1fb826e60e155b2344dc99cea53dc68a3d2941b7eee8bdda6c7c52f0e23"
+      },
+      {
+        "year": 2024,
+        "period": [
+          "2024-05-31T17:00:00+00:00",
+          "2024-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2024-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_101327_00028_y84kw",
+        "weather_query_ids": [
+          "20261211_101327_00029_y84kw",
+          "20261211_101331_00030_y84kw",
+          "20261211_101334_00031_y84kw",
+          "20261211_101337_00032_y84kw",
+          "20261211_101340_00033_y84kw",
+          "20261211_101344_00034_y84kw",
+          "20261211_101347_00035_y84kw",
+          "20261211_101349_00036_y84kw",
+          "20261211_101351_00037_y84kw",
+          "20261211_101354_00038_y84kw"
+        ],
+        "receipt_sha256": "f6c0e7d28f65e09fa017a093a33ec9cf6ed9dcf578b6bd36ee615d01588c8e7a",
+        "parquet_sha256": "774a41f3894610b465d61212a5e552c5a43114ff9f048eac61a6e39244429f9f"
+      }
+    ],
+    "policy_a_3h": [
+      {
+        "year": 2022,
+        "period": [
+          "2022-05-31T17:00:00+00:00",
+          "2022-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2022-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_100349_00000_y84kw",
+        "weather_query_ids": [
+          "20261211_100354_00001_y84kw",
+          "20261211_100411_00002_y84kw",
+          "20261211_100416_00003_y84kw",
+          "20261211_100422_00004_y84kw",
+          "20261211_100427_00005_y84kw",
+          "20261211_100438_00006_y84kw",
+          "20261211_100442_00007_y84kw",
+          "20261211_100446_00008_y84kw",
+          "20261211_100456_00010_y84kw",
+          "20261211_100501_00012_y84kw"
+        ],
+        "receipt_sha256": "1cb4435c2a5981e3ab1409940d6499d5035275f795698c4a68f29804d34a1fc6",
+        "parquet_sha256": "90f3c974c5855b89b0610246ca5f1aa8adf45ee511036d24674b07b2ab5854af"
+      },
+      {
+        "year": 2023,
+        "period": [
+          "2023-05-31T17:00:00+00:00",
+          "2023-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2023-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_100848_00014_y84kw",
+        "weather_query_ids": [
+          "20261211_100850_00015_y84kw",
+          "20261211_100904_00016_y84kw",
+          "20261211_100907_00017_y84kw",
+          "20261211_100912_00018_y84kw",
+          "20261211_100917_00019_y84kw",
+          "20261211_100921_00020_y84kw",
+          "20261211_100925_00021_y84kw",
+          "20261211_100930_00022_y84kw",
+          "20261211_100934_00023_y84kw",
+          "20261211_100939_00025_y84kw"
+        ],
+        "receipt_sha256": "4ca004f7ce2848205393901ebe96fe59a8cbf572fdf14bef466dd36386fb64de",
+        "parquet_sha256": "c120a1fb826e60e155b2344dc99cea53dc68a3d2941b7eee8bdda6c7c52f0e23"
+      },
+      {
+        "year": 2024,
+        "period": [
+          "2024-05-31T17:00:00+00:00",
+          "2024-09-30T17:00:00+00:00"
+        ],
+        "warmup_start": "2024-05-24T17:00:00+00:00",
+        "rows_per_window": 524112,
+        "basin_query_id": "20261211_101327_00028_y84kw",
+        "weather_query_ids": [
+          "20261211_101327_00029_y84kw",
+          "20261211_101331_00030_y84kw",
+          "20261211_101334_00031_y84kw",
+          "20261211_101337_00032_y84kw",
+          "20261211_101340_00033_y84kw",
+          "20261211_101344_00034_y84kw",
+          "20261211_101347_00035_y84kw",
+          "20261211_101349_00036_y84kw",
+          "20261211_101351_00037_y84kw",
+          "20261211_101354_00038_y84kw"
+        ],
+        "receipt_sha256": "f6c0e7d28f65e09fa017a093a33ec9cf6ed9dcf578b6bd36ee615d01588c8e7a",
+        "parquet_sha256": "774a41f3894610b465d61212a5e552c5a43114ff9f048eac61a6e39244429f9f"
+      }
+    ]
+  },
+  "selection_gates": {
+    "maximum_monthly_complete_coverage_loss": 0.01,
+    "maximum_stability_loss": 0.05,
+    "minimum_monthly_common_support": 0.75,
+    "minimum_benefit": {
+      "rainfall": 0.001,
+      "policy_a": 0.005
+    },
+    "threshold_quality": {
+      "minimum_samples": 240,
+      "minimum_independent_storms": 10,
+      "minimum_tail_samples": 10,
+      "minimum_coverage_fraction": 0.75
+    },
+    "minimum_independent_tail_storms": 3,
+    "annual_stability": "ratio at most 2 across both reference-year quantiles",
+    "benefit": {
+      "rainfall": "monthly mean reduction in absolute deviation from 1% exceedance",
+      "policy_a": "reduction in flagged hours among common complete cases"
+    }
+  },
+  "choices": {
+    "rainfall_1h": {
+      "recommended_scheme": "pooled",
+      "technical_trial": true,
+      "candidates": {
+        "split_june": {
+          "benefit": -0.0001609893931202751,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "INSUFFICIENT_COMMON_SUPPORT",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        },
+        "split_september": {
+          "benefit": -0.002631360078973172,
+          "passes": false,
+          "reasons": [
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        },
+        "split_both": {
+          "benefit": -0.002520881092424017,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "INSUFFICIENT_COMMON_SUPPORT",
+            "LESS_STABLE_ACROSS_REFERENCE_YEARS",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        }
+      }
+    },
+    "rainfall_3h": {
+      "recommended_scheme": "pooled",
+      "technical_trial": true,
+      "candidates": {
+        "split_june": {
+          "benefit": -0.00010989949208858787,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "INSUFFICIENT_COMMON_SUPPORT",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        },
+        "split_september": {
+          "benefit": -0.0029306042987336973,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "LESS_STABLE_ACROSS_REFERENCE_YEARS",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        },
+        "split_both": {
+          "benefit": -0.0025440558474187696,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "INSUFFICIENT_COMMON_SUPPORT",
+            "LESS_STABLE_ACROSS_REFERENCE_YEARS",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        }
+      }
+    },
+    "rainfall_6h": {
+      "recommended_scheme": "pooled",
+      "technical_trial": true,
+      "candidates": {
+        "split_june": {
+          "benefit": null,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "INSUFFICIENT_COMMON_SUPPORT",
+            "LESS_STABLE_ACROSS_REFERENCE_YEARS",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        },
+        "split_september": {
+          "benefit": -0.004553573829243849,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "INSUFFICIENT_COMMON_SUPPORT",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        },
+        "split_both": {
+          "benefit": null,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "INSUFFICIENT_COMMON_SUPPORT",
+            "LESS_STABLE_ACROSS_REFERENCE_YEARS",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        }
+      }
+    },
+    "policy_a_3h": {
+      "recommended_scheme": "pooled",
+      "technical_trial": true,
+      "candidates": {
+        "split_june": {
+          "benefit": 0.0007482302546486241,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "INSUFFICIENT_COMMON_SUPPORT",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        },
+        "split_september": {
+          "benefit": -0.002733521852081755,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "LESS_STABLE_ACROSS_REFERENCE_YEARS",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        },
+        "split_both": {
+          "benefit": -0.0054283658116967,
+          "passes": false,
+          "reasons": [
+            "MONTHLY_COVERAGE_LOSS",
+            "INSUFFICIENT_COMMON_SUPPORT",
+            "LESS_STABLE_ACROSS_REFERENCE_YEARS",
+            "NO_MEASURABLE_BENEFIT"
+          ]
+        }
+      }
+    }
+  },
+  "calibration_metrics": {
+    "rainfall_1h": {
+      "pooled": {
+        "total_targets": 524112,
+        "eligible": 520409,
+        "unclassified": 3703,
+        "flagged": 9307,
+        "flagged_basin_events": 2089,
+        "flagged_fraction": 0.017884010461002787,
+        "complete": 520409,
+        "pooled_complete": 520409,
+        "complete_fraction": 0.9929347162438563,
+        "pooled_complete_fraction": 0.9929347162438563,
+        "common_complete": 520409,
+        "common_flagged": 0.017884010461002787,
+        "common_pooled_flagged": 0.017884010461002787,
+        "eligible_threshold_contexts": 179,
+        "stable_fraction": 1.0,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 127828,
+            "unclassified": 1052,
+            "flagged": 1579,
+            "flagged_basin_events": 459,
+            "flagged_fraction": 0.01235253622054636,
+            "complete": 127828,
+            "pooled_complete": 127828,
+            "complete_fraction": 0.9918373680943513,
+            "pooled_complete_fraction": 0.9918373680943513,
+            "common_complete": 127828,
+            "common_flagged": 0.01235253622054636,
+            "common_pooled_flagged": 0.01235253622054636
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 132407,
+            "unclassified": 769,
+            "flagged": 2226,
+            "flagged_basin_events": 664,
+            "flagged_fraction": 0.016811799980363577,
+            "complete": 132407,
+            "pooled_complete": 132407,
+            "complete_fraction": 0.9942256863098456,
+            "pooled_complete_fraction": 0.9942256863098456,
+            "common_complete": 132407,
+            "common_flagged": 0.016811799980363577,
+            "common_pooled_flagged": 0.016811799980363577
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 132644,
+            "unclassified": 532,
+            "flagged": 997,
+            "flagged_basin_events": 508,
+            "flagged_fraction": 0.0075163595790235516,
+            "complete": 132644,
+            "pooled_complete": 132644,
+            "complete_fraction": 0.9960052862377605,
+            "pooled_complete_fraction": 0.9960052862377605,
+            "common_complete": 132644,
+            "common_flagged": 0.0075163595790235516,
+            "common_pooled_flagged": 0.0075163595790235516
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 127530,
+            "unclassified": 1350,
+            "flagged": 4505,
+            "flagged_basin_events": 479,
+            "flagged_fraction": 0.035325021563553674,
+            "complete": 127530,
+            "pooled_complete": 127530,
+            "complete_fraction": 0.9895251396648045,
+            "pooled_complete_fraction": 0.9895251396648045,
+            "common_complete": 127530,
+            "common_flagged": 0.035325021563553674,
+            "common_pooled_flagged": 0.035325021563553674
+          }
+        }
+      },
+      "split_june": {
+        "total_targets": 524112,
+        "eligible": 393288,
+        "unclassified": 130824,
+        "flagged": 8634,
+        "flagged_basin_events": 1818,
+        "flagged_fraction": 0.02195337767742723,
+        "complete": 393288,
+        "pooled_complete": 520409,
+        "complete_fraction": 0.7503892297829472,
+        "pooled_complete_fraction": 0.9929347162438563,
+        "common_complete": 393288,
+        "common_flagged": 0.02195337767742723,
+        "common_pooled_flagged": 0.019657350338683103,
+        "eligible_threshold_contexts": 180,
+        "stable_fraction": 0.9944444444444445,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 707,
+            "unclassified": 128173,
+            "flagged": 5,
+            "flagged_basin_events": 4,
+            "flagged_fraction": 0.007072135785007072,
+            "complete": 707,
+            "pooled_complete": 127828,
+            "complete_fraction": 0.005485723153320919,
+            "pooled_complete_fraction": 0.9918373680943513,
+            "common_complete": 707,
+            "common_flagged": 0.007072135785007072,
+            "common_pooled_flagged": 0.004243281471004243
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 132407,
+            "unclassified": 769,
+            "flagged": 2522,
+            "flagged_basin_events": 730,
+            "flagged_fraction": 0.019047331334446065,
+            "complete": 132407,
+            "pooled_complete": 132407,
+            "complete_fraction": 0.9942256863098456,
+            "pooled_complete_fraction": 0.9942256863098456,
+            "common_complete": 132407,
+            "common_flagged": 0.019047331334446065,
+            "common_pooled_flagged": 0.016811799980363577
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 132644,
+            "unclassified": 532,
+            "flagged": 1225,
+            "flagged_basin_events": 592,
+            "flagged_fraction": 0.00923524622297277,
+            "complete": 132644,
+            "pooled_complete": 132644,
+            "complete_fraction": 0.9960052862377605,
+            "pooled_complete_fraction": 0.9960052862377605,
+            "common_complete": 132644,
+            "common_flagged": 0.00923524622297277,
+            "common_pooled_flagged": 0.0075163595790235516
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 127530,
+            "unclassified": 1350,
+            "flagged": 4882,
+            "flagged_basin_events": 513,
+            "flagged_fraction": 0.03828118873990433,
+            "complete": 127530,
+            "pooled_complete": 127530,
+            "complete_fraction": 0.9895251396648045,
+            "pooled_complete_fraction": 0.9895251396648045,
+            "common_complete": 127530,
+            "common_flagged": 0.03828118873990433,
+            "common_pooled_flagged": 0.035325021563553674
+          }
+        }
+      },
+      "split_september": {
+        "total_targets": 524112,
+        "eligible": 520409,
+        "unclassified": 3703,
+        "flagged": 10297,
+        "flagged_basin_events": 2098,
+        "flagged_fraction": 0.019786360343499055,
+        "complete": 520409,
+        "pooled_complete": 520409,
+        "complete_fraction": 0.9929347162438563,
+        "pooled_complete_fraction": 0.9929347162438563,
+        "common_complete": 520409,
+        "common_flagged": 0.019786360343499055,
+        "common_pooled_flagged": 0.017884010461002787,
+        "eligible_threshold_contexts": 358,
+        "stable_fraction": 0.9636871508379888,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 127828,
+            "unclassified": 1052,
+            "flagged": 1340,
+            "flagged_basin_events": 393,
+            "flagged_fraction": 0.0104828363112933,
+            "complete": 127828,
+            "pooled_complete": 127828,
+            "complete_fraction": 0.9918373680943513,
+            "pooled_complete_fraction": 0.9918373680943513,
+            "common_complete": 127828,
+            "common_flagged": 0.0104828363112933,
+            "common_pooled_flagged": 0.01235253622054636
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 132407,
+            "unclassified": 769,
+            "flagged": 1942,
+            "flagged_basin_events": 585,
+            "flagged_fraction": 0.014666898275770918,
+            "complete": 132407,
+            "pooled_complete": 132407,
+            "complete_fraction": 0.9942256863098456,
+            "pooled_complete_fraction": 0.9942256863098456,
+            "common_complete": 132407,
+            "common_flagged": 0.014666898275770918,
+            "common_pooled_flagged": 0.016811799980363577
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 132644,
+            "unclassified": 532,
+            "flagged": 823,
+            "flagged_basin_events": 412,
+            "flagged_fraction": 0.006204577666535991,
+            "complete": 132644,
+            "pooled_complete": 132644,
+            "complete_fraction": 0.9960052862377605,
+            "pooled_complete_fraction": 0.9960052862377605,
+            "common_complete": 132644,
+            "common_flagged": 0.006204577666535991,
+            "common_pooled_flagged": 0.0075163595790235516
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 127530,
+            "unclassified": 1350,
+            "flagged": 6192,
+            "flagged_basin_events": 714,
+            "flagged_fraction": 0.04855328158080452,
+            "complete": 127530,
+            "pooled_complete": 127530,
+            "complete_fraction": 0.9895251396648045,
+            "pooled_complete_fraction": 0.9895251396648045,
+            "common_complete": 127530,
+            "common_flagged": 0.04855328158080452,
+            "common_pooled_flagged": 0.035325021563553674
+          }
+        }
+      },
+      "split_both": {
+        "total_targets": 524112,
+        "eligible": 393288,
+        "unclassified": 130824,
+        "flagged": 9574,
+        "flagged_basin_events": 1910,
+        "flagged_fraction": 0.024343483655743375,
+        "complete": 393288,
+        "pooled_complete": 520409,
+        "complete_fraction": 0.7503892297829472,
+        "pooled_complete_fraction": 0.9929347162438563,
+        "common_complete": 393288,
+        "common_flagged": 0.024343483655743375,
+        "common_pooled_flagged": 0.019657350338683103,
+        "eligible_threshold_contexts": 359,
+        "stable_fraction": 0.8690807799442897,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 707,
+            "unclassified": 128173,
+            "flagged": 5,
+            "flagged_basin_events": 4,
+            "flagged_fraction": 0.007072135785007072,
+            "complete": 707,
+            "pooled_complete": 127828,
+            "complete_fraction": 0.005485723153320919,
+            "pooled_complete_fraction": 0.9918373680943513,
+            "common_complete": 707,
+            "common_flagged": 0.007072135785007072,
+            "common_pooled_flagged": 0.004243281471004243
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 132407,
+            "unclassified": 769,
+            "flagged": 2282,
+            "flagged_basin_events": 672,
+            "flagged_fraction": 0.01723473834464945,
+            "complete": 132407,
+            "pooled_complete": 132407,
+            "complete_fraction": 0.9942256863098456,
+            "pooled_complete_fraction": 0.9942256863098456,
+            "common_complete": 132407,
+            "common_flagged": 0.01723473834464945,
+            "common_pooled_flagged": 0.016811799980363577
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 132644,
+            "unclassified": 532,
+            "flagged": 1095,
+            "flagged_basin_events": 529,
+            "flagged_fraction": 0.008255179276861374,
+            "complete": 132644,
+            "pooled_complete": 132644,
+            "complete_fraction": 0.9960052862377605,
+            "pooled_complete_fraction": 0.9960052862377605,
+            "common_complete": 132644,
+            "common_flagged": 0.008255179276861374,
+            "common_pooled_flagged": 0.0075163595790235516
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 127530,
+            "unclassified": 1350,
+            "flagged": 6192,
+            "flagged_basin_events": 714,
+            "flagged_fraction": 0.04855328158080452,
+            "complete": 127530,
+            "pooled_complete": 127530,
+            "complete_fraction": 0.9895251396648045,
+            "pooled_complete_fraction": 0.9895251396648045,
+            "common_complete": 127530,
+            "common_flagged": 0.04855328158080452,
+            "common_pooled_flagged": 0.035325021563553674
+          }
+        }
+      }
+    },
+    "rainfall_3h": {
+      "pooled": {
+        "total_targets": 524112,
+        "eligible": 513631,
+        "unclassified": 10481,
+        "flagged": 10172,
+        "flagged_basin_events": 1311,
+        "flagged_fraction": 0.0198041006091922,
+        "complete": 513631,
+        "pooled_complete": 513631,
+        "complete_fraction": 0.9800023659065238,
+        "pooled_complete_fraction": 0.9800023659065238,
+        "common_complete": 513631,
+        "common_flagged": 0.0198041006091922,
+        "common_pooled_flagged": 0.0198041006091922,
+        "eligible_threshold_contexts": 179,
+        "stable_fraction": 1.0,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 125994,
+            "unclassified": 2886,
+            "flagged": 1630,
+            "flagged_basin_events": 335,
+            "flagged_fraction": 0.01293712399003127,
+            "complete": 125994,
+            "pooled_complete": 125994,
+            "complete_fraction": 0.9776070763500931,
+            "pooled_complete_fraction": 0.9776070763500931,
+            "common_complete": 125994,
+            "common_flagged": 0.01293712399003127,
+            "common_pooled_flagged": 0.01293712399003127
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 131033,
+            "unclassified": 2143,
+            "flagged": 2346,
+            "flagged_basin_events": 394,
+            "flagged_fraction": 0.017903886807140185,
+            "complete": 131033,
+            "pooled_complete": 131033,
+            "complete_fraction": 0.9839085120442121,
+            "pooled_complete_fraction": 0.9839085120442121,
+            "common_complete": 131033,
+            "common_flagged": 0.017903886807140185,
+            "common_pooled_flagged": 0.017903886807140185
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 131613,
+            "unclassified": 1563,
+            "flagged": 957,
+            "flagged_basin_events": 228,
+            "flagged_fraction": 0.007271318182854277,
+            "complete": 131613,
+            "pooled_complete": 131613,
+            "complete_fraction": 0.9882636511083078,
+            "pooled_complete_fraction": 0.9882636511083078,
+            "common_complete": 131613,
+            "common_flagged": 0.007271318182854277,
+            "common_pooled_flagged": 0.007271318182854277
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 124991,
+            "unclassified": 3889,
+            "flagged": 5239,
+            "flagged_basin_events": 375,
+            "flagged_fraction": 0.04191501788128745,
+            "complete": 124991,
+            "pooled_complete": 124991,
+            "complete_fraction": 0.969824643078833,
+            "pooled_complete_fraction": 0.969824643078833,
+            "common_complete": 124991,
+            "common_flagged": 0.04191501788128745,
+            "common_pooled_flagged": 0.04191501788128745
+          }
+        }
+      },
+      "split_june": {
+        "total_targets": 524112,
+        "eligible": 388322,
+        "unclassified": 135790,
+        "flagged": 9539,
+        "flagged_basin_events": 1059,
+        "flagged_fraction": 0.024564665406544055,
+        "complete": 388322,
+        "pooled_complete": 513631,
+        "complete_fraction": 0.7409141557529688,
+        "pooled_complete_fraction": 0.9800023659065238,
+        "common_complete": 388322,
+        "common_flagged": 0.024564665406544055,
+        "common_pooled_flagged": 0.022002358867125735,
+        "eligible_threshold_contexts": 180,
+        "stable_fraction": 0.9888888888888889,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 685,
+            "unclassified": 128195,
+            "flagged": 5,
+            "flagged_basin_events": 2,
+            "flagged_fraction": 0.0072992700729927005,
+            "complete": 685,
+            "pooled_complete": 125994,
+            "complete_fraction": 0.00531502172563625,
+            "pooled_complete_fraction": 0.9776070763500931,
+            "common_complete": 685,
+            "common_flagged": 0.0072992700729927005,
+            "common_pooled_flagged": 0.00291970802919708
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 131033,
+            "unclassified": 2143,
+            "flagged": 2678,
+            "flagged_basin_events": 434,
+            "flagged_fraction": 0.020437599688628055,
+            "complete": 131033,
+            "pooled_complete": 131033,
+            "complete_fraction": 0.9839085120442121,
+            "pooled_complete_fraction": 0.9839085120442121,
+            "common_complete": 131033,
+            "common_flagged": 0.020437599688628055,
+            "common_pooled_flagged": 0.017903886807140185
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 131613,
+            "unclassified": 1563,
+            "flagged": 1149,
+            "flagged_basin_events": 251,
+            "flagged_fraction": 0.00873014063960247,
+            "complete": 131613,
+            "pooled_complete": 131613,
+            "complete_fraction": 0.9882636511083078,
+            "pooled_complete_fraction": 0.9882636511083078,
+            "common_complete": 131613,
+            "common_flagged": 0.00873014063960247,
+            "common_pooled_flagged": 0.007271318182854277
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 124991,
+            "unclassified": 3889,
+            "flagged": 5707,
+            "flagged_basin_events": 402,
+            "flagged_fraction": 0.04565928746869775,
+            "complete": 124991,
+            "pooled_complete": 124991,
+            "complete_fraction": 0.969824643078833,
+            "pooled_complete_fraction": 0.969824643078833,
+            "common_complete": 124991,
+            "common_flagged": 0.04565928746869775,
+            "common_pooled_flagged": 0.04191501788128745
+          }
+        }
+      },
+      "split_september": {
+        "total_targets": 524112,
+        "eligible": 501090,
+        "unclassified": 23022,
+        "flagged": 10690,
+        "flagged_basin_events": 1301,
+        "flagged_fraction": 0.021333492985292062,
+        "complete": 501090,
+        "pooled_complete": 513631,
+        "complete_fraction": 0.9560742742009342,
+        "pooled_complete_fraction": 0.9800023659065238,
+        "common_complete": 501090,
+        "common_flagged": 0.021333492985292062,
+        "common_pooled_flagged": 0.019174200243469237,
+        "eligible_threshold_contexts": 340,
+        "stable_fraction": 0.9323529411764706,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 125994,
+            "unclassified": 2886,
+            "flagged": 1401,
+            "flagged_basin_events": 296,
+            "flagged_fraction": 0.01111957712272013,
+            "complete": 125994,
+            "pooled_complete": 125994,
+            "complete_fraction": 0.9776070763500931,
+            "pooled_complete_fraction": 0.9776070763500931,
+            "common_complete": 125994,
+            "common_flagged": 0.01111957712272013,
+            "common_pooled_flagged": 0.01293712399003127
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 131033,
+            "unclassified": 2143,
+            "flagged": 2031,
+            "flagged_basin_events": 352,
+            "flagged_fraction": 0.015499912235848984,
+            "complete": 131033,
+            "pooled_complete": 131033,
+            "complete_fraction": 0.9839085120442121,
+            "pooled_complete_fraction": 0.9839085120442121,
+            "common_complete": 131033,
+            "common_flagged": 0.015499912235848984,
+            "common_pooled_flagged": 0.017903886807140185
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 131613,
+            "unclassified": 1563,
+            "flagged": 867,
+            "flagged_basin_events": 188,
+            "flagged_fraction": 0.006587495156253562,
+            "complete": 131613,
+            "pooled_complete": 131613,
+            "complete_fraction": 0.9882636511083078,
+            "pooled_complete_fraction": 0.9882636511083078,
+            "common_complete": 131613,
+            "common_flagged": 0.006587495156253562,
+            "common_pooled_flagged": 0.007271318182854277
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 112450,
+            "unclassified": 16430,
+            "flagged": 6391,
+            "flagged_basin_events": 477,
+            "flagged_fraction": 0.05683414851044909,
+            "complete": 112450,
+            "pooled_complete": 124991,
+            "complete_fraction": 0.8725170701427685,
+            "pooled_complete_fraction": 0.969824643078833,
+            "common_complete": 112450,
+            "common_flagged": 0.05683414851044909,
+            "common_pooled_flagged": 0.04157403290351267
+          }
+        }
+      },
+      "split_both": {
+        "total_targets": 524112,
+        "eligible": 375781,
+        "unclassified": 148331,
+        "flagged": 9928,
+        "flagged_basin_events": 1091,
+        "flagged_fraction": 0.026419643356103688,
+        "complete": 375781,
+        "pooled_complete": 513631,
+        "complete_fraction": 0.7169860640473792,
+        "pooled_complete_fraction": 0.9800023659065238,
+        "common_complete": 375781,
+        "common_flagged": 0.026419643356103688,
+        "common_pooled_flagged": 0.021235772963508,
+        "eligible_threshold_contexts": 341,
+        "stable_fraction": 0.8005865102639296,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 685,
+            "unclassified": 128195,
+            "flagged": 5,
+            "flagged_basin_events": 2,
+            "flagged_fraction": 0.0072992700729927005,
+            "complete": 685,
+            "pooled_complete": 125994,
+            "complete_fraction": 0.00531502172563625,
+            "pooled_complete_fraction": 0.9776070763500931,
+            "common_complete": 685,
+            "common_flagged": 0.0072992700729927005,
+            "common_pooled_flagged": 0.00291970802919708
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 131033,
+            "unclassified": 2143,
+            "flagged": 2414,
+            "flagged_basin_events": 408,
+            "flagged_fraction": 0.01842284004792686,
+            "complete": 131033,
+            "pooled_complete": 131033,
+            "complete_fraction": 0.9839085120442121,
+            "pooled_complete_fraction": 0.9839085120442121,
+            "common_complete": 131033,
+            "common_flagged": 0.01842284004792686,
+            "common_pooled_flagged": 0.017903886807140185
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 131613,
+            "unclassified": 1563,
+            "flagged": 1118,
+            "flagged_basin_events": 223,
+            "flagged_fraction": 0.008494601597106669,
+            "complete": 131613,
+            "pooled_complete": 131613,
+            "complete_fraction": 0.9882636511083078,
+            "pooled_complete_fraction": 0.9882636511083078,
+            "common_complete": 131613,
+            "common_flagged": 0.008494601597106669,
+            "common_pooled_flagged": 0.007271318182854277
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 112450,
+            "unclassified": 16430,
+            "flagged": 6391,
+            "flagged_basin_events": 477,
+            "flagged_fraction": 0.05683414851044909,
+            "complete": 112450,
+            "pooled_complete": 124991,
+            "complete_fraction": 0.8725170701427685,
+            "pooled_complete_fraction": 0.969824643078833,
+            "common_complete": 112450,
+            "common_flagged": 0.05683414851044909,
+            "common_pooled_flagged": 0.04157403290351267
+          }
+        }
+      }
+    },
+    "rainfall_6h": {
+      "pooled": {
+        "total_targets": 524112,
+        "eligible": 503987,
+        "unclassified": 20125,
+        "flagged": 10428,
+        "flagged_basin_events": 936,
+        "flagged_fraction": 0.020691009887159786,
+        "complete": 503987,
+        "pooled_complete": 503987,
+        "complete_fraction": 0.9616017187166102,
+        "pooled_complete_fraction": 0.9616017187166102,
+        "common_complete": 503987,
+        "common_flagged": 0.020691009887159786,
+        "common_pooled_flagged": 0.020691009887159786,
+        "eligible_threshold_contexts": 179,
+        "stable_fraction": 1.0,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 123456,
+            "unclassified": 5424,
+            "flagged": 1543,
+            "flagged_basin_events": 219,
+            "flagged_fraction": 0.012498379989631934,
+            "complete": 123456,
+            "pooled_complete": 123456,
+            "complete_fraction": 0.9579143389199255,
+            "pooled_complete_fraction": 0.9579143389199255,
+            "common_complete": 123456,
+            "common_flagged": 0.012498379989631934,
+            "common_pooled_flagged": 0.012498379989631934
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 129051,
+            "unclassified": 4125,
+            "flagged": 2372,
+            "flagged_basin_events": 299,
+            "flagged_fraction": 0.018380330257030165,
+            "complete": 129051,
+            "pooled_complete": 129051,
+            "complete_fraction": 0.9690259506217337,
+            "pooled_complete_fraction": 0.9690259506217337,
+            "common_complete": 129051,
+            "common_flagged": 0.018380330257030165,
+            "common_pooled_flagged": 0.018380330257030165
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 130086,
+            "unclassified": 3090,
+            "flagged": 879,
+            "flagged_basin_events": 127,
+            "flagged_fraction": 0.006757068400904017,
+            "complete": 130086,
+            "pooled_complete": 130086,
+            "complete_fraction": 0.9767976211930077,
+            "pooled_complete_fraction": 0.9767976211930077,
+            "common_complete": 130086,
+            "common_flagged": 0.006757068400904017,
+            "common_pooled_flagged": 0.006757068400904017
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 121394,
+            "unclassified": 7486,
+            "flagged": 5634,
+            "flagged_basin_events": 299,
+            "flagged_fraction": 0.04641086050381403,
+            "complete": 121394,
+            "pooled_complete": 121394,
+            "complete_fraction": 0.9419149596523898,
+            "pooled_complete_fraction": 0.9419149596523898,
+            "common_complete": 121394,
+            "common_flagged": 0.04641086050381403,
+            "common_pooled_flagged": 0.04641086050381403
+          }
+        }
+      },
+      "split_june": {
+        "total_targets": 524112,
+        "eligible": 380531,
+        "unclassified": 143581,
+        "flagged": 10087,
+        "flagged_basin_events": 795,
+        "flagged_fraction": 0.02650769582504448,
+        "complete": 380531,
+        "pooled_complete": 503987,
+        "complete_fraction": 0.7260490124248252,
+        "pooled_complete_fraction": 0.9616017187166102,
+        "common_complete": 380531,
+        "common_flagged": 0.02650769582504448,
+        "common_pooled_flagged": 0.023348951859375452,
+        "eligible_threshold_contexts": 179,
+        "stable_fraction": 0.9385474860335196,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 0,
+            "unclassified": 128880,
+            "flagged": 0,
+            "flagged_basin_events": 0,
+            "flagged_fraction": null,
+            "complete": 0,
+            "pooled_complete": 123456,
+            "complete_fraction": 0.0,
+            "pooled_complete_fraction": 0.9579143389199255,
+            "common_complete": 0,
+            "common_flagged": null,
+            "common_pooled_flagged": null
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 129051,
+            "unclassified": 4125,
+            "flagged": 2769,
+            "flagged_basin_events": 331,
+            "flagged_fraction": 0.021456633423995165,
+            "complete": 129051,
+            "pooled_complete": 129051,
+            "complete_fraction": 0.9690259506217337,
+            "pooled_complete_fraction": 0.9690259506217337,
+            "common_complete": 129051,
+            "common_flagged": 0.021456633423995165,
+            "common_pooled_flagged": 0.018380330257030165
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 130086,
+            "unclassified": 3090,
+            "flagged": 1110,
+            "flagged_basin_events": 156,
+            "flagged_fraction": 0.008532816751994835,
+            "complete": 130086,
+            "pooled_complete": 130086,
+            "complete_fraction": 0.9767976211930077,
+            "pooled_complete_fraction": 0.9767976211930077,
+            "common_complete": 130086,
+            "common_flagged": 0.008532816751994835,
+            "common_pooled_flagged": 0.006757068400904017
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 121394,
+            "unclassified": 7486,
+            "flagged": 6208,
+            "flagged_basin_events": 324,
+            "flagged_fraction": 0.05113926553206913,
+            "complete": 121394,
+            "pooled_complete": 121394,
+            "complete_fraction": 0.9419149596523898,
+            "pooled_complete_fraction": 0.9419149596523898,
+            "common_complete": 121394,
+            "common_flagged": 0.05113926553206913,
+            "common_pooled_flagged": 0.04641086050381403
+          }
+        }
+      },
+      "split_september": {
+        "total_targets": 524112,
+        "eligible": 437412,
+        "unclassified": 86700,
+        "flagged": 7709,
+        "flagged_basin_events": 754,
+        "flagged_fraction": 0.017624116393697476,
+        "complete": 437412,
+        "pooled_complete": 503987,
+        "complete_fraction": 0.8345773422474586,
+        "pooled_complete_fraction": 0.9616017187166102,
+        "common_complete": 437412,
+        "common_flagged": 0.017624116393697476,
+        "common_pooled_flagged": 0.01659305185957404,
+        "eligible_threshold_contexts": 260,
+        "stable_fraction": 0.95,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 123456,
+            "unclassified": 5424,
+            "flagged": 1254,
+            "flagged_basin_events": 184,
+            "flagged_fraction": 0.01015746500777605,
+            "complete": 123456,
+            "pooled_complete": 123456,
+            "complete_fraction": 0.9579143389199255,
+            "pooled_complete_fraction": 0.9579143389199255,
+            "common_complete": 123456,
+            "common_flagged": 0.01015746500777605,
+            "common_pooled_flagged": 0.012498379989631934
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 129051,
+            "unclassified": 4125,
+            "flagged": 2001,
+            "flagged_basin_events": 263,
+            "flagged_fraction": 0.01550549782644071,
+            "complete": 129051,
+            "pooled_complete": 129051,
+            "complete_fraction": 0.9690259506217337,
+            "pooled_complete_fraction": 0.9690259506217337,
+            "common_complete": 129051,
+            "common_flagged": 0.01550549782644071,
+            "common_pooled_flagged": 0.018380330257030165
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 130086,
+            "unclassified": 3090,
+            "flagged": 757,
+            "flagged_basin_events": 105,
+            "flagged_fraction": 0.005819227280414495,
+            "complete": 130086,
+            "pooled_complete": 130086,
+            "complete_fraction": 0.9767976211930077,
+            "pooled_complete_fraction": 0.9767976211930077,
+            "common_complete": 130086,
+            "common_flagged": 0.005819227280414495,
+            "common_pooled_flagged": 0.006757068400904017
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 54819,
+            "unclassified": 74061,
+            "flagged": 3697,
+            "flagged_basin_events": 206,
+            "flagged_fraction": 0.06744012112588701,
+            "complete": 54819,
+            "pooled_complete": 121394,
+            "complete_fraction": 0.4253491620111732,
+            "pooled_complete_fraction": 0.9419149596523898,
+            "common_complete": 54819,
+            "common_flagged": 0.06744012112588701,
+            "common_pooled_flagged": 0.0449479195169558
+          }
+        }
+      },
+      "split_both": {
+        "total_targets": 524112,
+        "eligible": 286854,
+        "unclassified": 237258,
+        "flagged": 6930,
+        "flagged_basin_events": 594,
+        "flagged_fraction": 0.02415863122006317,
+        "complete": 286854,
+        "pooled_complete": 503987,
+        "complete_fraction": 0.5473143144976647,
+        "pooled_complete_fraction": 0.9616017187166102,
+        "common_complete": 286854,
+        "common_flagged": 0.02415863122006317,
+        "common_pooled_flagged": 0.019278099660454448,
+        "eligible_threshold_contexts": 241,
+        "stable_fraction": 0.6887966804979253,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 0,
+            "unclassified": 128880,
+            "flagged": 0,
+            "flagged_basin_events": 0,
+            "flagged_fraction": null,
+            "complete": 0,
+            "pooled_complete": 123456,
+            "complete_fraction": 0.0,
+            "pooled_complete_fraction": 0.9579143389199255,
+            "common_complete": 0,
+            "common_flagged": null,
+            "common_pooled_flagged": null
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 115680,
+            "unclassified": 17496,
+            "flagged": 2274,
+            "flagged_basin_events": 279,
+            "flagged_fraction": 0.019657676348547717,
+            "complete": 115680,
+            "pooled_complete": 129051,
+            "complete_fraction": 0.8686249774734186,
+            "pooled_complete_fraction": 0.9690259506217337,
+            "common_complete": 115680,
+            "common_flagged": 0.019657676348547717,
+            "common_pooled_flagged": 0.019398340248962656
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 116355,
+            "unclassified": 16821,
+            "flagged": 959,
+            "flagged_basin_events": 120,
+            "flagged_fraction": 0.008242017962270637,
+            "complete": 116355,
+            "pooled_complete": 130086,
+            "complete_fraction": 0.8736934582807713,
+            "pooled_complete_fraction": 0.9767976211930077,
+            "common_complete": 116355,
+            "common_flagged": 0.008242017962270637,
+            "common_pooled_flagged": 0.007064586824803403
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 54819,
+            "unclassified": 74061,
+            "flagged": 3697,
+            "flagged_basin_events": 206,
+            "flagged_fraction": 0.06744012112588701,
+            "complete": 54819,
+            "pooled_complete": 121394,
+            "complete_fraction": 0.4253491620111732,
+            "pooled_complete_fraction": 0.9419149596523898,
+            "common_complete": 54819,
+            "common_flagged": 0.06744012112588701,
+            "common_pooled_flagged": 0.0449479195169558
+          }
+        }
+      }
+    },
+    "policy_a_3h": {
+      "pooled": {
+        "total_targets": 524112,
+        "eligible": 521991,
+        "both_signals": 476826,
+        "partial": 45165,
+        "unclassified": 2121,
+        "not_flagged": 452786,
+        "monitor": 43997,
+        "priority_review": 25208,
+        "flagged_basin_events": 4652,
+        "level_changes_between_classified_hours": 25109,
+        "flagged_fraction_of_classified": 0.13257891419583862,
+        "complete": 476826,
+        "pooled_complete": 476826,
+        "complete_fraction": 0.9097788258998076,
+        "pooled_complete_fraction": 0.9097788258998076,
+        "common_complete": 476826,
+        "common_flagged": 0.14093400947096005,
+        "common_pooled_flagged": 0.14093400947096005,
+        "eligible_threshold_contexts": 357,
+        "stable_fraction": 0.7675070028011205,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 128293,
+            "both_signals": 117931,
+            "partial": 10362,
+            "unclassified": 587,
+            "not_flagged": 114037,
+            "monitor": 10067,
+            "priority_review": 4189,
+            "flagged_basin_events": 1039,
+            "level_changes_between_classified_hours": 6293,
+            "flagged_fraction_of_classified": 0.11112063791477321,
+            "complete": 117931,
+            "pooled_complete": 117931,
+            "complete_fraction": 0.9150450031036623,
+            "pooled_complete_fraction": 0.9150450031036623,
+            "common_complete": 117931,
+            "common_flagged": 0.11944272498325292,
+            "common_pooled_flagged": 0.11944272498325292
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 132685,
+            "both_signals": 120830,
+            "partial": 11855,
+            "unclassified": 491,
+            "not_flagged": 113739,
+            "monitor": 12371,
+            "priority_review": 6575,
+            "flagged_basin_events": 1333,
+            "level_changes_between_classified_hours": 7027,
+            "flagged_fraction_of_classified": 0.14278931303463088,
+            "complete": 120830,
+            "pooled_complete": 120830,
+            "complete_fraction": 0.9072956088184058,
+            "pooled_complete_fraction": 0.9072956088184058,
+            "common_complete": 120830,
+            "common_flagged": 0.14855582222957875,
+            "common_pooled_flagged": 0.14855582222957875
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 132842,
+            "both_signals": 123376,
+            "partial": 9466,
+            "unclassified": 334,
+            "not_flagged": 117360,
+            "monitor": 10769,
+            "priority_review": 4713,
+            "flagged_basin_events": 1535,
+            "level_changes_between_classified_hours": 6802,
+            "flagged_fraction_of_classified": 0.11654446635853119,
+            "complete": 123376,
+            "pooled_complete": 123376,
+            "complete_fraction": 0.9264131675376944,
+            "pooled_complete_fraction": 0.9264131675376944,
+            "common_complete": 123376,
+            "common_flagged": 0.11988555310595253,
+            "common_pooled_flagged": 0.11988555310595253
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 128171,
+            "both_signals": 114689,
+            "partial": 13482,
+            "unclassified": 709,
+            "not_flagged": 107650,
+            "monitor": 10790,
+            "priority_review": 9731,
+            "flagged_basin_events": 882,
+            "level_changes_between_classified_hours": 4959,
+            "flagged_fraction_of_classified": 0.16010642032909161,
+            "complete": 114689,
+            "pooled_complete": 114689,
+            "complete_fraction": 0.8898898199875853,
+            "pooled_complete_fraction": 0.8898898199875853,
+            "common_complete": 114689,
+            "common_flagged": 0.17764563297264777,
+            "common_pooled_flagged": 0.17764563297264777
+          }
+        }
+      },
+      "split_june": {
+        "total_targets": 524112,
+        "eligible": 520568,
+        "both_signals": 359515,
+        "partial": 161053,
+        "unclassified": 3544,
+        "not_flagged": 456132,
+        "monitor": 43658,
+        "priority_review": 20778,
+        "flagged_basin_events": 4668,
+        "level_changes_between_classified_hours": 23027,
+        "flagged_fraction_of_classified": 0.12378017857417282,
+        "complete": 359515,
+        "pooled_complete": 476826,
+        "complete_fraction": 0.6859507128247397,
+        "pooled_complete_fraction": 0.9097788258998076,
+        "common_complete": 359515,
+        "common_flagged": 0.14720943493317387,
+        "common_pooled_flagged": 0.1479576651878225,
+        "eligible_threshold_contexts": 537,
+        "stable_fraction": 0.7486033519553073,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 126870,
+            "both_signals": 620,
+            "partial": 126250,
+            "unclassified": 2010,
+            "not_flagged": 117231,
+            "monitor": 9612,
+            "priority_review": 27,
+            "flagged_basin_events": 1076,
+            "level_changes_between_classified_hours": 4128,
+            "flagged_fraction_of_classified": 0.0759754078978482,
+            "complete": 620,
+            "pooled_complete": 117931,
+            "complete_fraction": 0.004810676598386096,
+            "pooled_complete_fraction": 0.9150450031036623,
+            "common_complete": 620,
+            "common_flagged": 0.15483870967741936,
+            "common_pooled_flagged": 0.12580645161290321
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 132685,
+            "both_signals": 120830,
+            "partial": 11855,
+            "unclassified": 491,
+            "not_flagged": 113856,
+            "monitor": 12407,
+            "priority_review": 6422,
+            "flagged_basin_events": 1320,
+            "level_changes_between_classified_hours": 6992,
+            "flagged_fraction_of_classified": 0.14190752534197534,
+            "complete": 120830,
+            "pooled_complete": 120830,
+            "complete_fraction": 0.9072956088184058,
+            "pooled_complete_fraction": 0.9072956088184058,
+            "common_complete": 120830,
+            "common_flagged": 0.1470412976909708,
+            "common_pooled_flagged": 0.14855582222957875
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 132842,
+            "both_signals": 123376,
+            "partial": 9466,
+            "unclassified": 334,
+            "not_flagged": 117075,
+            "monitor": 10954,
+            "priority_review": 4813,
+            "flagged_basin_events": 1521,
+            "level_changes_between_classified_hours": 6872,
+            "flagged_fraction_of_classified": 0.11868987217897954,
+            "complete": 123376,
+            "pooled_complete": 123376,
+            "complete_fraction": 0.9264131675376944,
+            "pooled_complete_fraction": 0.9264131675376944,
+            "common_complete": 123376,
+            "common_flagged": 0.12170924653092983,
+            "common_pooled_flagged": 0.11988555310595253
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 128171,
+            "both_signals": 114689,
+            "partial": 13482,
+            "unclassified": 709,
+            "not_flagged": 107970,
+            "monitor": 10685,
+            "priority_review": 9516,
+            "flagged_basin_events": 880,
+            "level_changes_between_classified_hours": 5006,
+            "flagged_fraction_of_classified": 0.15760975571697186,
+            "complete": 114689,
+            "pooled_complete": 114689,
+            "complete_fraction": 0.8898898199875853,
+            "pooled_complete_fraction": 0.8898898199875853,
+            "common_complete": 114689,
+            "common_flagged": 0.1747770056413431,
+            "common_pooled_flagged": 0.17764563297264777
+          }
+        }
+      },
+      "split_september": {
+        "total_targets": 524112,
+        "eligible": 521054,
+        "both_signals": 434970,
+        "partial": 86084,
+        "unclassified": 3058,
+        "not_flagged": 451599,
+        "monitor": 45157,
+        "priority_review": 24298,
+        "flagged_basin_events": 4774,
+        "level_changes_between_classified_hours": 24412,
+        "flagged_fraction_of_classified": 0.13329712467421803,
+        "complete": 434970,
+        "pooled_complete": 476826,
+        "complete_fraction": 0.8299180327868853,
+        "pooled_complete_fraction": 0.9097788258998076,
+        "common_complete": 434970,
+        "common_flagged": 0.14596179046830815,
+        "common_pooled_flagged": 0.1432282686162264,
+        "eligible_threshold_contexts": 688,
+        "stable_fraction": 0.6744186046511628,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 127905,
+            "both_signals": 105707,
+            "partial": 22198,
+            "unclassified": 975,
+            "not_flagged": 114683,
+            "monitor": 9482,
+            "priority_review": 3740,
+            "flagged_basin_events": 1028,
+            "level_changes_between_classified_hours": 5723,
+            "flagged_fraction_of_classified": 0.10337359759196278,
+            "complete": 105707,
+            "pooled_complete": 117931,
+            "complete_fraction": 0.8201970825574177,
+            "pooled_complete_fraction": 0.9150450031036623,
+            "common_complete": 105707,
+            "common_flagged": 0.11500657477745088,
+            "common_pooled_flagged": 0.12104212587624283
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 132491,
+            "both_signals": 108155,
+            "partial": 24336,
+            "unclassified": 685,
+            "not_flagged": 114411,
+            "monitor": 12273,
+            "priority_review": 5807,
+            "flagged_basin_events": 1341,
+            "level_changes_between_classified_hours": 6817,
+            "flagged_fraction_of_classified": 0.13646209931240613,
+            "complete": 108155,
+            "pooled_complete": 120830,
+            "complete_fraction": 0.8121208025470055,
+            "pooled_complete_fraction": 0.9072956088184058,
+            "common_complete": 108155,
+            "common_flagged": 0.14575377929822939,
+            "common_pooled_flagged": 0.1511904211548241
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 132543,
+            "both_signals": 110210,
+            "partial": 22333,
+            "unclassified": 633,
+            "not_flagged": 117941,
+            "monitor": 10682,
+            "priority_review": 3920,
+            "flagged_basin_events": 1549,
+            "level_changes_between_classified_hours": 6444,
+            "flagged_fraction_of_classified": 0.11016802094414643,
+            "complete": 110210,
+            "pooled_complete": 123376,
+            "complete_fraction": 0.8275515107827236,
+            "pooled_complete_fraction": 0.9264131675376944,
+            "common_complete": 110210,
+            "common_flagged": 0.11574267307866799,
+            "common_pooled_flagged": 0.12173124035931404
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 128115,
+            "both_signals": 110898,
+            "partial": 17217,
+            "unclassified": 765,
+            "not_flagged": 104564,
+            "monitor": 12720,
+            "priority_review": 10831,
+            "flagged_basin_events": 1001,
+            "level_changes_between_classified_hours": 5392,
+            "flagged_fraction_of_classified": 0.18382703040237286,
+            "complete": 110898,
+            "pooled_complete": 114689,
+            "complete_fraction": 0.8604748603351955,
+            "pooled_complete_fraction": 0.8898898199875853,
+            "common_complete": 110898,
+            "common_flagged": 0.20570253746686143,
+            "common_pooled_flagged": 0.17797435481253043
+          }
+        }
+      },
+      "split_both": {
+        "total_targets": 524112,
+        "eligible": 520512,
+        "both_signals": 355724,
+        "partial": 164788,
+        "unclassified": 3600,
+        "not_flagged": 454157,
+        "monitor": 44926,
+        "priority_review": 21429,
+        "flagged_basin_events": 4778,
+        "level_changes_between_classified_hours": 23089,
+        "flagged_fraction_of_classified": 0.12748025021517276,
+        "complete": 355724,
+        "pooled_complete": 476826,
+        "complete_fraction": 0.6787175260249717,
+        "pooled_complete_fraction": 0.9097788258998076,
+        "common_complete": 355724,
+        "common_flagged": 0.15317212220710438,
+        "common_pooled_flagged": 0.14774375639540768,
+        "eligible_threshold_contexts": 888,
+        "stable_fraction": 0.6554054054054054,
+        "calendar_months": {
+          "6": {
+            "total_targets": 128880,
+            "eligible": 126870,
+            "both_signals": 620,
+            "partial": 126250,
+            "unclassified": 2010,
+            "not_flagged": 117231,
+            "monitor": 9612,
+            "priority_review": 27,
+            "flagged_basin_events": 1076,
+            "level_changes_between_classified_hours": 4128,
+            "flagged_fraction_of_classified": 0.0759754078978482,
+            "complete": 620,
+            "pooled_complete": 117931,
+            "complete_fraction": 0.004810676598386096,
+            "pooled_complete_fraction": 0.9150450031036623,
+            "common_complete": 620,
+            "common_flagged": 0.15483870967741936,
+            "common_pooled_flagged": 0.12580645161290321
+          },
+          "7": {
+            "total_targets": 133176,
+            "eligible": 132685,
+            "both_signals": 120830,
+            "partial": 11855,
+            "unclassified": 491,
+            "not_flagged": 114435,
+            "monitor": 12026,
+            "priority_review": 6224,
+            "flagged_basin_events": 1326,
+            "level_changes_between_classified_hours": 7004,
+            "flagged_fraction_of_classified": 0.1375438067603723,
+            "complete": 120830,
+            "pooled_complete": 120830,
+            "complete_fraction": 0.9072956088184058,
+            "pooled_complete_fraction": 0.9072956088184058,
+            "common_complete": 120830,
+            "common_flagged": 0.1433170570222627,
+            "common_pooled_flagged": 0.14855582222957875
+          },
+          "8": {
+            "total_targets": 133176,
+            "eligible": 132842,
+            "both_signals": 123376,
+            "partial": 9466,
+            "unclassified": 334,
+            "not_flagged": 117927,
+            "monitor": 10568,
+            "priority_review": 4347,
+            "flagged_basin_events": 1519,
+            "level_changes_between_classified_hours": 6532,
+            "flagged_fraction_of_classified": 0.1122762379367971,
+            "complete": 123376,
+            "pooled_complete": 123376,
+            "complete_fraction": 0.9264131675376944,
+            "pooled_complete_fraction": 0.9264131675376944,
+            "common_complete": 123376,
+            "common_flagged": 0.11559784723122811,
+            "common_pooled_flagged": 0.11988555310595253
+          },
+          "9": {
+            "total_targets": 128880,
+            "eligible": 128115,
+            "both_signals": 110898,
+            "partial": 17217,
+            "unclassified": 765,
+            "not_flagged": 104564,
+            "monitor": 12720,
+            "priority_review": 10831,
+            "flagged_basin_events": 1001,
+            "level_changes_between_classified_hours": 5392,
+            "flagged_fraction_of_classified": 0.18382703040237286,
+            "complete": 110898,
+            "pooled_complete": 114689,
+            "complete_fraction": 0.8604748603351955,
+            "pooled_complete_fraction": 0.8898898199875853,
+            "common_complete": 110898,
+            "common_flagged": 0.20570253746686143,
+            "common_pooled_flagged": 0.17797435481253043
+          }
+        }
+      }
+    }
+  },
+  "threshold_statistics_digest": "4f850004c7f29d269c4ad30c5dd3de2ca28645b6db421c6e9e46ca995755043e",
+  "frozen_thresholds_digest": "3a5be6722352f43ffc17a2060d9c08fc83a4ac3da2cbf22bc35b4a7f2447bb6b",
+  "selection_digest": "924288003128d84fa4eacfcb1d0be8e9e1b3170eb4895051669a0af3e2b5c7d4"
+}

@@ -4,7 +4,15 @@
 
 **Phạm vi:** 179 lưu vực HydroBASINS L12 trong vùng nghiên cứu Sơn La. Tài liệu này mở rộng `Ke_hoach_SCS_CN_do_am_va_runoff_Son_La.docx` từ cửa sổ 3 giờ sang đánh giá đa cửa sổ và dự phóng ngắn hạn. Hai tài liệu đi kèm là `FloodLakeKG_Adaptive_Streaming_Implementation_Plan.md` và `FloodLakeKG_Web_Dashboard_Implementation_Plan_v2.md`.
 
-**Contract liên tài liệu:** `FloodLakeKG_Gold_Impact_Design_and_Implementation_Plan.md` là đặc tả chuẩn về impact, Gold schema, release và routing. Không triển khai PostgreSQL/PostGIS/Redis serving; dashboard/routing query Gold qua Trino/FastAPI. Quan hệ KG có version; kết quả impact được materialize tự động, không phụ thuộc thao tác UI. `flood.assessment.updated` thông báo assessment đã commit/DQ, đánh thức impact DAG và controller (controller chỉ nhận primary LIVE). `flood.risk_release.published` chỉ phát sau khi Gold effective assessment, impact, DQ/lineage và `meta.risk_release_manifest` đã hoàn chỉnh. Dashboard/routing pin cùng `release_id` + `target_time` + graph/road/basin versions; không tự chọn latest từng bảng. LIVE/REPLAY/WHAT_IF tách scope và không promote nhầm. Mọi thời điểm lưu UTC.
+Dashboard và routing đọc Gold qua Trino/FastAPI, ghim cùng `release_id`,
+`target_time` và các phiên bản basin, graph, road. Impact chạy từ assessment
+đã qua DQ. Manifest xác nhận release sau khi các đầu ra và lineage đã hoàn
+tất. LIVE, REPLAY và WHAT_IF tách ngữ cảnh. Mọi thời điểm lưu UTC.
+[Thiết kế Gold, Impact và routing](FloodLakeKG_Gold_Impact_Design_and_Implementation_Plan%20%281%29.md)
+
+OpenWeather pilot phục vụ forecast tại điểm từ Redis. Các phần dưới về
+OpenWeather trong SCS–CN, cấp cảnh báo và tác động là hướng nghiên cứu sau
+pilot. [Plan OpenWeather hiện hành](FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
 
 ## 1. Mục tiêu và nguyên tắc
 

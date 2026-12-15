@@ -44,11 +44,16 @@ LIMIT 10;
 
 Giờ chưa có tệp được ghi vào fetch audit với `PdirNowNotPublished`. Lịch tự động
 kiểm lại trong phạm vi 24 giờ gần nhất. Với khoảng cũ hơn, trigger `backfill`
-với biên giờ UTC. Thêm `"recheck_revisions":true` vào conf của khoảng nhỏ nếu
+với biên giờ UTC. `archive_start_at` cho phép backfill tay từ 01/01/2020
+trong phạm vi đồ án. `start_at` vẫn điều khiển mốc bắt đầu chạy tự động.
+Tra file trong [kho giờ CHRS](https://persiann.eng.uci.edu/CHRSdata/PDIRNow/PDIRNow1hourly/).
+Thêm `"recheck_revisions":true` vào conf của khoảng nhỏ nếu
 cần tải lại để so checksum. `ETag` và `Last-Modified` nếu có được ghi trong
 metadata. Payload cắt AOI đổi checksum sẽ tạo Raw revision mới. Payload Raw
 đủ điều kiện lifecycle có thể hết hạn sau 7 ngày. Lịch sử Bronze/Silver và
-lineage vẫn phục vụ đối chiếu.
+lineage vẫn phục vụ đối chiếu. `available_at` của file backfill ghi thời điểm
+hệ thống thực sự nhận được file. Dùng dữ liệu này để hiệu chỉnh theo lịch sử
+của sản phẩm và giữ `available_at` khi kiểm tra vận hành theo thời điểm.
 
 Nếu Bronze đã commit nhưng task `emit_bronze_change` bị lỗi, clear task đó
 trong run gốc để phát lại sự kiện từ kết quả Bronze của run. Silver tự kiểm
@@ -59,9 +64,9 @@ receipt khi nhận lại cùng `change_id`.
 `allow_pdir_now_fallback` đã bật trong `config/pipelines/gold/basin_flood_assessment.yaml`.
 Sau khi xác nhận dữ liệu ở Silver, trigger `gold_basin_flood_assessment` ở mode
 operational. Lần đầu chọn một target giờ
-tròn đã có đủ đầu vào và dùng `as_of_time` sau thời điểm Silver publish. V1
-giữ assessment 3 giờ. Tải ít nhất ba cửa sổ mưa giờ tròn liên tiếp cho target
-chọn thử. Để kiểm mưa dư SCS–CN, cần thêm chuỗi warm-up đủ để nhận diện đoạn
+tròn đã có đủ đầu vào và dùng `as_of_time` sau thời điểm Silver publish.
+Assessment tính 1, 3 và 6 giờ. Cửa sổ 6 giờ cần sáu giờ mưa liên tiếp.
+Để kiểm mưa dư SCS–CN, cần thêm chuỗi warm-up đủ để nhận diện đoạn
 khô trước đợt mưa. Gold phản ánh độ đầy đủ của đầu vào khi có giờ thiếu.
 
 ```bash

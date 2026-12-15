@@ -4,6 +4,43 @@ File này ghi lại nút thắt, thay đổi và kết quả đo của từng DA
 mục mới theo mẫu ở cuối file. Các số đo là quan sát trên môi trường local và run được nêu rõ,
 không phải cam kết thời gian cho mọi máy hoặc mọi tập dữ liệu.
 
+## `pdir_now_ingest` — một giờ dữ liệu mất 11 phút, 11/12/2026
+
+Run `scheduled__2026-12-11T11:20:00+00:00` thành công sau **11 phút 08 giây**.
+Run tải một file cho cửa sổ `10:00–11:00 UTC`, ghi `1` raster slice Bronze
+và phát sự kiện cho Silver. Các task trên đường chạy chính gần như bắt đầu
+ngay sau khi được đưa vào hàng đợi Airflow.
+
+| Bước | Thời gian |
+| --- | ---: |
+| `landing_raw.check_source_grid` | 30 giây |
+| `landing_raw.fetch_missing_or_revised` | 14 giây |
+| `landing_raw.scope_fetched_payload` | 4 giây |
+| `landing_raw.register_raw_and_meta` | 49 giây |
+| `bronze.discover_unparsed_batches` | 29 giây |
+| `bronze.parse_bronze` | 421 giây |
+| ↳ Parse raster / commit dữ liệu Bronze | 0,008 / 7,397 giây |
+| ↳ Audit lifecycle sau commit | **294,603 giây** |
+| `bronze.emit_bronze_change` | 24 giây |
+| `expire_transient_raw` | 23 giây, không có object cần xóa |
+
+Sau khi ghi Bronze, `mark_bronze_evidence_many` cập nhật một dòng
+`meta.object_lifecycle` để gắn snapshot, DQ và lineage. Lần ghi này xóa đúng
+một file cũ và thêm một file mới. Snapshot trước cập nhật
+`3647018247451919181` có **1.117 manifest, 1.117 data file và 32.984 dòng**,
+không partition. Lọc đúng `object_id` vẫn lập kế hoạch đọc 391 file với
+25.533 record ứng viên. Predicate trả đúng một dòng. Probe trên snapshot
+đó mất 2,36 giây lập kế hoạch và 3,03 giây lấy dòng. Khi mô phỏng chỉ đọc
+391 file ứng viên theo từng file, chỉ một file có đúng object và lượt đọc
+mất 2,42 giây. Probe này xác nhận phạm vi đọc rộng nhưng chưa tái hiện được
+294,6 giây của lần upsert thật. Phase cần đo tách tiếp là scan lần hai,
+chuẩn bị overwrite và commit catalog.
+
+Sự kiện Bronze phát lúc `11:30:24 UTC`. Run Silver tương ứng bắt đầu lập
+kế hoạch lúc `11:32:42 UTC` và ghi xong lúc `11:36:37 UTC`, tức khoảng
+**6 phút 13 giây sau sự kiện**. Đây là DAG riêng. Số đo 11 phút ở trên tính
+đến lúc PDIR kết thúc. Lượt kiểm tra này giữ cấu hình và code DAG hiện tại.
+
 ## `gsmap_standard_ingest` — cập nhật 28/10/2026
 
 **Run dùng để đo:** `scheduled__2026-10-27T06:27:00+00:00`. Cấu hình run cho phép tối đa 2.160
@@ -462,6 +499,101 @@ tại thời điểm probe, nên kết quả cho thấy số tháng đọc giả
   Sơn La. Phép thử listing GSMaP NOW bị FTP từ chối kết nối. Chưa có chuỗi
   24 cửa sổ thực tế để tính p50/p95, nên mục tiêu p95 10 phút vẫn là mốc
   nghiệm thu khi chạy pilot.
+
+## Weather Raw → Bronze → Silver — giới hạn inventory và gộp manifest Iceberg, 14/12/2026
+
+Log Airflow trước khi sửa ghi nhận các mốc dưới đây trên stack cục bộ.
+
+| Bước | Thời gian ghi nhận |
+| --- | --- |
+| GSMaP NOW `bronze.discover_unparsed_batches` | Trung vị 21 phút 41 giây trên 6 task thành công, dài nhất 28 phút 49 giây. Có các lượt bị hệ thống dừng, Airflow báo nghi thiếu RAM. |
+| GFS `bronze.parse_bronze` | Lượt thành công 433 giây. Parse 0,52 giây, commit Bronze 7,57 giây, lifecycle 278,70 giây. |
+| `silver_weather_incremental.publish_changed_windows` | Trung vị 233,4 giây trên 40 task thành công. Hai lượt GSMaP NOW lần lượt mất thêm 147 và 169 giây cho audit sau Spark. |
+
+Raw discovery giờ lọc `source_id` và `product` ở Iceberg, đọc riêng
+`object_id` cho Bronze. Hai DAG GSMaP có chung nguồn và kiểm riêng Standard
+hoặc NOW. Trino đếm 32.667 object Standard và 203 object NOW trước lượt đo.
+Catch-up lập số cửa sổ theo limit trước khi tra inventory theo
+`valid_time`. Bronze vẫn phát hiện Raw đăng ký từ lượt trước chưa có audit
+thành công. Probe chỉ đọc trên stack thật cho GSMaP NOW mất **34,409 giây** và
+tìm được hai object cần xử lý. Đây là đo bước discovery riêng, so với log
+của các cửa sổ trước đó.
+
+Spark đã gộp manifest trên các bảng inventory, Bronze và Meta trực tiếp
+trong lakehouse. Snapshot lifecycle trước và sau bảo trì đều tham chiếu
+1.131 file Parquet chứa 33.202 dòng. [Tài liệu Iceberg](https://iceberg.apache.org/docs/latest/spark-procedures/#rewrite_manifests)
+
+| Bảng | Manifest trước | Sau khi gộp |
+| --- | ---: | ---: |
+| `meta.source_objects` | 1.725 | 2 |
+| `meta.object_lifecycle` | 1.131 | 1 |
+| `meta.ingest_attempts` | 1.434 | 1 |
+| `meta.pipeline_runs` | 1.391 | 1 |
+| `meta.table_snapshot_ref` | 1.382 | 1 |
+| `meta.quality_results` | 1.527 | 1 |
+| `meta.lineage_edges` | 1.358 | 1 |
+| `bronze.weather_raster_slice` | 1.130 | 1 |
+
+Thử GFS sau khi gộp manifest vẫn gặp `SIGKILL` ở Bronze. Bộ đếm cgroup của
+scheduler lúc kiểm tra ghi nhận `oom_kill=1`. Bước lifecycle còn phải cập
+nhật một bảng với hơn 1.100 file Parquet nhỏ. Spark đã gộp các file cũ của
+`meta.object_lifecycle` từ **1.132 xuống 10** và `meta.pipeline_runs` từ
+**1.393 xuống 16**, theo khóa của từng bảng. Bảo trì theo file cũ tránh
+tranh ghi với những dòng run mới. Các task weather mặc định dùng tối đa
+bốn worker PyIceberg cho mỗi tiến trình Airflow.
+
+Trong lượt Silver GSMaP NOW chạy cùng lúc bảo trì, audit sau Spark mất
+**30,88 giây**. Lượt này phải retry và MERGE trong Spark có một lần kéo dài
+399,77 giây. Số đo audit dùng để đối chiếu riêng phần Meta, không dùng làm
+tổng thời gian cho một slot Live.
+
+Sau khi gộp file audit, Bronze GSMaP NOW xử lý hai object trong **60,99 giây**,
+riêng lifecycle **14,96 giây**. Lượt Bronze GFS cho cycle `2026-12-14T00:00Z`
+phục hồi từ Raw đã có và chạy thành công trong **87,24 giây**, với thời gian
+lifecycle **18,35 giây**. Hai cycle thử có cùng số slice. So với lượt cycle
+18Z, thời gian Bronze GFS giảm từ **432,74 giây**, riêng lifecycle giảm từ
+**278,70 giây**. Hai lượt khác cycle và điều kiện tải nên đây là đối chiếu
+thực tế theo task.
+
+Lượt GSMaP NOW `scheduled__2026-12-14T08:37:00Z` mất **16 phút 26 giây** từ
+lúc Airflow bắt đầu DAG ingest đến lúc Silver audit xong. Discovery mất
+15,0 giây, Bronze mất 59,0 giây theo task Airflow và DAG Silver mất **1 phút
+55 giây**. Mốc provider được ghi nhận là `08:56:41Z`, đến lúc Silver audit
+xong là `09:01:10Z`, tương đương 4 phút 29 giây kể từ khi fetch thấy object.
+Có khoảng chờ 10 phút 12 giây giữa `register_dynamic_registry` và
+`check_source_grid`. Log ghi nhận PostgreSQL vào recovery và một
+`SchedulerJob` kết thúc lỗi trong khoảng này. Task kiểm grid được
+schedule ngay sau khi scheduler hoạt động trở lại.
+
+Manifest GFS cycle 00Z được phát lại từ receipt Bronze đã audit sau khi
+task phát sự kiện của lượt thử bị ngắt. Silver `weather-performance-gfs-20261214t00z`
+hoàn tất trong **1 phút 33 giây**, gồm 25,29 giây audit. Snapshot Silver là
+`3339975036868037763`. Trino xác nhận 2.148 dòng cho 179 basin qua 12 giờ,
+trong đó 2.146 có giá trị. Hai dòng giờ 05Z được đánh dấu thiếu ô và độ phủ
+thấp, lần lượt 70,4% và 70,0%. Đối chiếu Bronze cùng gốc tích lũy cho thấy
+một ô có chênh lệch khoảng −0,0008 mm giữa giờ 04Z và 05Z, dưới dung sai của
+bước chuẩn hóa. Thời gian Bronze và Silver của GFS được đo riêng vì lượt thử
+có khoảng chờ phục hồi Airflow và phát lại manifest.
+
+Các bảng này bật `commit.manifest-merge.enabled` để các lượt ghi mới có thể
+gộp manifest tích lũy. Silver bỏ bước đọc và đối chiếu mưa trong bảng đích
+khi phạm vi incremental chỉ chứa các biến hoặc nguồn không thay thế mưa
+ERA5. Một manifest vẫn được xử lý độc lập, với DQ và audit như trước.
+
+Lệnh bảo trì dùng Spark, chạy khi tải của lakehouse thấp. Mặc định chỉ gộp
+bảng có từ 128 manifest. Dùng `--table meta.object_lifecycle` để giới hạn
+một bảng.
+
+```bash
+docker compose --profile spark run --no-deps --rm spark-submit \
+  --master 'local[1]' --driver-memory 640m --conf spark.ui.enabled=false \
+  /opt/spark/jobs/optimize_weather_manifests.py
+```
+
+Có thể thêm `--compact-keyed-meta --table meta.object_lifecycle --table
+meta.pipeline_runs` khi hai bảng audit tích lũy nhiều file Parquet nhỏ. Lệnh
+này viết lại dữ liệu vật lý của những file được chọn, giữ dòng logic và
+snapshot đọc lịch sử. [Tài liệu Iceberg](https://iceberg.apache.org/docs/latest/spark-procedures/#rewrite_data_files)
 
 ## Mẫu bổ sung cho DAG tiếp theo
 

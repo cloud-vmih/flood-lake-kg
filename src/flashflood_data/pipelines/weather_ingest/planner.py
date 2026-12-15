@@ -82,10 +82,13 @@ def plan_expected_objects(
     request_options: Mapping[str, object] | None = None,
     source_grid_version: str | None = None,
     cell_indices: tuple[int, ...] = (),
+    limit: int | None = None,
 ) -> tuple[PlannedWeatherObject, ...]:
     """Enumerate every expected provider object in a half-open interval."""
     if start.tzinfo is None or end.tzinfo is None:
         raise ValueError("planning bounds must be timezone-aware")
+    if limit is not None and limit < 1:
+        raise ValueError("weather object limit must be positive")
     start = start.astimezone(UTC)
     end = end.astimezone(UTC)
     if stream.chunking == "calendar_day" and any(
@@ -104,7 +107,7 @@ def plan_expected_objects(
     options = dict(stream.options if request_options is None else request_options)
     objects: list[PlannedWeatherObject] = []
     cursor = start
-    while cursor < end:
+    while cursor < end and (limit is None or len(objects) < limit):
         if stream.chunking == "calendar_month":
             window_end = cursor.replace(
                 year=cursor.year + (1 if cursor.month == 12 else 0),
@@ -154,7 +157,7 @@ def plan_expected_objects(
                 variables=stream.variables,
                 request_fingerprint=fingerprint,
                 source_cycle_id=cycle,
-                model_run_time=cursor if source_id == "ifs_openmeteo" else None,
+                model_run_time=cursor if source_id in {"ifs_openmeteo", "gfs_surface"} else None,
                 options=options,
                 source_grid_version=source_grid_version,
                 cell_selection_digest=selection_digest,

@@ -52,6 +52,7 @@ class WeatherAggregationConfig(BaseModel):
     geometry_processing_version: str
     quality_policy_id: str
     min_valid_coverage_fraction: float = Field(gt=0, le=1, allow_inf_nan=False)
+    era5_precipitation_rounding_tolerance_mm: float = Field(default=0.000001, ge=0, allow_inf_nan=False)
     variables: dict[str, WeatherVariablePolicy]
 
     @field_validator("contract_version", "geometry_processing_version", "quality_policy_id")

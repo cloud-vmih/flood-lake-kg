@@ -1,0 +1,973 @@
+{
+  "generated_at_utc": "2026-12-09T10:22:33.549503+00:00",
+  "run_id": "retrospective_son_la_20250726_review_v1",
+  "assessment_conf": {
+    "start": "2025-07-26T13:00:00Z",
+    "end": "2025-07-27T00:00:00Z",
+    "warmup_start": "2025-07-24T13:00:00Z",
+    "as_of_time": "2026-12-09T09:56:06Z",
+    "run_mode": "retrospective",
+    "basin_version": "basin-0a49319fd6108824",
+    "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+    "weather_snapshot_id": 3136145827116157398
+  },
+  "gold_snapshot_id": 5299790524633460107,
+  "query_ids": {
+    "audit": "20261209_102216_00002_8gup5",
+    "per_set": "20261209_102224_00003_8gup5",
+    "candidate_sites": "20261209_102229_00004_8gup5"
+  },
+  "queries": {
+    "audit": "SELECT r.pipeline_run_id AS assessment_set_id, s.iceberg_snapshot_id AS snapshot_id,\n         r.status, to_iso8601(at_timezone(r.published_at, 'UTC')) AS published_at,\n         json_extract_scalar(r.metrics_json, '$.build_metadata.target_time') AS audit_target,\n         CAST(json_extract_scalar(r.metrics_json, '$.build_metadata.window_hours') AS integer) AS audit_window_hours\n  FROM lakehouse.meta.pipeline_runs r\n  JOIN lakehouse.meta.table_snapshot_ref s ON s.pipeline_run_id = r.pipeline_run_id\n    AND s.table_name = 'gold.basin_flood_assessment' AND s.role = 'output'\n    AND s.iceberg_snapshot_id = try_cast(json_extract_scalar(\n      r.metrics_json, '$.output_snapshots[\"gold.basin_flood_assessment\"]') AS bigint)\n  WHERE r.orchestrator_run_id = 'retrospective_son_la_20250726_review_v1' AND r.job_name = 'gold_basin_flood_assessment'\n    AND r.status IN ('succeeded','succeeded_with_warning')\n    AND json_extract_scalar(r.metrics_json, '$.build_metadata.is_full_scope') = 'true'",
+    "per_set": "WITH audited AS (\n  SELECT r.pipeline_run_id AS assessment_set_id, s.iceberg_snapshot_id AS snapshot_id,\n         r.status, to_iso8601(at_timezone(r.published_at, 'UTC')) AS published_at,\n         json_extract_scalar(r.metrics_json, '$.build_metadata.target_time') AS audit_target,\n         CAST(json_extract_scalar(r.metrics_json, '$.build_metadata.window_hours') AS integer) AS audit_window_hours\n  FROM lakehouse.meta.pipeline_runs r\n  JOIN lakehouse.meta.table_snapshot_ref s ON s.pipeline_run_id = r.pipeline_run_id\n    AND s.table_name = 'gold.basin_flood_assessment' AND s.role = 'output'\n    AND s.iceberg_snapshot_id = try_cast(json_extract_scalar(\n      r.metrics_json, '$.output_snapshots[\"gold.basin_flood_assessment\"]') AS bigint)\n  WHERE r.orchestrator_run_id = 'retrospective_son_la_20250726_review_v1' AND r.job_name = 'gold_basin_flood_assessment'\n    AND r.status IN ('succeeded','succeeded_with_warning')\n    AND json_extract_scalar(r.metrics_json, '$.build_metadata.is_full_scope') = 'true'\n),\ns AS (\n  SELECT a.*\n  FROM lakehouse.gold.basin_flood_assessment FOR VERSION AS OF 5299790524633460107 a\n  JOIN audited m ON m.assessment_set_id = a.assessment_set_id\n  WHERE a.assessment_type = 'CURRENT' AND a.run_mode = 'retrospective'\n)\n\n  SELECT assessment_set_id, window_hours, to_iso8601(at_timezone(target_time, 'UTC')) AS target_utc,\n         count(*) AS basin_rows, count(DISTINCT basin_id) AS distinct_basins,\n         count_if(rainfall_mm IS NOT NULL) AS rain_rows,\n         count_if(excess_rainfall_mm IS NOT NULL) AS excess_rows,\n         count_if(runoff_mm IS NOT NULL) AS runoff_rows,\n         count_if(excess_rainfall_mm IS NOT NULL AND runoff_mm IS NOT NULL) AS both_rows,\n         count_if(cn_fallback) AS cn_fallback_rows,\n         count_if(priority_level IS NOT NULL) AS classified_rows\n  FROM s GROUP BY 1,2,3 ORDER BY 3,2",
+    "candidate_sites": "WITH audited AS (\n  SELECT r.pipeline_run_id AS assessment_set_id, s.iceberg_snapshot_id AS snapshot_id,\n         r.status, to_iso8601(at_timezone(r.published_at, 'UTC')) AS published_at,\n         json_extract_scalar(r.metrics_json, '$.build_metadata.target_time') AS audit_target,\n         CAST(json_extract_scalar(r.metrics_json, '$.build_metadata.window_hours') AS integer) AS audit_window_hours\n  FROM lakehouse.meta.pipeline_runs r\n  JOIN lakehouse.meta.table_snapshot_ref s ON s.pipeline_run_id = r.pipeline_run_id\n    AND s.table_name = 'gold.basin_flood_assessment' AND s.role = 'output'\n    AND s.iceberg_snapshot_id = try_cast(json_extract_scalar(\n      r.metrics_json, '$.output_snapshots[\"gold.basin_flood_assessment\"]') AS bigint)\n  WHERE r.orchestrator_run_id = 'retrospective_son_la_20250726_review_v1' AND r.job_name = 'gold_basin_flood_assessment'\n    AND r.status IN ('succeeded','succeeded_with_warning')\n    AND json_extract_scalar(r.metrics_json, '$.build_metadata.is_full_scope') = 'true'\n),\ns AS (\n  SELECT a.*\n  FROM lakehouse.gold.basin_flood_assessment FOR VERSION AS OF 5299790524633460107 a\n  JOIN audited m ON m.assessment_set_id = a.assessment_set_id\n  WHERE a.assessment_type = 'CURRENT' AND a.run_mode = 'retrospective'\n)\n\n  SELECT basin_id, to_iso8601(at_timezone(target_time, 'UTC')) AS target_utc,\n         rainfall_mm, excess_rainfall_mm, runoff_mm, cn_selected, cn_fallback,\n         data_status, reason_codes, priority_level\n  FROM s WHERE window_hours = 3 AND basin_id IN ('4121027490')\n  ORDER BY basin_id, target_time"
+  },
+  "audit": [
+    {
+      "assessment_set_id": "assessment-set-a7d8804a877064d1b4272df102b9b1848d80e1234ea02f046a61ebcd003563ec",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T13:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-4e76b34727a98fc262172f75663e1181ad3e8a66fd23eac5bfa894ed7aa734e1",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T13:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-e5c1a2b890fb03c8c78f3bc745a9fa0eb3305567257229ab58835f22d496dead",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T13:00:00+00:00",
+      "audit_window_hours": 6
+    },
+    {
+      "assessment_set_id": "assessment-set-69d725b044dd62f0bea652ddaf70b40b7a9c154fe678449e0a99ef95d52a4c69",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T14:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-6d0073faab69752585cefa1011b178dfc582064dcc0c3254a20e995b0b6e44e2",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T14:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-b46b74ac465d39a7aaac518ee90a75bca956d1da45ba2ab1e0d6a055a7b9a1a9",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T14:00:00+00:00",
+      "audit_window_hours": 6
+    },
+    {
+      "assessment_set_id": "assessment-set-9b8a55fa9df1913347b957bc7f404e8c40f1aafee02a5e31e757d38e5ff7235d",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T15:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-8dfde8fef509a0fce9aeb03b862d5c83b865ce23cb33dc3587ba33b5d152e972",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T15:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-e929e8adf135351c3a376c1caf5a1a8c11ff1795251ff66b63601a1ca7c3ea3a",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T15:00:00+00:00",
+      "audit_window_hours": 6
+    },
+    {
+      "assessment_set_id": "assessment-set-b85bc9005fba2775f110c4086cf8ce6397d4cbc17649bf28322620507a559c00",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T16:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-acd8528f4fd40eaf2d4f15c4df7c3c2cdc8b7955ced26b2dadc49860ffa33a66",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T16:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-75b0fd1aaf0f2f3c7038d095ab583aa0e754b2af5e784d003cea7357ae7ea6eb",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T16:00:00+00:00",
+      "audit_window_hours": 6
+    },
+    {
+      "assessment_set_id": "assessment-set-839e5008069778eabd791749425f114f54f2d7e1b68d2ba986893ad2f8266543",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T17:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-38cf84b2d232c124865cb36811af4a74ec307746388e20d866863615d72d5f68",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T17:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-f4e92f76f4cddd1b5b261ade1cd3703ce5a2c018e1a5fc8cd8f287e1cd98f13c",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T17:00:00+00:00",
+      "audit_window_hours": 6
+    },
+    {
+      "assessment_set_id": "assessment-set-69efe5b0491b29032c4f55b1460e8bf323d256218a14531ae355d4d8f057f670",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T18:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-50c410fc2841699497235abe1e833cffb11bfaa29aebe723278ce1d8deda6a5f",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T18:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-c644adf1a4e0b4fb205b4414d289c71b2d6324842270130143d048751d5c3ce2",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T18:00:00+00:00",
+      "audit_window_hours": 6
+    },
+    {
+      "assessment_set_id": "assessment-set-d9f88baa84455d4f55f307e716fb6adc91e75c130d40cca40c01be6e0cd5e9ec",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T19:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-4e70633931e937426704745dd87770945a805a71f27545f884d3717b4d6656e7",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T19:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-4c6e0d9b4f5b0f8847a5e1c557431e3d73162067686c6f4140363fdca4a04250",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T19:00:00+00:00",
+      "audit_window_hours": 6
+    },
+    {
+      "assessment_set_id": "assessment-set-154288f2c150bdbc563a37e1ce4d46848e48dcb1ac84637a0a2da0bedf25d4a6",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T20:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-a5958da645a14e639f554af1be24a539f54194d9d6238dad8f5c81ab6104b64a",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T20:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-4b822bf96c84d2ebe506d48c4ee609dc33289d02bf8714778ffaf2251547f364",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T20:00:00+00:00",
+      "audit_window_hours": 6
+    },
+    {
+      "assessment_set_id": "assessment-set-7595991491678ef4afd9c31fdb53593030c7a4a19f1b2e4dd5fa5d97e48f091c",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T21:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-048a457d371924cc011b7b363e2bd0d80ea001cdb6b9a8d62215179e66c3684a",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T21:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-aa236e9107b8fa3e93ad47345e998433f8ad95137173da2f75ea952a9c89b85d",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T21:00:00+00:00",
+      "audit_window_hours": 6
+    },
+    {
+      "assessment_set_id": "assessment-set-aaa40e35d6a5a89d0477b36633e158469081d171adb559955a9395357917b0dd",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T22:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-4082010cf8d872cd8fb68466ca585c5d8da73827fbbc838e8f4b361a0d5e5b6d",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T22:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-dfeef014e330f39957ebe781542b822ecdef952c0055584e7282bfb91fdb6fc2",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T22:00:00+00:00",
+      "audit_window_hours": 6
+    },
+    {
+      "assessment_set_id": "assessment-set-21f5b84b6d0029c0ed9d41e059a3b95e1f338d56faf2c8ab404a313aac5fd43b",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T23:00:00+00:00",
+      "audit_window_hours": 1
+    },
+    {
+      "assessment_set_id": "assessment-set-51e39448fe08fbb3d9a1605a5b5852453903614e9f0369fb3412c16af2650c52",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T23:00:00+00:00",
+      "audit_window_hours": 3
+    },
+    {
+      "assessment_set_id": "assessment-set-6c8ed5b312ce44dc9a7e5ebdb30affcd85e5c336b7b66f19e7535e6de69f3f3e",
+      "snapshot_id": 5299790524633460107,
+      "status": "succeeded_with_warning",
+      "published_at": "2026-12-09T10:10:16.385854Z",
+      "audit_target": "2025-07-26T23:00:00+00:00",
+      "audit_window_hours": 6
+    }
+  ],
+  "per_set": [
+    {
+      "assessment_set_id": "assessment-set-a7d8804a877064d1b4272df102b9b1848d80e1234ea02f046a61ebcd003563ec",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T13:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-4e76b34727a98fc262172f75663e1181ad3e8a66fd23eac5bfa894ed7aa734e1",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T13:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-e5c1a2b890fb03c8c78f3bc745a9fa0eb3305567257229ab58835f22d496dead",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T13:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-69d725b044dd62f0bea652ddaf70b40b7a9c154fe678449e0a99ef95d52a4c69",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T14:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-6d0073faab69752585cefa1011b178dfc582064dcc0c3254a20e995b0b6e44e2",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T14:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-b46b74ac465d39a7aaac518ee90a75bca956d1da45ba2ab1e0d6a055a7b9a1a9",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T14:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-9b8a55fa9df1913347b957bc7f404e8c40f1aafee02a5e31e757d38e5ff7235d",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T15:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-8dfde8fef509a0fce9aeb03b862d5c83b865ce23cb33dc3587ba33b5d152e972",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T15:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-e929e8adf135351c3a376c1caf5a1a8c11ff1795251ff66b63601a1ca7c3ea3a",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T15:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-b85bc9005fba2775f110c4086cf8ce6397d4cbc17649bf28322620507a559c00",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T16:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-acd8528f4fd40eaf2d4f15c4df7c3c2cdc8b7955ced26b2dadc49860ffa33a66",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T16:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-75b0fd1aaf0f2f3c7038d095ab583aa0e754b2af5e784d003cea7357ae7ea6eb",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T16:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-839e5008069778eabd791749425f114f54f2d7e1b68d2ba986893ad2f8266543",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T17:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-38cf84b2d232c124865cb36811af4a74ec307746388e20d866863615d72d5f68",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T17:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-f4e92f76f4cddd1b5b261ade1cd3703ce5a2c018e1a5fc8cd8f287e1cd98f13c",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T17:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-69efe5b0491b29032c4f55b1460e8bf323d256218a14531ae355d4d8f057f670",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T18:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-50c410fc2841699497235abe1e833cffb11bfaa29aebe723278ce1d8deda6a5f",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T18:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-c644adf1a4e0b4fb205b4414d289c71b2d6324842270130143d048751d5c3ce2",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T18:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-d9f88baa84455d4f55f307e716fb6adc91e75c130d40cca40c01be6e0cd5e9ec",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T19:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-4e70633931e937426704745dd87770945a805a71f27545f884d3717b4d6656e7",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T19:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-4c6e0d9b4f5b0f8847a5e1c557431e3d73162067686c6f4140363fdca4a04250",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T19:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-154288f2c150bdbc563a37e1ce4d46848e48dcb1ac84637a0a2da0bedf25d4a6",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T20:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-a5958da645a14e639f554af1be24a539f54194d9d6238dad8f5c81ab6104b64a",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T20:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-4b822bf96c84d2ebe506d48c4ee609dc33289d02bf8714778ffaf2251547f364",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T20:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-7595991491678ef4afd9c31fdb53593030c7a4a19f1b2e4dd5fa5d97e48f091c",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T21:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-048a457d371924cc011b7b363e2bd0d80ea001cdb6b9a8d62215179e66c3684a",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T21:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-aa236e9107b8fa3e93ad47345e998433f8ad95137173da2f75ea952a9c89b85d",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T21:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-aaa40e35d6a5a89d0477b36633e158469081d171adb559955a9395357917b0dd",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T22:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-4082010cf8d872cd8fb68466ca585c5d8da73827fbbc838e8f4b361a0d5e5b6d",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T22:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-dfeef014e330f39957ebe781542b822ecdef952c0055584e7282bfb91fdb6fc2",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T22:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-21f5b84b6d0029c0ed9d41e059a3b95e1f338d56faf2c8ab404a313aac5fd43b",
+      "window_hours": 1,
+      "target_utc": "2025-07-26T23:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-51e39448fe08fbb3d9a1605a5b5852453903614e9f0369fb3412c16af2650c52",
+      "window_hours": 3,
+      "target_utc": "2025-07-26T23:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    },
+    {
+      "assessment_set_id": "assessment-set-6c8ed5b312ce44dc9a7e5ebdb30affcd85e5c336b7b66f19e7535e6de69f3f3e",
+      "window_hours": 6,
+      "target_utc": "2025-07-26T23:00:00.000000Z",
+      "basin_rows": 179,
+      "distinct_basins": 179,
+      "rain_rows": 179,
+      "excess_rows": 0,
+      "runoff_rows": 179,
+      "both_rows": 0,
+      "cn_fallback_rows": 0,
+      "classified_rows": 0
+    }
+  ],
+  "candidate_site_3h": [
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T13:00:00.000000Z",
+      "rainfall_mm": 1.3734073908528668,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 0.1485243659558093,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    },
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T14:00:00.000000Z",
+      "rainfall_mm": 1.6485529233793708,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 0.1901216930943958,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    },
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T15:00:00.000000Z",
+      "rainfall_mm": 1.7645609224164929,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 0.21234071305099184,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    },
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T16:00:00.000000Z",
+      "rainfall_mm": 1.843190344824015,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 0.2245715952747864,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    },
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T17:00:00.000000Z",
+      "rainfall_mm": 2.4415858957655843,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 0.30749960880894084,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    },
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T18:00:00.000000Z",
+      "rainfall_mm": 3.2778084766773343,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 0.44226824848256385,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    },
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T19:00:00.000000Z",
+      "rainfall_mm": 12.645818641245235,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 6.551977851720178,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    },
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T20:00:00.000000Z",
+      "rainfall_mm": 21.5051884208153,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 11.386924183118598,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    },
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T21:00:00.000000Z",
+      "rainfall_mm": 29.315132408008573,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 14.636272750013731,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    },
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T22:00:00.000000Z",
+      "rainfall_mm": 26.197640753812657,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 10.100654672893207,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    },
+    {
+      "basin_id": "4121027490",
+      "target_utc": "2025-07-26T23:00:00.000000Z",
+      "rainfall_mm": 21.522473906086322,
+      "excess_rainfall_mm": null,
+      "runoff_mm": 7.035565572830064,
+      "cn_selected": 76.97540347153597,
+      "cn_fallback": false,
+      "data_status": "PARTIAL",
+      "reason_codes": [
+        "EXCESS_WINDOW_INCOMPLETE",
+        "RAINFALL_REFERENCE_UNAVAILABLE",
+        "STORM_WARMUP_UNCONFIRMED",
+        "THRESHOLD_UNCALIBRATED"
+      ],
+      "priority_level": null
+    }
+  ],
+  "storm_warmup_diagnostics": {
+    "query_id": "20261209_102513_00005_8gup5",
+    "sql": "\nWITH ranked AS (\n  SELECT basin_id, window_end, source_id, value, valid_coverage_fraction,\n         dense_rank() OVER (\n           PARTITION BY basin_id, window_start\n           ORDER BY CASE source_id WHEN 'gsmap' THEN 0 WHEN 'pdir_now' THEN 1 ELSE 2 END,\n             available_at DESC\n         ) AS authority\n  FROM lakehouse.silver.basin_weather_value FOR VERSION AS OF 3136145827116157398\n  WHERE basin_version = 'basin-0a49319fd6108824'\n    AND basin_id IN (\n      SELECT basin_id FROM lakehouse.silver.dim_basin FOR VERSION AS OF 8428447966213941176\n      WHERE basin_version = 'basin-0a49319fd6108824' AND hydrobasins_level = 12\n    )\n    AND variable = 'precipitation' AND vertical_level = 'surface'\n    AND unit = 'mm' AND value_kind = 'interval_sum' AND source_revision >= 0\n    AND window_start >= from_iso8601_timestamp('2025-07-19T13:00:00+00:00')\n    AND window_end < from_iso8601_timestamp('2025-07-27T00:00:00+00:00')\n    AND valid_time = window_end AND window_end = date_add('hour', 1, window_start)\n    AND window_start = date_trunc('hour', window_start)\n    AND available_at <= from_iso8601_timestamp('2026-12-09T09:56:06Z')\n    AND valid_coverage_fraction BETWEEN 0.8 AND 1.0 AND is_finite(value) AND value >= 0\n    AND (\n      (source_id = 'gsmap' AND source_product = 'gauge_standard_v8')\n      OR (source_id = 'pdir_now' AND source_product = 'pdir_now_hourly' AND model_run_time IS NULL)\n      OR (source_id = 'era5_land' AND source_product = 'reanalysis-era5-land')\n    )\n)\nSELECT basin_id, to_iso8601(at_timezone(window_end, 'UTC')) AS window_end,\n       min(source_id) AS source_id, min(value) AS value,\n       min(value) = max(value) AND min(valid_coverage_fraction) = max(valid_coverage_fraction) AS consistent\nFROM ranked\nWHERE authority = 1\nGROUP BY basin_id, window_end\nORDER BY basin_id, window_end\n",
+    "required_consecutive_dry_hours": 6,
+    "basin_count": 179,
+    "original_before_first_target": {
+      "start_utc_exclusive": "2025-07-24T13:00:00+00:00",
+      "end_utc_inclusive": "2025-07-26T12:00:00+00:00",
+      "basins_with_at_least_six_dry_hours": 0,
+      "candidate_basin_id": "4121027490",
+      "candidate": {
+        "max_exact_zero_run_hours": 0,
+        "zero_hours_utc": [],
+        "missing_hours_utc": [],
+        "source_hour_counts": {
+          "era5_land": 47
+        }
+      }
+    },
+    "max_before_first_target": {
+      "start_utc_exclusive": "2025-07-19T13:00:00+00:00",
+      "end_utc_inclusive": "2025-07-26T12:00:00+00:00",
+      "basins_with_at_least_six_dry_hours": 0,
+      "candidate_basin_id": "4121027490",
+      "candidate": {
+        "max_exact_zero_run_hours": 0,
+        "zero_hours_utc": [],
+        "missing_hours_utc": [],
+        "source_hour_counts": {
+          "era5_land": 167
+        }
+      }
+    },
+    "original_through_last_target": {
+      "start_utc_exclusive": "2025-07-24T13:00:00+00:00",
+      "end_utc_inclusive": "2025-07-26T23:00:00+00:00",
+      "basins_with_at_least_six_dry_hours": 0,
+      "candidate_basin_id": "4121027490",
+      "candidate": {
+        "max_exact_zero_run_hours": 0,
+        "zero_hours_utc": [],
+        "missing_hours_utc": [],
+        "source_hour_counts": {
+          "era5_land": 58
+        }
+      }
+    },
+    "max_through_last_target": {
+      "start_utc_exclusive": "2025-07-19T13:00:00+00:00",
+      "end_utc_inclusive": "2025-07-26T23:00:00+00:00",
+      "basins_with_at_least_six_dry_hours": 0,
+      "candidate_basin_id": "4121027490",
+      "candidate": {
+        "max_exact_zero_run_hours": 0,
+        "zero_hours_utc": [],
+        "missing_hours_utc": [],
+        "source_hour_counts": {
+          "era5_land": 178
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "build_signature": "e399366690212a7bff129ee52d5a8164a5af22b1c8934b3c25952923342e5db0",
+  "by_window": {
+    "1": {
+      "candidate_rows_with_excess": 11,
+      "rows": 1969,
+      "with_excess_and_runoff": 1881
+    },
+    "3": {
+      "candidate_rows_with_excess": 11,
+      "rows": 1969,
+      "with_excess_and_runoff": 1871
+    },
+    "6": {
+      "candidate_rows_with_excess": 11,
+      "rows": 1969,
+      "with_excess_and_runoff": 1856
+    }
+  },
+  "compute_stage": "compute_assessment",
+  "computed_checkpoint": {
+    "checksum": "e3506be4c570c8ba5c56cd94badb9cec9fe909f787a5e5eb4a798790d21d7e4a",
+    "path": "gold-basin-assessment/e399366690212a7bff129ee52d5a8164a5af22b1c8934b3c25952923342e5db0/compute_assessment/ee96b25429e74362bf20d5b6987d004a/assessments",
+    "row_count": 5907,
+    "schema_hash": "64363ed68c64c42f355935b992b16e76171df845603280e14d145c2c78cbb334"
+  },
+  "configuration_id": "scs-cn-multi-window-retrospective-v2-77e23f2e708cd308",
+  "pins": {
+    "silver.basin_curve_number": 6953583125825904357,
+    "silver.basin_weather_value": 3136145827116157398,
+    "silver.dim_basin": 8428447966213941176
+  },
+  "weather_stage": "stage_weather_windows",
+  "request": {
+    "start": "2025-07-26T13:00:00Z",
+    "end": "2025-07-27T00:00:00Z",
+    "as_of_time": "2026-12-09T09:56:06Z",
+    "warmup_start": "2025-07-19T13:00:00Z",
+    "run_mode": "retrospective",
+    "basin_version": "basin-0a49319fd6108824",
+    "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+    "basin_ids": null,
+    "weather_snapshot_id": 3136145827116157398,
+    "reference_set_id": null
+  },
+  "dry_gap_policy": {
+    "hourly_max_mm": 0.2,
+    "total_max_mm": 0.8
+  },
+  "publication": "staging_only"
+}

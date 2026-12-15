@@ -12,27 +12,31 @@
   <p class="brand">FloodLakeKG · Sơn La</p>
   <h1>Định tuyến và tiếp cận</h1>
   <form id="route">
-    <label>Kịch bản<select id="scenario" required></select></label>
+    <label id="scenario-label">Kịch bản<select id="scenario" required></select></label>
     <label>Điểm đi<select id="origin" required></select></label>
-    <label>Điểm đến<select id="destination" required></select></label>
+    <label><span id="destination-label">Điểm đến</span><select id="destination" required></select></label>
     <button id="compare" disabled>So sánh tuyến</button>
   </form>
   <p id="status" role="status"></p>
   <div class="panels">
     <section class="panel">
       <h2>Tuyến đường</h2>
-      <canvas id="map" role="img" aria-label="Hình học các tuyến trong kịch bản"></canvas>
+      <canvas id="map" role="img" aria-label="Hình học các tuyến được so sánh"></canvas>
       <div id="summary" class="summary"></div>
+      <p id="alternative-status" role="status"></p>
+      <p id="slope-definition" hidden>Cạnh dốc có P95 độ dốc lên theo chiều đi từ 8% và độ phủ DEM từ 80%.</p>
     </section>
     <section class="panel">
-      <h2>Cao độ dọc tuyến xét nguy cơ</h2>
+      <h2 id="elevation-title">Cao độ dọc tuyến xét nguy cơ</h2>
       <canvas id="elevation" role="img" aria-label="Biểu đồ cao độ theo chiều dài tuyến"></canvas>
       <p id="terrain"></p>
-      <p id="mountain-source" hidden>Phân loại vùng núi theo
+      <p id="mountain-source" hidden>Phân loại địa hình vùng núi theo
         <a href="https://resources.unep-wcmc.org/products/9613e454c5b54b2b85627ca6c8a658d5">UNEP-WCMC, Mountains of the World (2002)</a>.
       </p>
-      <h2>Khả năng tiếp cận từ điểm đi</h2>
-      <ul id="access"></ul>
+      <div id="access-section">
+        <h2>Khả năng tiếp cận từ điểm đi</h2>
+        <ul id="access"></ul>
+      </div>
     </section>
   </div>
 </main>

@@ -1,7 +1,8 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from ftplib import error_perm
 from pathlib import Path
 
+import httpx
 import pytest
 
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
@@ -13,6 +14,7 @@ ARCHIVE = (
     "ftp://example.test/now/half_hour_G/{year}/{month}/{day}/"
     "gsmap_gauge_now.{year}{month}{day}.{hour}{minute}.dat.gz"
 )
+MIRROR = "https://mirror.test/nrt/gsmap/rainmap"
 
 
 class ListingFtp:
@@ -48,7 +50,7 @@ def _provider(ftp, **environment):
     config = load_weather_config(ROOT / "config/pipelines/weather/gsmap_now.yaml")
     return GsmapProvider(
         config,
-        config.streams[0],
+        config.streams[0].model_copy(update={"https_fallback_base": None}),
         environment={
             "GSMAP_NOW_URL_TEMPLATE": ARCHIVE,
             "GSMAP_USERNAME": "test-user",
@@ -178,3 +180,100 @@ def test_latest_endpoint_leaves_immutable_request_identity_unchanged(tmp_path, b
     )
     with pytest.raises(ValueError, match="listing"):
         provider.fetch(redirected, tmp_path)
+
+
+def _mirror_provider(client, ftp_factory):
+    config = load_weather_config(ROOT / "config/pipelines/weather/gsmap_now.yaml")
+    stream = config.streams[0].model_copy(update={"https_fallback_base": MIRROR})
+    return GsmapProvider(
+        config, stream, client=client, ftp_factory=ftp_factory,
+        environment={
+            "GSMAP_NOW_URL_TEMPLATE": ARCHIVE,
+            "GSMAP_USERNAME": "test-user",
+            "GSMAP_PASSWORD": "test-password",
+        },
+    )
+
+
+def _plans(stream, start, end):
+    return plan_expected_objects(
+        source_id="gsmap", source_version="v8", spatial_scope_id="sonla",
+        stream=stream, start=start, end=end,
+    )
+
+
+def _ftp_unavailable(_host):
+    raise ConnectionRefusedError("FTP unavailable")
+
+
+def test_https_fallback_lists_live_window_and_downloads_without_ftp_credentials(tmp_path):
+    latest = MIRROR + "/now/latest/"
+    filename = "gsmap_gauge_now.20261213.0600_0659.dat.gz"
+
+    def handler(request):
+        assert "authorization" not in request.headers
+        if str(request.url) == latest:
+            return httpx.Response(200, html=(
+                f'<a href="{filename}">Gauge</a>'
+                '<a href="https://other.test/gsmap_gauge_now.20261213.0630.dat.gz">external</a>'
+            ))
+        assert str(request.url) == latest + filename
+        return httpx.Response(200, content=b"mirror raster")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        provider = _mirror_provider(client, _ftp_unavailable)
+        [asset] = provider.list_now_windows()
+        assert asset.window.end == datetime(2026, 12, 13, 7, tzinfo=UTC)
+        [planned] = _plans(provider.stream, asset.window.start, asset.window.end)
+        live = planned.model_copy(update={"options": {
+            **planned.options, "provider_asset_url": asset.url,
+        }})
+        fetched = provider.fetch(live, tmp_path)
+    assert fetched.source_uri == latest + filename
+    assert fetched.planned == planned
+    assert fetched.path.read_bytes() == b"mirror raster"
+
+
+def test_https_fallback_resumes_ftp_batch_at_failed_file(tmp_path):
+    class InterruptedFtp(ListingFtp):
+        def retrbinary(self, command, write):
+            if ".0030." in command:
+                write(b"partial bytes")
+                raise ConnectionResetError("FTP connection lost")
+            super().retrbinary(command, write)
+
+    requested = []
+
+    def handler(request):
+        requested.append(request.url.path)
+        assert "authorization" not in request.headers
+        return httpx.Response(200, content=b"mirror raster")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        provider = _mirror_provider(client, lambda _host: InterruptedFtp([]))
+        start = datetime(2026, 12, 10, tzinfo=UTC)
+        plans = _plans(provider.stream, start, start + timedelta(hours=2))
+        fetched = list(provider.fetch_many(plans, tmp_path))
+    assert [item.planned.asset_id for item in fetched] == [item.asset_id for item in plans]
+    assert [item.path.read_bytes() for item in fetched] == [
+        b"gzip fixture", b"mirror raster", b"mirror raster",
+    ]
+    assert requested == [
+        "/nrt/gsmap/rainmap/now/half_hour_G/2026/12/10/gsmap_gauge_now.20261210.0030.dat.gz",
+        "/nrt/gsmap/rainmap/now/half_hour_G/2026/12/10/gsmap_gauge_now.20261210.0100.dat.gz",
+    ]
+
+
+@pytest.mark.parametrize("http_status", [200, 404])
+def test_https_fallback_checks_archive_without_downloading(http_status):
+    def handler(request):
+        assert request.method == "HEAD"
+        assert request.url.path.endswith("/2026/12/10/gsmap_gauge_now.20261210.0000.dat.gz")
+        assert "authorization" not in request.headers
+        return httpx.Response(http_status)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        provider = _mirror_provider(client, _ftp_unavailable)
+        start = datetime(2026, 12, 10, tzinfo=UTC)
+        [planned] = _plans(provider.stream, start, start + timedelta(hours=1))
+        assert provider.archive_exists(planned) is (http_status == 200)

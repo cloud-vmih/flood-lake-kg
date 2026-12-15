@@ -78,10 +78,11 @@ def build_weather_dag(dag_id: str, config_path: Path):
     """Build one source DAG while keeping all provider logic outside the DAG file."""
     config_path = Path(config_path)
     config = load_weather_config(config_path)
+    products = tuple(dict.fromkeys(stream.product for stream in config.streams))
     live_scheduled = bool(
         config.live_enabled_env and _boolean(os.getenv(config.live_enabled_env))
     )
-    live_priority = 100 if config.live_schedule or config.provider == "pdir_now" else 10
+    live_priority = 100 if config.live_schedule or config.provider in {"pdir_now", "gfs_surface"} else 10
 
     @task(retries=2)
     def register_dynamic_registry() -> dict[str, int]:
@@ -217,7 +218,11 @@ def build_weather_dag(dag_id: str, config_path: Path):
         max_retry_delay=timedelta(minutes=30),
         pool="weather_fetch",
         priority_weight=live_priority,
-        max_active_tis_per_dag=1 if config.provider == "ifs_openmeteo" else None,
+        max_active_tis_per_dag=1 if (
+            config.provider in {"ifs_openmeteo", "gfs_surface"} or any(
+                stream.https_fallback_base for stream in config.streams
+            )
+        ) else None,
     )
     def fetch_missing_or_revised(
         planned_documents: list[dict[str, object]],
@@ -424,12 +429,14 @@ def build_weather_dag(dag_id: str, config_path: Path):
             candidates = tuple(map(str, _landing_result.get(candidate_key, ())))
             object_ids = runtime.bronze_service().unparsed_objects(
                 candidates, config.parser_version, force_reprocess=_boolean(force_reprocess),
+                products=products,
             )
         else:
             object_ids = runtime.bronze_service().discover(
                 config.source_id,
                 parser_version=config.parser_version,
                 force_reprocess=_boolean(force_reprocess),
+                products=products,
             )
         return batch_object_refs(
             config.source_id,
@@ -489,8 +496,14 @@ def build_weather_dag(dag_id: str, config_path: Path):
             "live_watermark": watermark,
         }
 
-    @task(retries=0, trigger_rule="all_done", pool="weather_raw_writer")
+    @task(
+        retries=0,
+        trigger_rule="all_done",
+        pool="default_pool" if config.retention_class == "durable" else "weather_raw_writer",
+    )
     def expire_transient_raw() -> dict[str, object]:
+        if config.retention_class == "durable":
+            return {"eligible": 0, "expired": [], "failed": {}}
         return build_weather_runtime(config_path).expire_transient_raw(datetime.now(UTC))
 
     @task(retries=0, trigger_rule="all_done")

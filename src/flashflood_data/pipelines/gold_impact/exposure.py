@@ -11,9 +11,13 @@ _FLAGGED = {"MONITOR", "PRIORITY_REVIEW"}
 
 def classify_assessment(row):
     """Keep absent or uncalibrated priorities distinct from an explicit negative signal."""
-    if row is None or row.get("data_status") not in _READY:
+    if row is None:
         return "UNKNOWN"
     level = row.get("priority_level")
+    if row.get("data_status") not in _READY:
+        return "POTENTIAL_EXPOSURE" if (
+            row.get("data_status") == "PARTIAL" and level == "MONITOR"
+        ) else "UNKNOWN"
     if level in _FLAGGED:
         return "POTENTIAL_EXPOSURE"
     if level == "NOT_FLAGGED":

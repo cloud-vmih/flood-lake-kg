@@ -45,6 +45,47 @@ def score(rows, end_hours, *, basin=BASIN, dry_gap_hours=6, **options):
     )
 
 
+def test_live_gfs_runoff_uses_one_complete_cycle_per_window():
+    def forecast(cycle, depths, *, ready, revision=1):
+        rows = weather("surface_runoff", [None] * cycle + depths)
+        for row in rows:
+            row.update(
+                source_id="gfs_surface", source_product="noaa_gfs_surface_flux",
+                source_grid_version="gaussian-grid", source_cycle_id=f"cycle-{cycle}",
+                source_revision=revision, model_run_time=START + timedelta(hours=cycle),
+                available_at=START + timedelta(hours=ready),
+                business_key_hash=f"{cycle}-{revision}-{row['source_slice_id']}",
+            )
+        return rows
+
+    older = forecast(0, [1.0] * 12, ready=5)
+    newer = forecast(6, [2.0] * 6, ready=10)
+    # The latest usable run can cover three hours at 11Z but was not available at 09Z.
+    fallback = weather("surface_runoff", [9.0] * 12)
+    cutoff = START + timedelta(hours=11)
+    short, medium, long = score(
+        older + newer + fallback, (11,), run_mode="operational", as_of_time=cutoff,
+        window_hours=(1, 3, 6),
+    )
+    assert [row["runoff_mm"] for row in (short, medium, long)] == [2.0, 6.0, 6.0]
+    assert {hour["runoff"]["source_cycle_id"] for hour in long["source_refs"]["hours"]} == {"cycle-0"}
+    (early,) = score(
+        older + newer, (9,), run_mode="operational", as_of_time=START + timedelta(hours=9),
+    )
+    assert early["runoff_mm"] == 3.0
+
+    # A replacement with a missing hour cannot be filled using the previous revision of that cycle.
+    revised = forecast(6, [4.0] * 6, ready=11, revision=2)
+    revised[3]["value"] = None
+    revised[3]["valid_coverage_fraction"] = 0.0
+    (older_cycle,) = score(older + newer + revised, (11,), run_mode="operational", as_of_time=cutoff)
+    assert older_cycle["runoff_mm"] == 3.0
+    (era5,) = score(newer + revised + fallback, (11,), run_mode="operational", as_of_time=cutoff)
+    assert era5["runoff_mm"] == 27.0
+    (replay,) = score(older + newer + fallback, (11,), as_of_time=cutoff)
+    assert replay["runoff_mm"] == 27.0
+
+
 def test_excess_is_difference_since_event_start_not_from_rolling_rain():
     rain = weather("precipitation", [0] * 6 + [24, 20, 3, 10])
     runoff = weather("surface_runoff", [0] * 7 + [0.5, 2.0, 0.0])
@@ -115,6 +156,57 @@ def test_zero_is_valid_and_missing_cn_affects_only_excess():
     assert empty["data_status"] == "NO_DATA"
     assert empty["quality_status"] == "warning"
     assert empty["observation_cutoff"] is None
+
+
+@pytest.mark.parametrize(
+    ("lead", "initialized"),
+    [
+        ([0.02] * 6, True),
+        ([0.04] * 6, False),
+        ([0.01] * 5 + [0.06], False),
+        ([0.02] * 5 + [None], False),
+    ],
+)
+def test_trace_rain_needs_a_complete_gap_below_both_limits(lead, initialized):
+    from flashflood_data.pipelines.gold_basin_flood_assessment.config import DryGapPolicy
+
+    rain = weather("precipitation", lead + [10, 20, 30])
+    row = score(
+        rain, (9,), basin={**BASIN, "cn_ii": 100.0},
+        dry_gap_policy=DryGapPolicy(hourly_max_mm=0.05, total_max_mm=0.12),
+    )[0]
+    assert row["rainfall_mm"] == 60
+    assert row["excess_rainfall_mm"] == (60 if initialized else None)
+
+
+def test_unconfirmed_trace_rain_stays_in_active_storm_and_reported_rain():
+    from flashflood_data.pipelines.gold_basin_flood_assessment.config import DryGapPolicy
+
+    rain = weather("precipitation", [0.01] * 6 + [10, 0.04, 0.03, 10, 0])
+    row = score(
+        rain, (11,), basin={**BASIN, "cn_ii": 100.0}, window_hours=(6,),
+        dry_gap_policy=DryGapPolicy(hourly_max_mm=0.05, total_max_mm=0.12),
+    )[0]
+    assert row["rainfall_mm"] == pytest.approx(20.08)
+    assert row["excess_rainfall_mm"] == pytest.approx(20.07)
+
+
+def test_trace_rain_policy_is_versioned_and_only_enabled_for_retrospective_config():
+    from flashflood_data.pipelines.gold_basin_flood_assessment.config import (
+        CONFIG_PATH,
+        AssessmentConfig,
+        load_config,
+    )
+
+    default = load_config(CONFIG_PATH).model_copy(update={"retrospective_dry_gap": None})
+    experimental = AssessmentConfig.model_validate({
+        **default.model_dump(), "retrospective_dry_gap": {"hourly_max_mm": 0.05, "total_max_mm": 0.12},
+    })
+    assert experimental.for_assessment("operational") == default.for_assessment("operational")
+    assert "retrospective_dry_gap" not in default.for_assessment("retrospective")
+    assert experimental.for_assessment("retrospective")["retrospective_dry_gap"] == {
+        "hourly_max_mm": 0.05, "total_max_mm": 0.12,
+    }
 
 
 def test_revision_before_window_is_part_of_the_storm_evidence():

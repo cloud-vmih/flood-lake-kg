@@ -9,6 +9,7 @@ from flashflood_data.pipelines.static_landing.models import SourceObjectRow
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
 from flashflood_data.pipelines.weather_ingest.models import PlannedWeatherObject, WeatherWindow
 from flashflood_data.pipelines.weather_ingest.runtime import WeatherRuntime, _matches_planned_object
+from flashflood_data.shared.metadata.service import MetaRecorder
 from flashflood_data.shared.quality import DataQualityBlock
 
 
@@ -60,6 +61,28 @@ def test_inventory_coverage_requires_the_complete_expected_request_identity() ->
     )
 
 
+def test_catchup_reads_inventory_only_for_planned_product_and_hours():
+    root = Path(__file__).resolve().parents[4]
+    config = load_weather_config(root / "config/pipelines/weather/gsmap_standard.yaml")
+
+    def available_objects(source_id, *, products, valid_times):
+        assert source_id == "gsmap"
+        assert products == ("gauge_standard_v8",)
+        assert valid_times == ("2020-01-01T00:00:00Z", "2020-01-01T01:00:00Z")
+        return ()
+
+    runtime = WeatherRuntime(
+        root=root, config=config, settings=SimpleNamespace(),
+        inventory=SimpleNamespace(available_objects=available_objects), table_store=SimpleNamespace(),
+        meta=SimpleNamespace(), object_store=SimpleNamespace(),
+    )
+    plan = runtime.plan_document(
+        {}, {"gauge_standard": "2020-01-03T00:00:00Z"}, mode="catchup", requested_limit="2",
+        spatial_scope_id="sonla-scope-v1",
+    )
+    assert len(plan["missing"]) == 2
+
+
 def test_backfill_filters_existing_objects_before_applying_run_limit() -> None:
     root = Path(__file__).resolve().parents[4]
     config = load_weather_config(root / "config/pipelines/weather/gsmap_standard.yaml")
@@ -69,7 +92,7 @@ def test_backfill_filters_existing_objects_before_applying_run_limit() -> None:
             root=root,
             config=config,
             settings=SimpleNamespace(),
-            inventory=SimpleNamespace(available_objects=lambda _source_id: rows),
+            inventory=SimpleNamespace(available_objects=lambda _source_id, *, products: rows),
             table_store=SimpleNamespace(),
             meta=SimpleNamespace(),
             object_store=SimpleNamespace(),
@@ -270,7 +293,7 @@ def test_meta_registration_targets_weather_raster_slice_contract() -> None:
         ),
         settings=SimpleNamespace(),
         inventory=SimpleNamespace(),
-        table_store=SimpleNamespace(),
+        table_store=SimpleNamespace(get_meta_row=lambda *_args: None),
         meta=meta,
         object_store=SimpleNamespace(),
     )
@@ -281,10 +304,96 @@ def test_meta_registration_targets_weather_raster_slice_contract() -> None:
     assert meta.datasets[0]["schema_ref"].endswith("#bronzeweather_raster_slice")
 
 
-def test_transient_cleanup_confirms_raw_delete_before_marking_expired() -> None:
+@pytest.mark.parametrize(
+    ("existing_product", "first_dag"),
+    [
+        ("gauge_standard_v8", "now"),
+        ("gauge_now_v8", "standard"),
+        (None, "now"),
+        (None, "standard"),
+    ],
+)
+def test_gsmap_dags_share_source_registry_without_rewriting_legacy_metadata(
+    existing_product, first_dag,
+):
+    root = Path(__file__).resolve().parents[4]
+    standard_entry = {
+        "source_id": "gsmap",
+        "source_version": "v8",
+        "provider": "gsmap",
+        "dataset": "gauge_standard_v8",
+        "license_uri": "https://sharaku.eorc.jaxa.jp/GSMaP/guide.html",
+        "coverage_ref": "dataset/harmonized/aoi/hydrological_aoi.geoparquet",
+        "refresh_sla_minutes": 60,
+        "valid_from": datetime(2020, 1, 1, tzinfo=UTC),
+        "valid_to": None,
+    }
+    legacy_now = {
+        **standard_entry,
+        "dataset": "gauge_now_v8",
+        "refresh_sla_minutes": 30,
+        "valid_from": datetime(2026, 1, 1, tzinfo=UTC),
+    }
+    key = ("meta", "source_registry"), ("gsmap", "v8")
+    entries = {}
+    if existing_product is not None:
+        entries[key] = standard_entry if existing_product == "gauge_standard_v8" else legacy_now
+
+    class MemoryTableStore:
+        def get_meta_row(self, identifier, key_fields):
+            return entries.get((identifier, tuple(key_fields.values())))
+
+        def upsert_meta_row(self, identifier, key_fields, row):
+            entries[(identifier, tuple(row[field] for field in key_fields))] = dict(row)
+            return 1
+
+    store = MemoryTableStore()
+    second_dag = "now" if first_dag == "standard" else "standard"
+    for dag in (first_dag, second_dag, "now"):
+        config = load_weather_config(root / "config/pipelines/weather" / f"gsmap_{dag}.yaml")
+        if dag == "now":
+            config = config.model_copy(update={
+                "streams": (config.streams[0].model_copy(
+                    update={"start_at": datetime(2026, 12, 10, tzinfo=UTC)},
+                ),),
+            })
+        runtime = WeatherRuntime(
+            root=root,
+            config=config,
+            settings=SimpleNamespace(),
+            inventory=SimpleNamespace(),
+            table_store=store,
+            meta=MetaRecorder(store),
+            object_store=SimpleNamespace(),
+        )
+        runtime.register_meta()
+
+    assert entries[key] == (legacy_now if existing_product == "gauge_now_v8" else standard_entry)
+    assert sum(identifier == ("meta", "source_registry") for identifier, _ in entries) == 1
+    runtime.config = runtime.config.model_copy(update={"license_uri": "https://example.org/other"})
+    with pytest.raises(ValueError, match="conflicting immutable Meta registry entry"):
+        runtime.register_meta()
+
+
+def test_durable_weather_cleanup_returns_without_accessing_storage() -> None:
+    runtime = WeatherRuntime(
+        root=Path.cwd(),
+        config=SimpleNamespace(source_id="era5_land", retention_class="durable"),
+        settings=SimpleNamespace(),
+        inventory=SimpleNamespace(),
+        table_store=SimpleNamespace(),
+        meta=SimpleNamespace(),
+        object_store=SimpleNamespace(),
+    )
+
+    assert runtime.expire_transient_raw() == {"eligible": 0, "expired": [], "failed": {}}
+
+
+def test_transient_cleanup_batches_only_its_source_and_checks_raw_deletion() -> None:
     class LifecycleBackend:
         def __init__(self) -> None:
             self.rows = {}
+            self.writes = []
 
         def get_meta_row(self, _identifier, key):
             return self.rows.get(key["object_id"])
@@ -298,14 +407,25 @@ def test_transient_cleanup_confirms_raw_delete_before_marking_expired() -> None:
 
         def upsert_meta_row(self, _identifier, _key_fields, row):
             self.rows[row["object_id"]] = dict(row)
+            self.writes.append({row["object_id"]: row["storage_status"]})
+            return 1
+
+        def get_meta_rows(self, _identifier, key_field, values):
+            assert key_field == "object_id"
+            return [self.rows[value] for value in values if value in self.rows]
+
+        def upsert_meta_rows(self, _identifier, _key_fields, rows):
+            self.rows.update({row["object_id"]: dict(row) for row in rows})
+            self.writes.append({row["object_id"]: row["storage_status"] for row in rows})
             return 1
 
     class MemoryObjectStore:
-        def __init__(self) -> None:
-            self.keys = {"raw/weather/object-1.json"}
+        def __init__(self, object_ids) -> None:
+            self.keys = {f"raw/weather/{object_id}.json" for object_id in object_ids}
 
         def delete(self, key):
-            self.keys.discard(key)
+            if key != "raw/weather/object-2.json":
+                self.keys.discard(key)
 
         def exists(self, key):
             return key in self.keys
@@ -315,8 +435,11 @@ def test_transient_cleanup_confirms_raw_delete_before_marking_expired() -> None:
     backend = LifecycleBackend()
     lifecycle = ObjectLifecycleStore(backend)
     published = datetime(2026, 9, 1, tzinfo=UTC)
-    lifecycle.register("object-1", "transient_7d", published, "landing-run")
-    lifecycle.mark_bronze_evidence("object-1", 42, "passed", "edge-1", published.replace(day=2))
+    object_ids = ("object-1", "object-2", "other-source")
+    for object_id in object_ids:
+        lifecycle.register(object_id, "transient_7d", published, "landing-run")
+        lifecycle.mark_bronze_evidence(object_id, 42, "passed", "edge-1", published.replace(day=2))
+    backend.writes.clear()
     row = SourceObjectRow(
         object_id="object-1",
         asset_id="asset-1",
@@ -334,12 +457,29 @@ def test_transient_cleanup_confirms_raw_delete_before_marking_expired() -> None:
         first_seen_at=published,
         ingest_run_id="landing-run",
     )
-    object_store = MemoryObjectStore()
+    rows = (
+        row,
+        row.model_copy(update={
+            "object_id": "object-2", "object_uri": "s3://raw/weather/object-2.json",
+        }),
+        row.model_copy(update={
+            "object_id": "other-source", "source_id": "ifs_openmeteo",
+            "object_uri": "s3://raw/weather/other-source.json",
+        }),
+    )
+
+    def available_objects(source_id, *, object_ids=None):
+        return tuple(
+            item for item in rows
+            if item.source_id == source_id and (object_ids is None or item.object_id in object_ids)
+        )
+
+    object_store = MemoryObjectStore(object_ids)
     runtime = WeatherRuntime(
         root=Path.cwd(),
-        config=SimpleNamespace(source_id="gsmap"),
+        config=SimpleNamespace(source_id="gsmap", retention_class="transient_7d"),
         settings=SimpleNamespace(raw_bucket="raw"),
-        inventory=SimpleNamespace(available_objects=lambda _source_id: (row,)),
+        inventory=SimpleNamespace(available_objects=available_objects),
         table_store=backend,
         meta=SimpleNamespace(),
         object_store=object_store,
@@ -347,9 +487,13 @@ def test_transient_cleanup_confirms_raw_delete_before_marking_expired() -> None:
 
     result = runtime.expire_transient_raw(datetime(2026, 9, 9, tzinfo=UTC))
 
-    assert result["expired"] == ["object-1"]
-    assert not object_store.keys
-    assert backend.rows["object-1"]["storage_status"] == "expired"
+    assert result == {"eligible": 2, "expired": ["object-1"], "failed": {"object-2": "RuntimeError"}}
+    assert object_store.keys == {"raw/weather/object-2.json", "raw/weather/other-source.json"}
+    assert backend.rows["other-source"]["storage_status"] == "available"
+    assert backend.writes == [
+        {"object-1": "eligible_for_expiry", "object-2": "eligible_for_expiry"},
+        {"object-1": "expired", "object-2": "delete_failed"},
+    ]
 
 
 def test_reuse_requires_actual_cells_for_legacy_and_exact_digest_for_new_request():
@@ -400,7 +544,7 @@ def test_normal_backfill_reads_evidence_only_for_matching_legacy_objects(
         root=root,
         config=config,
         settings=SimpleNamespace(),
-        inventory=SimpleNamespace(available_objects=lambda _: []),
+        inventory=SimpleNamespace(available_objects=lambda _source_id, **_: []),
         table_store=SimpleNamespace(),
         meta=SimpleNamespace(),
         object_store=SimpleNamespace(),
@@ -423,7 +567,7 @@ def test_normal_backfill_reads_evidence_only_for_matching_legacy_objects(
     outside = _stored(
         planned, object_id="outside", selection={"window_start": "2019-01-01T00:00:00Z"}
     )
-    runtime.inventory = SimpleNamespace(available_objects=lambda _: [old, outside])
+    runtime.inventory = SimpleNamespace(available_objects=lambda _, **kwargs: [old, outside])
     calls = []
 
     def evidence(object_ids):
@@ -533,7 +677,7 @@ def test_coverage_retry_reads_only_matching_bounded_object_evidence(
         config=SimpleNamespace(source_id=planned.source_id, provider="era5_land"),
         settings=SimpleNamespace(),
         inventory=SimpleNamespace(
-            available_objects=lambda _: [matching, legacy, *unrelated, other_product]
+            available_objects=lambda _, **kwargs: [matching, legacy, *unrelated, other_product]
         ),
         table_store=SimpleNamespace(coverage_slice_evidence=evidence),
         meta=SimpleNamespace(),

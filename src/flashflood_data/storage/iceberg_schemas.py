@@ -4,6 +4,7 @@ import pyarrow as pa
 
 from flashflood_data.shared.gold_assessment_tables import GOLD_ASSESSMENT_SCHEMAS
 from flashflood_data.shared.gold_impact_tables import GOLD_IMPACT_SCHEMAS
+from flashflood_data.shared.gold_replay_tables import GOLD_REPLAY_SCHEMAS
 from flashflood_data.shared.gold_scs_cn_reference_tables import REFERENCE_SCHEMAS
 from flashflood_data.shared.road_tables import (
     ACCESS_SCHEMAS,
@@ -77,6 +78,7 @@ def _schema(definition: str) -> pa.Schema:
 _DEFINITIONS = {
     **GOLD_ASSESSMENT_SCHEMAS,
     **GOLD_IMPACT_SCHEMAS,
+    **GOLD_REPLAY_SCHEMAS,
     **REFERENCE_SCHEMAS,
     **GOLD_ROAD_SCHEMAS,
     **ROAD_STATUS_SCHEMAS,

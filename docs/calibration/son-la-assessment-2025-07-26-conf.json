@@ -1,0 +1,10 @@
+{
+  "start": "2025-07-26T13:00:00Z",
+  "end": "2025-07-27T00:00:00Z",
+  "warmup_start": "2025-07-24T13:00:00Z",
+  "as_of_time": "2026-12-09T09:56:06Z",
+  "run_mode": "retrospective",
+  "basin_version": "basin-0a49319fd6108824",
+  "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+  "weather_snapshot_id": 3136145827116157398
+}

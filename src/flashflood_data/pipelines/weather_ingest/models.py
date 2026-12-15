@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 
@@ -37,6 +38,8 @@ class WeatherStreamConfig(ImmutableModel):
     stream_id: str
     product: str
     start_at: datetime
+    # Manual archive bounds are independent of the source configuration pinned by repair.
+    archive_start_at: datetime | None = Field(default=None, exclude=True)
     end_at: datetime | None = None
     step_minutes: int = Field(gt=0)
     chunk_minutes: int = Field(gt=0)
@@ -48,10 +51,12 @@ class WeatherStreamConfig(ImmutableModel):
     filename_suffix: str
     endpoint: str | None = None
     endpoint_env: str | None = None
+    # This changes only the download transport. Keep existing request and repair identities.
+    https_fallback_base: str | None = Field(default=None, exclude=True)
     credential_env: tuple[str, ...] = ()
     options: dict[str, object] = Field(default_factory=dict)
 
-    @field_validator("start_at", "end_at")
+    @field_validator("start_at", "archive_start_at", "end_at")
     @classmethod
     def bounds_must_be_utc(cls, value: datetime | None) -> datetime | None:
         if value is None:
@@ -60,10 +65,26 @@ class WeatherStreamConfig(ImmutableModel):
             raise ValueError("stream bounds must be timezone-aware UTC")
         return value
 
+    @field_validator("https_fallback_base")
+    @classmethod
+    def validate_https_fallback_base(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        url = urlsplit(value)
+        if (
+            url.scheme != "https" or not url.hostname
+            or url.username is not None or url.password is not None
+            or url.query or url.fragment
+        ):
+            raise ValueError("HTTPS fallback base must be an absolute URL without credentials")
+        return value.rstrip("/")
+
     @model_validator(mode="after")
     def validate_chunk(self) -> "WeatherStreamConfig":
         if self.chunk_minutes < self.step_minutes or self.chunk_minutes % self.step_minutes:
             raise ValueError("chunk_minutes must be a multiple of step_minutes")
+        if self.archive_start_at is not None and self.archive_start_at > self.start_at:
+            raise ValueError("archive_start_at must not follow start_at")
         if self.chunking == "calendar_month" and self.start_at.day != 1:
             raise ValueError("calendar_month streams must start on the first day")
         if self.chunking in {"calendar_day", "calendar_month"} and (
@@ -92,7 +113,7 @@ class WeatherPipelineConfig(ImmutableModel):
     contract_version: str
     source_id: str
     source_version: str
-    provider: Literal["gsmap", "era5_land", "ifs_openmeteo", "pdir_now"]
+    provider: Literal["gsmap", "era5_land", "ifs_openmeteo", "pdir_now", "gfs_surface"]
     schedule: str
     live_schedule: str | None = None
     live_enabled_env: str | None = None

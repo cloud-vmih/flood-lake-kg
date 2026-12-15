@@ -21,6 +21,7 @@ from flashflood_data.pipelines.silver_weather.incremental import (
     build_delta_signature,
     decode_delta_scope,
     delta_merge_scope,
+    delta_selectors,
     filter_delta_slices,
 )
 from flashflood_data.pipelines.silver_weather.normalize import normalize_weather_slices
@@ -219,18 +220,21 @@ def _publish_weather_values(
     # Cut its lazy aggregation/DQ plan first: otherwise Catalyst can push the
     # source-specific unit predicates back into the aggregation assertions.
     accepted = accepted.checkpoint(eager=True)
-    existing = spark.table(table)
-    if delta_scope is not None:
-        existing = existing.filter(delta_merge_scope(delta_scope).predicate())
-    if selected_slices is not None:
-        existing = active_weather_observations(existing, selected_slices)
-    selected = prefer_gsmap(
-        spark,
-        accepted,
-        existing,
-        config,
-        batch_month=batch_month,
-    ).checkpoint(eager=True)
+    can_replace_era5_rain = delta_scope is None or any(
+        selector["is_output"] and selector["source_id"] == "era5_land"
+        and selector["variable"] in {"total_precipitation", "precipitation"}
+        for selector in delta_selectors(delta_scope)
+    )
+    selected = accepted
+    if can_replace_era5_rain:
+        existing = spark.table(table)
+        if delta_scope is not None:
+            existing = existing.filter(delta_merge_scope(delta_scope).predicate())
+        if selected_slices is not None:
+            existing = active_weather_observations(existing, selected_slices)
+        selected = prefer_gsmap(
+            spark, accepted, existing, config, batch_month=batch_month,
+        ).checkpoint(eager=True)
     selected_at = monotonic()
     year, month = map(int, batch_month.split("-"))
     scope = TimestampMergeScope(

@@ -22,6 +22,12 @@ REFERENCE = "gold.basin_scs_cn_reference"
 REFERENCE_JOB = "gold_basin_scs_cn_reference"
 INPUTS = (BASIN, WEATHER, CURVE_NUMBER)
 STAGING_NAMESPACE = "gold-basin-assessment"
+ASSESSMENT_SIGNALS = ("rainfall_mm", "excess_rainfall_mm", "runoff_mm")
+
+
+def has_complete_signals(row):
+    """Check physical inputs independently of the classification thresholds."""
+    return all(row[name] is not None for name in ASSESSMENT_SIGNALS)
 
 
 def canonical(document):
@@ -36,8 +42,9 @@ def assessment_scope_id(basin_version, basin_ids):
     return "basins-" + digest([basin_version, sorted(basin_ids)])[:24]
 
 
-def live_targets(as_of_time, changes=None, *, allow_pdir_now_fallback=False):
+def live_targets(as_of_time, changes=None, *, allow_pdir_now_fallback=False, max_window_hours=6):
     from flashflood_data.pipelines.gold_basin_flood_assessment.inputs import operational_sources
+    from flashflood_data.pipelines.gold_basin_flood_assessment.runoff import GFS_SURFACE
 
     if as_of_time.utcoffset() is None:
         raise ValueError("Gold live as-of must be timezone aware")
@@ -50,9 +57,11 @@ def live_targets(as_of_time, changes=None, *, allow_pdir_now_fallback=False):
     earliest = due - (LIVE_LOOKBACK_HOURS - 1) * HOUR
     warmup_start = earliest - WARMUP_HOURS * HOUR
     sources = {source[:2] for source in operational_sources(allow_pdir_now_fallback)}
-    affected = []
+    affected_rain = []
+    runoff_targets = set()
     for change in changes:
-        if (change.get("source_id"), change.get("source_product")) not in sources:
+        source = (change.get("source_id"), change.get("source_product"))
+        if source not in sources:
             continue
         for value in change.get("valid_times", ()):
             # Silver writes UTC strings, including the trailing Z on Python 3.10.
@@ -64,11 +73,17 @@ def live_targets(as_of_time, changes=None, *, allow_pdir_now_fallback=False):
                 warmup_start < stamp <= due
                 and not (stamp.minute or stamp.second or stamp.microsecond)
             ):
-                affected.append(stamp)
-    if not affected:
-        return ()
-    start = max(earliest, min(affected))
-    return tuple(start + index * HOUR for index in range(1 + (due - start) // HOUR))
+                if source == GFS_SURFACE:
+                    runoff_targets.update(
+                        stamp + offset * HOUR for offset in range(max_window_hours)
+                        if earliest <= stamp + offset * HOUR <= due
+                    )
+                else:
+                    affected_rain.append(stamp)
+    if affected_rain:
+        start = max(earliest, min(affected_rain))
+        runoff_targets.update(start + index * HOUR for index in range(1 + (due - start) // HOUR))
+    return tuple(sorted(runoff_targets))
 
 
 class AssessmentRequest(BaseModel):

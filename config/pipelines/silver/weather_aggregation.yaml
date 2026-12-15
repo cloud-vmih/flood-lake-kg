@@ -15,6 +15,8 @@ equal_area_crs: EPSG:6933
 geometry_processing_version: equal-area-overlay-v1
 quality_policy_id: silver-weather-v1
 min_valid_coverage_fraction: 0.8
+# Accept a bounded negative difference caused by the precision of accumulated rain.
+era5_precipitation_rounding_tolerance_mm: 0.00002
 # Silver keeps ERA5 precipitation only as fallback where no GSMaP value passes
 # coverage and physical checks for the exact basin/version/hour window.
 # NOW and Standard observations remain separate; their windows may differ.

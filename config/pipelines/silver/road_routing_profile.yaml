@@ -43,3 +43,12 @@ vehicle_profiles:
       unclassified: {kmh: 20, kind: assumed, source: repository_pilot_assumption_v1}
       living_street: {kmh: 10, kind: assumed, source: repository_pilot_assumption_v1}
       service: {kmh: 15, kind: assumed, source: repository_pilot_assumption_v1}
+    # Scenario assumptions for the thesis. Local car travel observations are unavailable.
+    surface_adjustments:
+      compacted: {speed_factor: 0.90, source: son_la_surface_assumed_v1}
+      fine_gravel: {speed_factor: 0.90, source: son_la_surface_assumed_v1}
+      gravel: {speed_factor: 0.80, source: son_la_surface_assumed_v1}
+      unpaved: {speed_factor: 0.85, source: son_la_surface_assumed_v1}
+      ground: {speed_factor: 0.65, source: son_la_surface_assumed_v1}
+      dirt: {speed_factor: 0.65, source: son_la_surface_assumed_v1}
+      earth: {speed_factor: 0.65, source: son_la_surface_assumed_v1}

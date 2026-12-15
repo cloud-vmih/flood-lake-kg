@@ -1,10 +1,17 @@
 # FloodLakeKG — Kế hoạch thiết kế và triển khai Web GIS
 
+> Luồng Live đã chốt Kafka và Redis riêng cho bản tạm. PDIR/GSMaP NOW dùng
+> worker Python. OpenWeather dùng Spark Structured Streaming để đưa dự báo
+> tại điểm vào Redis. Thiết kế bảng và pilot OpenWeather theo
+> [plan adaptive hiện hành](FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md).
+> FastAPI gửi SSE cho cả bản tạm và release mới đã công bố. Áp dụng thứ tự
+> triển khai và API Live trong [kế hoạch cập nhật](superpowers/plans/2026-12-12-dashboard-live-replay.vi.md#8-nhánh-e--streaming-cho-live).
+
 **Phiên bản:** 2.1 (SCS–CN đa cửa sổ + adaptive streaming + Gold impact + hard exclusion) | **Ngày:** 08/12/2026 | **Trạng thái:** Đề xuất thiết kế, chưa triển khai
 
 **Đề tài:** Phân tích, đánh giá ảnh hưởng lũ quét tại Sơn La và hỗ trợ định tuyến, kết hợp Lakehouse và Knowledge Graph.
 
-**Contract liên tài liệu:** `FloodLakeKG_Gold_Impact_Design_and_Implementation_Plan.md` là đặc tả chuẩn về impact, Gold schema, release và routing. Không triển khai PostgreSQL/PostGIS/Redis serving; dashboard/routing query Gold qua Trino/FastAPI. Quan hệ KG có version; kết quả impact được materialize tự động, không phụ thuộc thao tác UI. `flood.assessment.updated` thông báo assessment đã commit/DQ, đánh thức impact DAG và controller (controller chỉ nhận primary LIVE). `flood.risk_release.published` chỉ phát sau khi Gold effective assessment, impact, DQ/lineage và `meta.risk_release_manifest` đã hoàn chỉnh. Dashboard/routing pin cùng `release_id` + `target_time` + graph/road/basin versions; không tự chọn latest từng bảng. LIVE/REPLAY/WHAT_IF tách scope và không promote nhầm. Mọi thời điểm lưu UTC.
+**Contract liên tài liệu:** `FloodLakeKG_Gold_Impact_Design_and_Implementation_Plan.md` là đặc tả chuẩn về impact, Gold schema, release và routing. Dashboard và định tuyến đọc release chính thức qua Trino/FastAPI. Redis giữ kết quả tạm của luồng Live. Quan hệ KG có version; kết quả impact được materialize tự động, không phụ thuộc thao tác UI. `flood.assessment.updated` thông báo assessment đã commit/DQ, đánh thức impact DAG và controller (controller chỉ nhận primary LIVE). `flood.risk_release.published` chỉ phát sau khi Gold effective assessment, impact, DQ/lineage và `meta.risk_release_manifest` đã hoàn chỉnh. Dashboard/routing pin cùng `release_id` + `target_time` + graph/road/basin versions; không tự chọn latest từng bảng. LIVE/REPLAY/WHAT_IF tách scope và không promote nhầm. Mọi thời điểm lưu UTC.
 
 ## 1. Mục tiêu và phạm vi
 
@@ -27,7 +34,8 @@ Xây dựng một Geospatial Decision Support System (GDSS) cho 179 lưu vực H
 | Routing | Shortest route, risk-aware route, so sánh kết quả | P0 |
 | Historical events | Chọn một sự kiện có bằng chứng và đủ dữ liệu cho demo. Mở rộng danh sách và lọc nâng cao sau. | P0 cho một sự kiện, P1 cho catalog mở rộng |
 | Historical Replay | Chế độ riêng dùng chung GIS, phân tích, impact và routing. Tái dựng một đợt theo slot cho demo. | P0 cho retrospective, P1 cho as-of có archive |
-| Streaming | Adaptive monitoring, minutely forecast, provisional refinement, session/quota/freshness | P2 |
+| Streaming Live | Mưa tạm theo basin, Kafka, Redis và SSE | Giai đoạn Live theo kế hoạch cập nhật |
+| Theo dõi tăng cường | OpenWeather, minutely forecast, phiên theo dõi và quota | Sau khi luồng Live chính hoạt động |
 | DataOps UI | Giám sát nguồn, pipeline, DQ, quarantine | P2 |
 
 P0 là phạm vi demo cốt lõi; P1 mở rộng khi dữ liệu sẵn sàng; P2 không chặn nghiệm thu P0. Phần mô hình thủy văn có thể giữ ở mức phù hợp tiểu luận, không yêu cầu xây dựng thêm mô hình dự báo phức tạp chỉ để hoàn thiện giao diện.
@@ -68,7 +76,7 @@ flowchart TD
     H[Historical replay batch] --> I
 ```
 
-Iceberg là nguồn dữ liệu nghiệp vụ. Không dùng PostgreSQL/PostGIS/Redis serving; SQLite chỉ phục vụ quota/session nội bộ của streaming, không query từ web. KG tự động được query trong pipeline impact, lưu kết quả Gold, không chờ click. Trino đọc Gold + Silver geometry/road graph đúng versions; FastAPI đọc manifest, pin một release và trả API. Neo4j on-demand chỉ giải thích/truy vết quan hệ; không quyết định lại trạng thái đường đã publish. Không truy cập trực tiếp Trino, MinIO hoặc Neo4j từ browser. Replay có scenario/release riêng.
+Iceberg lưu dữ liệu nghiệp vụ và release đã công bố. Redis giữ kết quả tạm Live có thời hạn. SQLite phục vụ quota và phiên theo dõi OpenWeather. KG tự động được query trong pipeline impact, lưu kết quả Gold, không chờ click. Trino đọc Gold + Silver geometry/road graph đúng versions; FastAPI đọc manifest, pin một release và trả API. Neo4j on-demand chỉ giải thích/truy vết quan hệ; không quyết định lại trạng thái đường đã publish. Không truy cập trực tiếp Trino, MinIO hoặc Neo4j từ browser. Replay có scenario/release riêng.
 
 ### 2.2. Công nghệ
 
@@ -85,10 +93,10 @@ Iceberg là nguồn dữ liệu nghiệp vụ. Không dùng PostgreSQL/PostGIS/R
 | KG | Neo4j | Truy vấn quan hệ, topology, exposure |
 | Routing | Python graph service (NetworkX hoặc tương đương) | Dijkstra/A*, graph có hướng, kết quả tái lập |
 | Data serving | Trino query trực tiếp Gold + Silver | Không thêm database serving |
-| Realtime | SSE hoặc WebSocket | Chỉ thêm khi có streaming thực tế |
-| Cache | Không bắt buộc; static geometry theo version trong RAM/HTTP | Không Redis; benchmark trước |
+| Live | SSE qua FastAPI | Báo ID bản tạm và release mới để frontend tải đúng bản |
+| Cache | Geometry tĩnh theo version trong RAM/HTTP. Redis riêng giữ kết quả tạm Live có TTL | Release chính thức và Replay đọc từ Iceberg qua Trino |
 
-MVP: React, MapLibre, ECharts, FastAPI, Trino, Neo4j (khi tới phase KG), graph routing service. Không dùng PostgreSQL/PostGIS/Redis; không bắt buộc deck.gl, tile server hoặc Kafka chỉ để hiển thị 179 polygon.
+MVP: React, MapLibre, ECharts, FastAPI, Trino, Neo4j (khi tới phase KG), graph routing service. Bản đồ 179 polygon dùng GeoJSON trước. Luồng Live dùng Kafka và Redis theo kế hoạch cập nhật.
 
 ## 3. Information architecture và UI/UX
 
@@ -337,7 +345,7 @@ Dùng chung Overview, Map, Basin Analytics, Impact/KG, Routing và trạng thái
 - **Operational as-of replay — khi có archive.** Tại slot `t`, nguồn và revision phải khả dụng, được hệ thống tiếp nhận và đủ điều kiện công bố đến `t`. Bản tái tính có thời điểm công bố mới, giữ bằng chứng đầu vào đủ điều kiện tại `t`. Forecast có thể có target sau `t` nếu run đã được phát hành và tiếp nhận đúng hạn. Thành phần hạ tầng/phơi nhiễm thiếu lịch sử hiện diện thì báo thiếu dữ liệu cho chế độ này. Bằng chứng sự kiện tìm được sau đó hiển thị như lớp đối chiếu có nhãn, tách khỏi thông tin tại `t`.
 - Forecast IFS, OpenWeather và trạng thái monitoring trong Replay chỉ có khi archive phù hợp. Run Replay dùng tập kết quả riêng và không kích hoạt poll, quota, cảnh báo Live hay ghi đè cache Live.
 
-**Nghiệm thu.** Chọn được một sự kiện thật đã rà coverage. Qua nhiều mốc, bản đồ mưa, nguy cơ, tác động và hai tuyến dùng cùng context. Tua về một mốc trả đúng set/graph cũ. Giao diện hiển thị thiếu dữ liệu, độ chính xác sự kiện và năm hạ tầng. [Contract run và slot](schema_contract/data.md#historical-replay--run-và-slot-đề-xuất)
+**Nghiệm thu.** Chọn được một sự kiện thật đã rà coverage. Qua nhiều mốc, bản đồ mưa, nguy cơ, tác động và hai tuyến dùng cùng context. Tua về một mốc trả đúng set/graph cũ. Giao diện hiển thị thiếu dữ liệu, độ chính xác sự kiện và năm hạ tầng. [Contract run và slot](schema_contract/data.md#historical-replay--run-và-slot)
 
 ### 4.7. Data Operations (P2)
 
@@ -379,7 +387,7 @@ Không tạo namespace `serving` vật lý bắt buộc; các tên `serving.*` p
 
 ### 5.1.1. Release publication và cập nhật dashboard
 
-MVP poll `GET /api/v1/risk/releases/latest` mỗi 30–60 giây, chỉ fetch layer khi release_id/target thay đổi. Optional SSE chỉ thông báo `flood.risk_release.published`; event assessment.updated chưa đủ để refresh road/impact. Frontend tải dữ liệu của release mới trước khi swap context; ignore response cũ về muộn; keep selected basin/target nếu còn hợp lệ. Tất cả endpoint nghiệp vụ nhận `release_id` + `target_time`, echo versions. Chart window chỉ là detail filter; route dùng effective policy của release. Nếu BUILDING/FAILED, giữ release cũ với freshness warning; nếu stale/expired không cung cấp live candidate dựa trên dữ liệu cũ, yêu cầu rebuild. Chưa có manifest trả NO_DATA/503. Không join latest từng bảng, không query Neo4j mỗi refresh. Static geometry từ Silver cùng version có thể cache. Gold plan là nguồn chuẩn cho grain/SQL/DQ và retention.
+Trong giai đoạn dựng API, frontend kiểm tra `GET /api/v1/impact/releases/latest` theo chu kỳ. Khi nối Live, SSE báo `provisional.updated` và `release.published`. Chỉ đổi tác động và trạng thái đường sau khi đọc được manifest `PUBLISHED` và đầu ra của release mới. Frontend tải dữ liệu của release mới trước khi swap context; ignore response cũ về muộn; keep selected basin/target nếu còn hợp lệ. Tất cả endpoint nghiệp vụ nhận `release_id` + `target_time`, echo versions. Chart window chỉ là detail filter; route dùng effective policy của release. Nếu BUILDING/FAILED, giữ release cũ với freshness warning; nếu stale/expired không cung cấp live candidate dựa trên dữ liệu cũ, yêu cầu rebuild. Chưa có manifest trả NO_DATA/503. Không join latest từng bảng, không query Neo4j mỗi refresh. Static geometry từ Silver cùng version có thể cache. Gold plan là nguồn chuẩn cho grain/SQL/DQ và retention.
 
 ### 5.2. Temporal contract
 
@@ -473,7 +481,7 @@ Prefix `/api/v1`; typed schemas bằng Pydantic; OpenAPI docs; HTTP error nhất
 
 | Method & endpoint | Params chính | Response |
 |---|---|---|
-| GET `/risk/releases/latest` | scope_id, scenario_id=LIVE, product_view | PUBLISHED manifest, release_id, generation, target grid, versions, freshness |
+| GET `/api/v1/impact/releases/latest` | scope_id, run_mode, product_view | PUBLISHED manifest, release_id, generation, target grid, versions, freshness |
 | GET `/overview` | release_id, target_time, window_hours, assessment_type, policy | KPI, signals, freshness, version |
 | GET `/basins/geometry` | release_id hoặc basin_version, bbox, simplify | GeoJSON FeatureCollection, geometry_version |
 | GET `/basins/assessment` | release_id, as_of_time, target_time, window_hours, assessment_type, layer, policy | metrics keyed by basin_id, legend |
@@ -497,7 +505,7 @@ Prefix `/api/v1`; typed schemas bằng Pydantic; OpenAPI docs; HTTP error nhất
 | GET `/basins/{id}/forecast/minutely` | release_id, as_of_time, revision_id | forecast 0–60m, points/coverage/expiry (P2) |
 | GET `/monitoring/sessions` | basin_id, status, cursor, as_of_time | sessions/trigger/points/last poll (P2) |
 | GET `/monitoring/quota` | budget_day | cap, used/reserved/remaining, reset (P2/admin) |
-| GET `/stream/updates` | last_event_id (optional SSE) | published risk release/session version notifications (P2) |
+| GET `/api/v1/live/events` | SSE | Thông báo bản tạm Live và release đã công bố |
 | GET `/ops/health` | source, scope | freshness/run status (P2/admin) |
 | GET `/ops/quality` | dataset, time range | DQ/quarantine summary (P2/admin) |
 
@@ -554,7 +562,7 @@ Ví dụ response giả lập (không phải dữ liệu thật; CN và ngưỡn
 
 Validate bbox, time range, graph depth, route parameters; parameterize Trino/Cypher queries. Không expose query tùy ý, token, S3 credentials hoặc raw log chứa secrets. CORS giới hạn origin; admin endpoint cần auth nếu deploy. Cache geometry/static theo version; dynamic cache key gồm scope/time/as-of/model/quality policy. Có loading, empty, stale, partial và error states.
 
-Streaming response dùng contract chung nhưng `assessment_type=STREAMING_PROVISIONAL`, target có thể ở tương lai, thêm `base_assessment_id`, `forecast_revision_ids`, `monitoring_session_id`, `expires_at`; không trả level chính thức khi chưa có config ngưỡng phù hợp. SSE chỉ notify release ID/version đã publish, client fetch lại nếu reconnect/mất event; snapshot nhất quán với view đang chọn. MVP dùng REST polling theo cadence publish; không cần WebSocket nếu chỉ server → client. Cache key thêm release_id, graph/road versions, assessment type, window, target, config, policy; latest provisional không có quyền overwrite cache primary.
+Streaming response dùng contract chung nhưng `assessment_type=STREAMING_PROVISIONAL`, target có thể ở tương lai, thêm `base_assessment_id`, `forecast_revision_ids`, `monitoring_session_id`, `expires_at`; không trả level chính thức khi chưa có config ngưỡng phù hợp. SSE báo ID và context của bản tạm hoặc release đã công bố. Client gọi API discovery khi reconnect để lấy đúng phiên bản đang xem. REST polling phục vụ giai đoạn dựng API và dự phòng khi mất SSE. Cache key thêm release_id, graph/road versions, assessment type, window, target, config, policy; latest provisional không có quyền overwrite cache primary.
 
 ## 7. Cấu trúc thư mục đề xuất
 
@@ -670,7 +678,9 @@ Tất cả checkbox là công việc dự kiến, không phải hạng mục đ�
 
 **Deliverable:** một trận lũ lịch sử có thể phát lại trên cùng giao diện nghiệp vụ. **Gate:** mỗi slot đồng bộ mưa, đánh giá, tác động và tuyến đường. Giao diện ghi rõ loại tái dựng, nguồn và năm dữ liệu hạ tầng.
 
-### Phase 6 — Streaming & DataOps (P2)
+### Phase 6 — Theo dõi tăng cường và DataOps (P2)
+
+Luồng streaming mưa Live phục vụ giai đoạn Live theo kế hoạch cập nhật. Phần dưới mở rộng giám sát theo nhu cầu bằng OpenWeather.
 
 - [ ] Thực hiện pilot OpenWeather One Call theo file adaptive streaming: coverage, sampling, actual refresh, precipitation semantics, quota/hard cap và chất lượng.
 - [ ] Tích hợp assessment event → adaptive controller → session → forecast → Spark provisional → impact DAG/KG → Gold impact/manifest → reconciliation; UI chỉ nhận release đã publish.
@@ -741,13 +751,13 @@ Definition of Done P2 (không chặn P0):
 | Vấn đề | Quyết định đề xuất / blocker |
 |---|---|
 | UI framework | React desktop-first, dark theme; lựa chọn thiết kế chưa được benchmark |
-| Data serving | GeoJSON + Trino trực tiếp Gold/Silver; không PostgreSQL/PostGIS/Redis; vector tiles sau benchmark |
+| Data serving | GeoJSON, Trino cho Gold/Silver, Redis cho bản tạm Live. Cân nhắc vector tiles sau benchmark |
 | Geometry và table names | 179 basin L12 theo phạm vi đã trao đổi; chưa kiểm tra repo/schema/geometry hiện tại |
 | Hazard model | SCS–CN + độ ẩm đầu đợt + runoff 1h/3h/6h (3h primary trước hiệu chỉnh); ngưỡng, khoảng khô, giới hạn tuổi độ ẩm, mapping CN, coverage và cấu hình nguồn cần hiệu chỉnh/kiểm chứng. Không dùng local inflow/outflow hoặc B0–B3 cũ. |
 | KG/routing | Hard exclusion MONITOR/PRIORITY_REVIEW, strict unknown; base cost trên graph còn lại; cần kiểm tra graph, road attributes, mapping và coverage thật |
 | Exposure | Chỉ là khả năng phơi nhiễm; không có mô hình inundation/thiệt hại đã được xác thực trong phạm vi plan |
 | Historical Replay | Retrospective theo slot một giờ và cửa sổ 3 giờ cho demo. Chọn event qua coverage và provenance. Operational as-of bổ sung khi có archive thời gian tiếp nhận/công bố và version lịch sử. |
-| Streaming | OpenWeather One Call thử nghiệm; adaptive controller + quota, revision, reconciliation; P2, pilot là gate |
+| Streaming | PDIR và GSMaP NOW đưa mưa tạm lên web qua Kafka, Redis và SSE. OpenWeather dùng chung hạ tầng khi có phiên theo dõi |
 | DataOps | Không build admin UI sớm; dùng Airflow/SQL/CLI trước |
 | Lịch triển khai | Theo phase và gate, chưa ước lượng ngày hoặc nhân lực |
 

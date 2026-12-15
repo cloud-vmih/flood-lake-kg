@@ -1,0 +1,499 @@
+{
+  "generated_at_utc": "2026-12-09T09:21:26.606809+00:00",
+  "max_event_hours": 6,
+  "snapshots": {
+    "assessment": 8079004245312466834,
+    "events": 4595004275465414307,
+    "snapshot_refs": 593848084409464654,
+    "evidence": 1503102398180740343,
+    "runs": 2196092977144156531,
+    "basins": 2433006924618012152,
+    "documents": 3498751943657948138,
+    "mentions": 7413109767628746859,
+    "weather": 3136145827116157398
+  },
+  "query_ids": {
+    "assessment": "20261209_092119_00021_j42j6",
+    "events": "20261209_092123_00022_j42j6"
+  },
+  "assessment_3h_by_model": [
+    {
+      "run_mode": "retrospective",
+      "configuration_id": "scs-cn-fixed-retrospective-v1-e9eed4dbde4c0d77",
+      "basin_version": "basin-0a49319fd6108824",
+      "spatial_scope_id": "basins-2c75c47118ca1bb22cf92dbd",
+      "basin_targets": 1074,
+      "basins": 179,
+      "target_hours": 6,
+      "first_target_utc": "2022-06-24T00:00:00.000000Z",
+      "last_target_utc": "2022-06-24T05:00:00.000000Z",
+      "complete_basin_targets": 1062,
+      "complete_wet_basin_targets": 417,
+      "wet_basin_storm_ids": 128
+    },
+    {
+      "run_mode": "retrospective",
+      "configuration_id": "scs-cn-multi-window-retrospective-v2-ef481d8f5f11434e",
+      "basin_version": "basin-0a49319fd6108824",
+      "spatial_scope_id": "basins-2c75c47118ca1bb22cf92dbd",
+      "basin_targets": 1074,
+      "basins": 179,
+      "target_hours": 6,
+      "first_target_utc": "2022-06-24T00:00:00.000000Z",
+      "last_target_utc": "2022-06-24T05:00:00.000000Z",
+      "complete_basin_targets": 1062,
+      "complete_wet_basin_targets": 417,
+      "wet_basin_storm_ids": 128
+    }
+  ],
+  "events_considered": 3,
+  "events_ready_for_split_review": 0,
+  "events": [
+    {
+      "flood_event_id": "237dca39c7631a038f581c9f9419fc525ce1b9e4a3732bf9f2c4012f147671b2",
+      "event_revision": 1,
+      "event_type": "flash_flood",
+      "start_utc": "2025-07-25T17:00:00.000000Z",
+      "end_utc": "2025-07-27T17:00:00.000000Z",
+      "time_precision": "range",
+      "admin_id": "sonla_admin_2025:diaphanhanhchinhcapxa_2025.1395",
+      "geometry_kind": "admin",
+      "review_status": "accepted",
+      "quality_status": "passed",
+      "linked_basins": 6,
+      "precise_basins": 0,
+      "complete_candidate_basin_targets": 0,
+      "complete_precise_targets": 0,
+      "source_count": 1,
+      "source_urls": [
+        "https://baosonla.vn/xa-hoi/khan-truong-khac-phuc-thiet-hai-do-mua-lu-UEVkPNQHR.html"
+      ],
+      "reported_places": [
+        "xã Sông Mã"
+      ],
+      "review_reasons": [
+        "TIME_TOO_COARSE",
+        "NO_PRECISE_BASIN_LINK",
+        "NO_COMPLETE_MATCHED_3H_TARGET"
+      ]
+    },
+    {
+      "flood_event_id": "6461f218d063ce397746dd0f182884036cdb2ef4199fd304132ba28101d4e327",
+      "event_revision": 1,
+      "event_type": "flash_flood",
+      "start_utc": "2025-07-25T17:00:00.000000Z",
+      "end_utc": "2025-07-27T17:00:00.000000Z",
+      "time_precision": "range",
+      "admin_id": "sonla_admin_2025:diaphanhanhchinhcapxa_2025.1399",
+      "geometry_kind": "admin",
+      "review_status": "accepted",
+      "quality_status": "passed",
+      "linked_basins": 6,
+      "precise_basins": 0,
+      "complete_candidate_basin_targets": 0,
+      "complete_precise_targets": 0,
+      "source_count": 1,
+      "source_urls": [
+        "https://baosonla.vn/xa-hoi/khan-truong-khac-phuc-thiet-hai-do-mua-lu-UEVkPNQHR.html"
+      ],
+      "reported_places": [
+        "xã Chiềng Sơ"
+      ],
+      "review_reasons": [
+        "TIME_TOO_COARSE",
+        "NO_PRECISE_BASIN_LINK",
+        "NO_COMPLETE_MATCHED_3H_TARGET"
+      ]
+    },
+    {
+      "flood_event_id": "bbd9982681df3b6c97c77184036f70bf666ab8290b23ae63cfbb6bfc06880341",
+      "event_revision": 1,
+      "event_type": "flood",
+      "start_utc": "2025-07-25T17:00:00.000000Z",
+      "end_utc": "2025-07-27T17:00:00.000000Z",
+      "time_precision": "range",
+      "admin_id": "sonla_admin_2025:diaphanhanhchinhcapxa_2025.1405",
+      "geometry_kind": "admin",
+      "review_status": "accepted",
+      "quality_status": "passed",
+      "linked_basins": 13,
+      "precise_basins": 0,
+      "complete_candidate_basin_targets": 0,
+      "complete_precise_targets": 0,
+      "source_count": 1,
+      "source_urls": [
+        "https://baosonla.vn/xa-hoi/khan-truong-khac-phuc-thiet-hai-do-mua-lu-UEVkPNQHR.html"
+      ],
+      "reported_places": [
+        "xã Sốp Cộp và khu vực biên giới lân cận"
+      ],
+      "review_reasons": [
+        "EVENT_TYPE_REVIEW",
+        "TIME_TOO_COARSE",
+        "NO_PRECISE_BASIN_LINK",
+        "NO_COMPLETE_MATCHED_3H_TARGET"
+      ]
+    }
+  ],
+  "weather_review_scope": {
+    "basin_version": "basin-0a49319fd6108824",
+    "minimum_weather_coverage": 0.8,
+    "allow_era5_precipitation_fallback": true,
+    "allow_pdir_now_fallback": true,
+    "source_csv_sha256": "b81a344df257ff793bba2a62c31806ecbcf8b616d7da8590887c16d8339a9fdb"
+  },
+  "review_case_weather": [
+    {
+      "target_utc": "2020-08-06T09:00:00+00:00",
+      "scope_basins": 179,
+      "basins_with_any_rain": 179,
+      "basins_with_any_runoff": 179,
+      "basins_with_rain_48h": 179,
+      "basins_with_runoff_48h": 179,
+      "basins_with_both_at_3h_target": 179,
+      "case_id": "vbt-bxv-2023-14",
+      "query_id": "20261209_092126_00023_j42j6"
+    },
+    {
+      "target_utc": "2021-08-24T22:00:00+00:00",
+      "scope_basins": 179,
+      "basins_with_any_rain": 179,
+      "basins_with_any_runoff": 179,
+      "basins_with_rain_48h": 179,
+      "basins_with_runoff_48h": 150,
+      "basins_with_both_at_3h_target": 179,
+      "case_id": "vbt-bxv-2023-16",
+      "query_id": "20261209_092130_00024_j42j6"
+    }
+  ],
+  "silver_review_manifest_sha256": "73631bf4b40d8bbf26b645d7e4fce31d61e73acccbe59db4117d680dfec01aef",
+  "silver_storm_weather": [
+    {
+      "storm_id": "son-la-2025-07-26-27",
+      "target_window_role": "weather_screening_only",
+      "events": [
+        {
+          "flood_event_id": "237dca39c7631a038f581c9f9419fc525ce1b9e4a3732bf9f2c4012f147671b2",
+          "event_revision": 1,
+          "place": "Xã Sông Mã",
+          "query_id": "20261209_092134_00025_j42j6",
+          "candidate_basin_weather_by_target": [
+            {
+              "target_utc": "2025-07-26T13:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T14:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T15:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T16:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T17:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T18:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T19:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T20:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T21:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T22:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T23:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            }
+          ]
+        },
+        {
+          "flood_event_id": "6461f218d063ce397746dd0f182884036cdb2ef4199fd304132ba28101d4e327",
+          "event_revision": 1,
+          "place": "Xã Chiềng Sơ",
+          "query_id": "20261209_092139_00026_j42j6",
+          "candidate_basin_weather_by_target": [
+            {
+              "target_utc": "2025-07-26T13:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T14:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T15:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T16:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T17:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T18:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T19:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T20:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T21:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T22:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            },
+            {
+              "target_utc": "2025-07-26T23:00:00.000Z",
+              "scope_basins": 6,
+              "basins_with_any_rain": 6,
+              "basins_with_any_runoff": 6,
+              "basins_with_rain_48h": 6,
+              "basins_with_runoff_48h": 6,
+              "basins_with_both_at_3h_target": 6
+            }
+          ]
+        },
+        {
+          "flood_event_id": "bbd9982681df3b6c97c77184036f70bf666ab8290b23ae63cfbb6bfc06880341",
+          "event_revision": 1,
+          "place": "Xã Sốp Cộp và vùng biên giới lân cận",
+          "query_id": "20261209_092142_00027_j42j6",
+          "candidate_basin_weather_by_target": [
+            {
+              "target_utc": "2025-07-26T13:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            },
+            {
+              "target_utc": "2025-07-26T14:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            },
+            {
+              "target_utc": "2025-07-26T15:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            },
+            {
+              "target_utc": "2025-07-26T16:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            },
+            {
+              "target_utc": "2025-07-26T17:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            },
+            {
+              "target_utc": "2025-07-26T18:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            },
+            {
+              "target_utc": "2025-07-26T19:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            },
+            {
+              "target_utc": "2025-07-26T20:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            },
+            {
+              "target_utc": "2025-07-26T21:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            },
+            {
+              "target_utc": "2025-07-26T22:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            },
+            {
+              "target_utc": "2025-07-26T23:00:00.000Z",
+              "scope_basins": 13,
+              "basins_with_any_rain": 13,
+              "basins_with_any_runoff": 13,
+              "basins_with_rain_48h": 13,
+              "basins_with_runoff_48h": 13,
+              "basins_with_both_at_3h_target": 13
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

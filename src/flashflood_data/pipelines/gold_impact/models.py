@@ -7,6 +7,11 @@ from typing import Literal
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from flashflood_data.shared.routing_policy import (
+    EXPERIMENTAL_BASIN_EXCLUSION,
+    STRICT_BASIN_EXCLUSION,
+)
+
 JOB = "gold_impact_and_publish"
 CONFIG_PATH = Path("config/pipelines/gold/impact.yaml")
 QUALITY_PATH = Path("config/quality/gold_impact.yaml")
@@ -43,8 +48,8 @@ class ImpactRequest(BaseModel):
 class ImpactConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    routing_policy_id: str = "impact-routing-v1"
-    method_version: str = "kg-impact-v1"
+    routing_policy_id: str = STRICT_BASIN_EXCLUSION
+    method_version: str = "kg-impact-policy-a-v1"
     policy_id: str = "gold-impact-v1"
     freshness_minutes: int = Field(default=120, ge=15, le=1440)
     reconcile_minutes: Literal[5, 10, 15, 20, 30] = 15
@@ -54,8 +59,8 @@ class ImpactConfig(BaseModel):
         "healthcare", "shelter", "evacuation_verified",
     )
     comparison_metric: Literal["distance_m", "travel_time_s"] = "travel_time_s"
-    downstream_max_hops: int = Field(default=3, ge=1, le=32)
-    avoid_levels: tuple[Literal["PRIORITY_REVIEW", "MONITOR"], ...] = ()
+    downstream_max_hops: int = Field(default=1, ge=1, le=32)
+    avoid_levels: tuple[Literal["PRIORITY_REVIEW", "MONITOR"], ...] = ("MONITOR", "PRIORITY_REVIEW")
     kg_batch_size: int = Field(default=500, ge=1, le=1000)
 
     @field_validator("vehicle_profile_ids", "destination_groups")
@@ -64,6 +69,16 @@ class ImpactConfig(BaseModel):
         if not values or any(not value.strip() for value in values) or len(set(values)) != len(values):
             raise ValueError("impact profiles and destination groups must be nonempty and unique")
         return values
+
+    @model_validator(mode="after")
+    def check_strict_policy(self):
+        if self.routing_policy_id in {STRICT_BASIN_EXCLUSION, EXPERIMENTAL_BASIN_EXCLUSION} and (
+            set(self.avoid_levels) != {"MONITOR", "PRIORITY_REVIEW"}
+        ):
+            raise ValueError("Basin exclusion routing requires avoidance for MONITOR and PRIORITY_REVIEW")
+        if self.method_version == "kg-impact-policy-a-v1" and self.downstream_max_hops != 1:
+            raise ValueError("Policy A prioritizes review for a single downstream hop")
+        return self
 
     def fact_config(self):
         return self.model_dump(mode="json", exclude={

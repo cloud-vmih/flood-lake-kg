@@ -27,3 +27,10 @@ def test_policy_identity_ignores_schedule_settings_but_changes_with_routing():
     assert policy.fact_config() != policy.model_copy(update={
         "comparison_metric": "distance_m",
     }).fact_config()
+
+
+def test_strict_policy_requires_both_flagged_levels_and_one_downstream_hop():
+    with pytest.raises(ValidationError, match="requires avoidance"):
+        ImpactConfig(avoid_levels=("PRIORITY_REVIEW",))
+    with pytest.raises(ValidationError, match="single downstream hop"):
+        ImpactConfig(downstream_max_hops=2)

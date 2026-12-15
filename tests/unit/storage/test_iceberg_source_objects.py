@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pyarrow as pa
 import pytest
+from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import CommitFailedException
 
 from flashflood_data.pipelines.static_landing.models import SourceObjectRow
@@ -174,6 +175,23 @@ def test_available_objects_filters_status_and_source_for_bronze_discovery() -> N
 
     inventory = SourceObjectInventory(FakeCatalog(DiscoveryTable(existing=[])))
     assert [row.object_id for row in inventory.available_objects("fixture-source")] == ["object-1"]
+
+
+def test_weather_ids_keep_one_product_among_objects_from_the_same_source(tmp_path):
+    warehouse = (tmp_path / "warehouse").as_uri()
+    catalog = SqlCatalog("weather", uri="sqlite:///:memory:", warehouse=warehouse)
+    inventory = SourceObjectInventory(catalog)
+    now_time = "2026-09-16T01:00:00Z"
+    now = _row("now").model_copy(update={"product": "now", "source_type": "dynamic", "valid_time": now_time})
+    standard = _row("standard").model_copy(update={"product": "standard", "source_type": "dynamic", "valid_time": now_time})
+    later = _row("later").model_copy(update={
+        "product": "now", "source_type": "dynamic", "valid_time": "2026-09-16T02:00:00Z",
+    })
+    inventory.register_many((now, standard, later, _row("static")))
+
+    assert set(inventory.available_weather_ids(now.source_id, ("now",))) == {"now", "later"}
+    assert inventory.available_weather_ids(now.source_id, ()) == ()
+    assert inventory.available_objects(now.source_id, products=("now",), valid_times=(now_time,)) == (now,)
 
 
 def test_available_objects_can_limit_scan_to_registered_object_ids() -> None:

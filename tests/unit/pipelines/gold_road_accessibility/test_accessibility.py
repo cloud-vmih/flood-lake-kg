@@ -1,10 +1,14 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+from shapely.geometry import LineString
+
 from flashflood_data.pipelines.gold_road_accessibility.scenario import (
     build_conditions,
     evaluate_accessibility,
 )
 from flashflood_data.serving.routing.graph import AccessPoint, Network, Road
+from flashflood_data.serving.routing.terrain import RoadTerrain, less_steep_route
 
 
 def test_directional_snap_and_travel_optimization():
@@ -13,6 +17,88 @@ def test_directional_snap_and_travel_optimization():
     net = Network([road], [start, end])
     assert net.route(start, end, metric="time")["travel_time_s"] == 50
     assert net.route(end, start, metric="distance") is None
+
+
+def test_map_pins_use_the_same_snapped_coordinates_as_the_route():
+    geometry = LineString([(104.65, 21.203), (104.651, 21.204), (104.653, 21.205)]).wkb
+    road = Road("road", "a", "b", 500, geometry_wkb=geometry)
+    origin, destination = AccessPoint("origin", "road", 0.2), AccessPoint("destination", "road", 0.8)
+    network = Network([road], [origin, destination])
+    coordinates = network.route(origin, destination, metric="distance")["geometry"]["coordinates"]
+    assert network.coordinates(origin) == pytest.approx(coordinates[0][0])
+    assert network.coordinates(destination) == pytest.approx(coordinates[-1][-1])
+    assert network.coordinates(AccessPoint("missing", None, None)) is None
+
+
+def test_ranked_partial_arc_keeps_only_road_travel_multiplier_in_eta():
+    road = Road("hill", "a", "b", 1000, forward_seconds=100)
+    start, end = AccessPoint("start", "hill", 0.25), AccessPoint("end", "hill", 0.75)
+    result = Network([road], [start, end]).route(
+        start, end, metric="time",
+        penalties={("hill", "forward"): 4}, travel_multipliers={("hill", "forward"): 2},
+        arc_cost=lambda arc, cost: cost + arc.distance * 0.10,
+    )
+    assert result["travel_time_s"] == 100
+    assert result["cost"] == 250
+
+
+def _terrain(*edges):
+    rows = [{
+        "road_edge_id": edge, "dem_coverage_fraction": coverage, "mountain_fraction": None,
+        "mountain_coverage_fraction": 0, "forward_uphill_grade_p95_pct": forward,
+        "reverse_uphill_grade_p95_pct": reverse,
+    } for edge, coverage, forward, reverse in edges]
+    return RoadTerrain(lambda *args, **kwargs: rows, object(), "road-v1", "terrain-v1")
+
+
+@pytest.mark.parametrize(("fraction", "steep_m", "has_alternative"), [(0.25, 1500, True), (0.75, 500, False)])
+def test_alternative_uses_only_the_traversed_portion_and_direction(fraction, steep_m, has_alternative):
+    roads = [
+        Road("hill", "a", "b", 2000, forward_seconds=240, reverse_seconds=240),
+        Road("flat", "a", "b", 3000, forward_seconds=150),
+    ]
+    start, end = AccessPoint("start", "hill", fraction), AccessPoint("end", "hill", 1)
+    network = Network(roads, [start, end])
+    terrain = _terrain(("hill", 1, 12, 0), ("flat", 1, 1, None))
+    main = network.route(start, end, metric="time")
+    alternative, reason = less_steep_route(
+        network, start, end, main, terrain, closed=(), penalties={}, travel_multipliers={},
+    )
+    assert terrain.summarize(main)["steep_length_m"] == steep_m
+    if has_alternative:
+        assert alternative["edge_ids"] == ["hill", "flat"]
+        assert alternative["ordered_edge_refs"][0]["direction"] == "reverse"
+        assert alternative["travel_time_s"] == 210
+        assert terrain.summarize(alternative)["steep_length_m"] == 0
+    else:
+        assert alternative is None
+        assert reason == "NO_DISTINCT_ALTERNATIVE"
+
+
+@pytest.mark.parametrize(("seconds", "coverage", "grade", "reason"), [
+    (100, 1.0, None, "INSUFFICIENT_TERRAIN_COVERAGE"),
+    (100, 0.7, 0, "INSUFFICIENT_TERRAIN_COVERAGE"),
+    (1000, 1.0, 0, "NO_MEASURABLE_IMPROVEMENT"),
+    (100, 1.0, 0, None),
+])
+def test_alternative_rejects_unknown_grade_and_oversized_detours(seconds, coverage, grade, reason):
+    roads = [
+        Road("hill", "a", "b", 5000, forward_seconds=50),
+        Road("detour", "a", "b", 6000, forward_seconds=seconds),
+    ]
+    start, end = AccessPoint("start", "hill", 0), AccessPoint("end", "hill", 1)
+    network = Network(roads, [start, end])
+    terrain = _terrain(("hill", 1, 12, None), ("detour", coverage, grade, None))
+    alternative, actual_reason = less_steep_route(
+        network, start, end, network.route(start, end, metric="time"), terrain,
+        closed=(), penalties={}, travel_multipliers={},
+    )
+    assert actual_reason == reason
+    if reason is None:
+        assert alternative["edge_ids"] == ["detour"]
+        assert alternative["travel_time_s"] == 100
+    else:
+        assert alternative is None
 
 
 def test_short_fast_and_avoid_closed_are_separate():

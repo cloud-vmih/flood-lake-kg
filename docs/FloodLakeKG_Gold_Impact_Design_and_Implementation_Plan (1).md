@@ -2,7 +2,10 @@
 
 **Phiên bản:** 1.1 | **Ngày:** 08/12/2026 | **Trạng thái:** Thiết kế mục tiêu, chưa triển khai/benchmark.
 
-**Quyết định:** Không bổ sung PostgreSQL, PostGIS hay Redis cho tầng phục vụ dashboard. Iceberg là nơi lưu kết quả nghiệp vụ; Trino là query engine; Neo4j thực hiện truy vấn quan hệ; FastAPI phục vụ Web GIS và routing. Các tên bảng trong tài liệu là contract đề xuất, cần đối chiếu repo trước migration.
+Iceberg lưu release chính thức, Trino truy vấn bảng, Neo4j cung cấp quan hệ
+và FastAPI phục vụ Web GIS và routing. Redis phục vụ lớp Live tạm thời theo
+[kế hoạch Live](superpowers/plans/2026-12-12-dashboard-live-replay.vi.md#8-nhánh-e--streaming-cho-live).
+Các tên bảng trong tài liệu là contract đề xuất, cần đối chiếu repo trước migration.
 
 ## 1. Mục tiêu, phạm vi và tài liệu liên quan
 
@@ -12,7 +15,7 @@ Phạm vi chính:
 
 - 179 basin HydroBASINS L12 tại vùng nghiên cứu Sơn La; đánh giá hiện tại và dự phóng tới 6 giờ.
 - Giữ phương pháp SCS–CN + độ ẩm trước đợt + runoff; cửa sổ 1h/3h/6h, mặc định 3h trước hiệu chỉnh; 12h/24h là bối cảnh.
-- GSMaP NOW và IFS phục vụ primary assessment; OpenWeather chỉ bổ sung projected/provisional tại basin được kích hoạt. Cadence 30 phút là mục tiêu, không phải cam kết nguồn có interval mưa độc lập 30 phút.
+- GSMaP NOW và IFS phục vụ luồng đánh giá chính theo các nhánh đã kiểm chứng. OpenWeather pilot bổ sung lớp forecast tại điểm cho các phiên đang theo dõi. Việc dùng forecast này trong Gold cần bước hiệu chỉnh riêng. [Plan OpenWeather](FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
 - Impact: basin hạ lưu liên quan, road edges, facilities, khu dân cư/xã (nếu mapping đã có). Đầu ra là phơi nhiễm tiềm tàng, không phải bản đồ ngập hoặc thiệt hại xác nhận.
 - Routing: hard exclusion theo basin được gắn cờ, định tuyến on-demand trên graph còn lại. Không precompute mọi cặp origin–destination. Không dùng hệ số phạt cho cạnh nguy cơ.
 - Không khôi phục local inflow, upstream inflow, outflow, linear reservoir hay B0–B3 cũ. Không sử dụng KG để giả lập truyền sóng lũ.

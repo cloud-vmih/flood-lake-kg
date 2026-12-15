@@ -393,6 +393,79 @@ services:
     restart: unless-stopped
     networks: [lakehouse]
 
+  dashboard-routing:
+    <<: *airflow-common
+    profiles: [query]
+    entrypoint: [python, -m, flashflood_data.serving.routing.server]
+    command: [--host, 0.0.0.0, --trino-url, http://trino:8080]
+    environment:
+      FLASHFLOOD_PROJECT_ROOT: /opt/flashflood
+      PYTHONPATH: /opt/flashflood/src
+      POLARIS_URI: http://polaris:8181/api/catalog
+      POLARIS_CATALOG: flood_lakehouse
+      POLARIS_CLIENT_ID: ${POLARIS_CLIENT_ID:?run make lakehouse-init}
+      POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET:?run make lakehouse-init}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run make lakehouse-init}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
+    volumes:
+      - ./src:/opt/flashflood/src:ro,z
+      - ./config:/opt/flashflood/config:ro,z
+    depends_on:
+      minio:
+        condition: service_healthy
+      polaris:
+        condition: service_healthy
+      trino:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/health', timeout=2).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  dashboard-api:
+    profiles: [query]
+    build:
+      context: .
+      dockerfile: infra/docker/serving/Dockerfile
+    environment:
+      DASHBOARD_TRINO_URL: http://trino:8080
+      DASHBOARD_ROUTING_URL: http://dashboard-routing:8099
+    depends_on:
+      trino:
+        condition: service_healthy
+      dashboard-routing:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8098:8080"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks: [lakehouse]
+
+  dashboard-web:
+    profiles: [query]
+    build:
+      context: .
+      dockerfile: infra/docker/dashboard/Dockerfile
+    depends_on:
+      dashboard-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8097:8080"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/health]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks: [lakehouse]
+
   cloudbeaver:
     image: dbeaver/cloudbeaver:26.2.0
     profiles: [query-ui]

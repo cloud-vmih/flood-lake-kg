@@ -155,13 +155,14 @@ Xem [cấu hình Landing](config/pipelines/static_landing.yaml) và
 | [`gsmap_standard_ingest`](airflow/dags/gsmap_standard_ingest.py) | GSMaP Gauge Standard v8 theo giờ | Phút 27 mỗi 6 giờ |
 | [`gsmap_now_ingest`](airflow/dags/gsmap_now_ingest.py) | GSMaP Gauge NOW v8, cửa sổ 1 giờ trượt 30 phút | Phút 07 và 37. Live kiểm tra từ phút 03 và 33. |
 | [`pdir_now_ingest`](airflow/dags/pdir_now_ingest.py) | PDIR‑Now từ CHRS, mưa 1 giờ trên lưới 0,04° | Phút 20 và 50, kiểm các giờ gần nhất còn thiếu |
+| [`gfs_surface_ingest`](airflow/dags/gfs_surface_ingest.py) | Runoff bề mặt NOAA GFS `SSRUN` trên lưới Gaussian | 04:20, 10:20, 16:20, 22:20 UTC. [Cách chạy](docs/runbooks/gfs_surface_runoff.md) |
 | [`era5_land_ingest`](airflow/dags/era5_land_ingest.py) | ERA5-Land hourly, file tháng lịch sử và file ngày từ 01/10/2026 | 02:43 hằng ngày |
 | [`ifs_ingest`](airflow/dags/ifs_ingest.py) | IFS HRES qua Open-Meteo Single Runs | Phút 12 mỗi 6 giờ. Live kiểm tra cycle mới mỗi 15 phút. |
 
 Mỗi DAG đăng ký lưới tham chiếu trong `silver.source_grid`, tải payload, cắt theo
 AOI Sơn La và ghi `bronze.weather_raster_slice`. Một slice giữ hai mảng song song
 `cell_indices` và `values`. Chỉ số ô trỏ tới lưới nguồn. Standard và ERA5-Land giữ
-Raw lâu dài. NOW, PDIR‑Now và IFS có thể dọn Raw sau **7 ngày** khi đã có bằng chứng
+Raw lâu dài. NOW, PDIR‑Now, IFS và GFS có thể dọn Raw sau **7 ngày** khi đã có bằng chứng
 publish và lineage theo `meta.object_lifecycle`.
 
 PDIR‑Now chạy độc lập và Silver giữ theo nguồn. Gold chọn mưa theo thứ tự
@@ -197,7 +198,7 @@ tra chất lượng và ghi lại snapshot đầu ra, audit và lineage.
 | --- | --- | --- |
 | [`silver_basin_topology`](airflow/dags/silver_basin_topology.py) | HydroBASINS và BasinATLAS L12 trong Bronze | `dim_basin`, `basin_edge` |
 | [`silver_basin_static_features`](airflow/dags/silver_basin_static_features.py) | Basin, DEM, SoilGrids, WorldCover, BasinATLAS | `basin_static_feature`, `basin_feature_lineage`. Build hiện tại gồm terrain, soil 0–30 cm, land cover và Atlas. |
-| [`silver_basin_curve_number`](airflow/dags/silver_basin_curve_number.py) | Basin L12, HYSOGs250m và WorldCover | `basin_curve_number`. Tính CN theo tổ hợp đất và lớp phủ. [Cách chạy thử](docs/superpowers/plans/2026-12-02-scs-cn-moisture-runoff.vi.md#task-2--xây-dựng-silver-curve-number) |
+| [`silver_basin_curve_number`](src/flashflood_data/pipelines/silver_curve_number/README.md) | Basin L12, HYSOGs250m và WorldCover | `basin_curve_number`. Tính CN theo tổ hợp đất và lớp phủ. |
 | [`silver_weather_aggregation`](airflow/dags/silver_weather_aggregation.py) | Raster slice, source grid và basin | `grid_basin_weight`, `basin_weather_value`. Chạy theo tháng và ưu tiên GSMaP đạt QA trên cùng cửa sổ mưa. |
 | [`silver_weather_incremental`](airflow/dags/silver_weather_incremental.py) | Manifest thay đổi và snapshot Bronze đã audit | Cập nhật `basin_weather_value` theo cửa sổ hoặc cycle bị ảnh hưởng. |
 | [`silver_weather_backfill`](airflow/dags/silver_weather_backfill.py) | Snapshot thời tiết lịch sử, grid và basin | Cùng đầu ra Silver. Mỗi tháng là một task, nhường pool ghi giữa các tháng. |
@@ -206,24 +207,28 @@ tra chất lượng và ghi lại snapshot đầu ra, audit và lineage.
 | [`silver_river_crossings`](airflow/dags/silver_river_crossings.py) | Kết quả Road và River Silver, OSM waterway | `river_crossing` |
 | [`silver_facilities`](airflow/dags/silver_facilities.py) | OSM Bronze, Exposure AOI và basin | `dim_facility`, `facility_basin` |
 | [`silver_population`](airflow/dags/silver_population.py) | WorldPop, basin và hai bộ ranh xã đã harmonize | `source_grid`, `population_grid`, `population_by_admin`, `population_by_basin` |
-| [`silver_road_routing_profile`](airflow/dags/silver_road_routing_profile.py) | Road đã audit, tile DEM và lớp phân loại núi | `road_edge_terrain`, `road_edge_travel_profile` |
-| [`silver_road_access_points`](airflow/dags/silver_road_access_points.py) | Road, OSM place và Facilities | `road_access_point` |
+| [`silver_road_routing_profile`](src/flashflood_data/pipelines/silver_road_routing_profile/README.md) | Road đã audit, tile DEM và lớp phân loại núi | `road_edge_terrain`, `road_edge_travel_profile` |
+| [`silver_road_access_points`](src/flashflood_data/pipelines/silver_road_access_points/README.md) | Road, OSM place và Facilities | `road_access_point` |
 
 ### Định tuyến và khả năng tiếp cận
 
 [Runbook định tuyến](docs/runbooks/road_routing_accessibility.md) hướng dẫn chuẩn
 bị AOI routing bằng `make lakehouse-routing-aoi`, chạy Road/Crossings và hai DAG
 Silver, nạp báo cáo đường qua
-`road_status_ingest`, mô phỏng cô lập bằng `gold_road_accessibility` và mở
-panel tại localhost.
+[`road_status_ingest`](src/flashflood_data/pipelines/road_status_ingest/README.md),
+mô phỏng cô lập bằng
+[`gold_road_accessibility`](src/flashflood_data/pipelines/gold_road_accessibility/README.md)
+và mở panel tại localhost.
 
 ### Gold đánh giá lưu vực
 
 [`gold_basin_flood_assessment`](airflow/dags/gold_basin_flood_assessment.py)
 đọc Weather và Curve Number Silver theo snapshot đã audit để tính mưa,
 mưa dư SCS–CN và runoff theo cửa sổ 1, 3 và 6 giờ. DAG
-[`gold_basin_scs_cn_reference`](airflow/dags/gold_basin_scs_cn_reference.py) fit
-P99 mưa và Q33/Q67 độ ẩm cho bộ tham chiếu được ghim vào assessment. Xem cấu hình trigger,
+[`gold_basin_scs_cn_reference`](src/flashflood_data/pipelines/gold_scs_cn_reference/README.md) tính
+P99 mưa và Q33/Q67 độ ẩm cho bộ tham chiếu được ghim vào assessment. CURRENT
+3 giờ dùng Policy A khi cấu hình bộ ngưỡng mưa dư và runoff đã hiệu chỉnh.
+Xem cấu hình trigger,
 cách đọc kết quả và thứ tự file trong [hướng dẫn DAG Gold](src/flashflood_data/pipelines/gold_basin_flood_assessment/README.md).
 
 [`gold_impact_and_publish`](airflow/dags/gold_impact_and_publish.py) ghim
@@ -231,6 +236,8 @@ assessment 3 giờ đã audit và graph Neo4j `READY` cùng phạm vi. DAG tính
 nhiễm, trạng thái chiều đường và khả năng tiếp cận trên toàn AOI định tuyến.
 Ba bảng kết quả được công bố cùng một `release_id`. Xem cấu hình chạy tay và
 cách đọc kết quả trong [hướng dẫn Gold Impact](src/flashflood_data/pipelines/gold_impact/README.md).
+API phục dựng trạng thái toàn mạng từ các ngoại lệ Gold và coverage của đúng
+release. [Cách gọi API](docs/runbooks/road_routing_accessibility.md#4-đọc-trạng-thái-và-so-sánh-tuyến-theo-risk-release)
 
 Chi tiết cách chạy và đọc code ở [các package pipeline](#7-cấu-trúc-repository)
 và [kiến trúc Spark Silver](docs/spark_bronze_to_silver_architecture.md).
@@ -284,7 +291,26 @@ file phụ trợ như metadata lưới và checksum sidecar.
 mưa ERA5-Land tới 31/07/2024 UTC. Mốc cuối và số dòng là thông tin kiểm kê.
 Kiểm tra coverage theo từng basin và khoảng thời gian trước khi dùng để đánh giá.
 
-### Lộ trình demo dashboard
+### Dashboard Live và Historical Replay
+
+[Kế hoạch hoàn thiện web ngày 12/12/2026](docs/superpowers/plans/2026-12-12-dashboard-live-replay.vi.md)
+tổng hợp hiện trạng, số đo PDIR → Silver, thứ tự tối ưu DAG, cách hiệu chỉnh
+ngưỡng Live và các bước nối API, bản đồ, KG, tác động và định tuyến theo release.
+Phần streaming Live dùng Kafka và worker Python để đưa mưa tạm tính lên web
+qua Redis và SSE. Airflow xử lý cùng dữ liệu để công bố bản chính thức.
+
+Service `dashboard-api` hiện đọc release, bản đồ basin và chi tiết basin qua Trino.
+[Cách chạy và kiểm tra trên release hồi cứu](docs/runbooks/dashboard-release-smoke.md).
+Giao diện `dashboard-web` dùng cùng API cho Trực tiếp và Phát lại lịch sử.
+[Mở web và chạy kiểm thử](web/dashboard/README.md).
+
+DAG [`gold_flood_replay`](src/flashflood_data/pipelines/gold_flood_replay/README.md)
+công bố timeline theo giờ vào
+`gold.flood_replay_run` và `gold.flood_replay_slot`. Web phát lại các release
+đã ghim và hiển thị riêng những giờ chưa có release.
+[Cách công bố timeline và mở mẫu Sơn La](docs/runbooks/historical-replay.md).
+
+#### Lộ trình demo ban đầu
 
 1. Dựng bản đồ qua FastAPI và Trino. Đọc trực tiếp các bảng Silver cho ranh giới
    basin, CN nền, biểu đồ mưa–độ ẩm–runoff và các lớp sông, đường, dân số,
@@ -294,11 +320,11 @@ Kiểm tra coverage theo từng basin và khoảng thời gian trước khi dùn
    và `gold.flood_replay_slot` ghim thời gian, snapshot và kết quả. Replay dùng
    cùng bản đồ, tác động và định tuyến với Live. Mở rộng 1 giờ, 6 giờ và dự
    phóng IFS sau khi chạy được lát cắt đầu tiên.
-3. Pilot OpenWeather sau khi luồng đánh giá chính chạy được. Pilot hiển thị
-   forecast theo điểm có thể dùng config và Bronze. Khi tính forecast theo basin,
-   thiết kế dùng `silver.basin_monitoring_point` cho điểm và trọng số lấy mẫu,
-   `silver.basin_minutely_forecast` cho chuỗi forecast theo revision, rồi
-   `gold.basin_streaming_assessment` cho đánh giá tạm thời có hạn dùng.
+3. Pilot OpenWeather sau khi luồng đánh giá chính chạy được. Spark Structured
+   Streaming xử lý forecast tại điểm từ Kafka và ghi Redis để web cập nhật qua SSE.
+   Airflow lưu Bronze và audit theo batch. Silver theo basin cần kiểm chứng sampling.
+   Gold thử nghiệm cần hiệu chỉnh riêng.
+   [Plan OpenWeather](docs/FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
 
 [Thiết kế Gold, nguồn dữ liệu dashboard và phạm vi demo](docs/FloodLakeKG_Gold_and_Demo_Design.vi.md).
 [Chạy Historical Replay local](web/replay_demo/README.md).
@@ -399,9 +425,9 @@ Silver theo phụ thuộc ở [mục 3](#3-chạy-dag).
   [Population](src/flashflood_data/pipelines/silver_population/README.md) ·
   [DAG Flood Events](src/flashflood_data/pipelines/flood_events/airflow.py).
 - **Thiết kế các bước tiếp theo.** [Schema Gold, Serving và KG](docs/schema_contract/data.md) ·
-  [Đánh giá lũ đa cửa sổ](docs/FloodLakeKG_Multi_Window_Flood_Assessment_Plan.md) ·
-  [Adaptive streaming](docs/FloodLakeKG_Adaptive_Streaming_Implementation_Plan.md) ·
-  [Dashboard v2](docs/FloodLakeKG_Web_Dashboard_Implementation_Plan_v2.md) ·
+  [Đánh giá lũ đa cửa sổ](docs/FloodLakeKG_Multi_Window_Flood_Assessment_Plan%20%281%29.md) ·
+  [Adaptive streaming](docs/FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md) ·
+  [Dashboard v2](docs/FloodLakeKG_Web_Dashboard_Implementation_Plan_v2%20%281%29.md) ·
   [Nhật ký tối ưu pipeline](docs/pipeline_performance_optimization_log.md).
 
 ## 8. Kiểm tra trước khi push

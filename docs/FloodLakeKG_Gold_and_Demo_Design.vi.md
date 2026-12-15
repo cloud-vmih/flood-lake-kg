@@ -13,7 +13,7 @@ Gold lưu kết quả ra quyết định có cấu hình, phiên bản đầu v�
 | `gold.model_evaluation` | Evaluation run × tập mẫu chung × cấu hình × metric và chiều phân nhóm | Khi có tập hiệu chỉnh/test. Giữ top-k recall, rank, workload, coverage, CN fallback, số mẫu và lead time nếu nhãn có giờ phù hợp. |
 | `gold.basin_assessment_summary` | Basin/version × loại/chế độ × as-of × target × cấu hình × chính sách | Ban đầu là view của cửa sổ 3 giờ trong assessment set đã publish. Khi triển khai `MAX_PRIORITY`, giữ window kích hoạt, các child assessment IDs và rank toàn scope. Chỉ materialize khi cần công bố summary bất biến hoặc đã đo thấy query chậm. |
 | `gold.basin_streaming_assessment` | Basin/version × as-of × target × window × cấu hình × revision | Khi làm OpenWeather. Kế thừa contract kết quả, thêm base assessment, forecast revisions, phiên giám sát, nguồn phối hợp, coverage và expiry. Serving đọc lớp provisional riêng để giữ mức ưu tiên primary. |
-| `gold.flood_replay_run`, `gold.flood_replay_slot` | Một replay run theo event revision và bộ đầu vào đã ghim. Một slot theo run và thứ tự slot. | Lưu metadata và assessment set refs. Tái sử dụng bảng khí tượng, hạ tầng và phơi nhiễm từ Silver. [Contract Replay](schema_contract/data.md#historical-replay--run-và-slot-đề-xuất) |
+| `gold.flood_replay_run`, `gold.flood_replay_slot` | Một replay run theo event revision và bộ đầu vào đã ghim. Một slot theo run và thứ tự slot. | Lưu metadata và assessment set refs. Tái sử dụng bảng khí tượng, hạ tầng và phơi nhiễm từ Silver. [Contract Replay](schema_contract/data.md#historical-replay--run-và-slot) |
 
 ### Contract tối thiểu của assessment
 

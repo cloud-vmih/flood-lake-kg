@@ -208,6 +208,36 @@ def test_weather_publish_finishes_replacement_before_cleanup_and_returns_latest_
     assert evidence == ("latest-snapshot" if deleted else "snapshot-before-cleanup")
 
 
+def test_runoff_delta_does_not_read_silver_rain_preference(monkeypatch):
+    from flashflood_data.pipelines.silver_weather import spark_job
+
+    scope = {"batch_month": "2026-12", "groups": [{
+        "source_id": "gfs_surface", "source_product": "noaa_gfs_surface_flux",
+        "spatial_scope_id": "sonla", "source_grid_version": "n768", "source_cycle_id": "18z",
+        "model_run_time": "2026-12-13T18:00:00Z", "valid_time": "2026-12-13T19:00:00Z",
+        "window_start": "2026-12-13T18:00:00Z", "window_end": "2026-12-13T19:00:00Z",
+        "variable": "surface_runoff", "vertical_level": "surface", "unit": "kg/m2",
+    }]}
+
+    class Incoming:
+        def checkpoint(self, *, eager):
+            assert eager
+            return self
+
+    def publish(spark, table, incoming, keys, *, merge_scope, allow_empty_snapshot):
+        assert isinstance(incoming, Incoming)
+        assert merge_scope.start.isoformat() == "2026-12-13T19:00:00+00:00"
+        return "runoff-snapshot"
+
+    monkeypatch.setattr(spark_job, "_publish_or_reuse", publish)
+    phases = {}
+    assert spark_job._publish_weather_values(
+        None, "silver.basin_weather_value", Incoming(), None, "2026-12",
+        selected_slices=object(), delta_scope=scope, phase_seconds=phases,
+    ) == "runoff-snapshot"
+    assert set(phases) == {"preference_seconds", "merge_seconds"}
+
+
 def test_selection_runs_before_normalization_and_missing_eligible_month_blocks(monkeypatch):
     from flashflood_data.pipelines.silver_weather import spark_job
 

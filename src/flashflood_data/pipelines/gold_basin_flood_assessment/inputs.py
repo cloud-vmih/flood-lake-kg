@@ -9,6 +9,8 @@ from itertools import groupby
 from math import isfinite
 from typing import TYPE_CHECKING
 
+from flashflood_data.pipelines.gold_basin_flood_assessment.runoff import GFS_SURFACE, is_gfs_runoff
+
 if TYPE_CHECKING:
     from pyspark.sql import DataFrame
 
@@ -19,6 +21,7 @@ STANDARD = ("gsmap", "gauge_standard_v8")
 ERA5_LAND = ("era5_land", "reanalysis-era5-land")
 GSMAP_NOW = ("gsmap", "gauge_now_v8")
 PDIR_NOW = ("pdir_now", "pdir_now_hourly")
+REPLAY_RAINFALL_SOURCES = (STANDARD, ERA5_LAND)
 
 
 def eligible_moisture_rows(rows, *, start, end, as_of_time, minimum_coverage):
@@ -56,7 +59,11 @@ def _validate_bounds(warmup_start, end, as_of_time, minimum):
 
 
 def operational_sources(allow_pdir_now_fallback):
-    sources = {(*GSMAP_NOW, "precipitation"): 0, (*ERA5_LAND, "surface_runoff"): 0}
+    sources = {
+        (*GSMAP_NOW, "precipitation"): 0,
+        (*ERA5_LAND, "surface_runoff"): 0,
+        (*GFS_SURFACE, "surface_runoff"): 0,
+    }
     if allow_pdir_now_fallback:
         sources[(*PDIR_NOW, "precipitation")] = 1
     return sources
@@ -75,12 +82,12 @@ def operational_weather_rows(
     _validate_bounds(warmup_start, end, as_of_time, min_valid_coverage_fraction)
     sources = operational_sources(allow_pdir_now_fallback)
     revisions = defaultdict(list)
+    forecast = []
     for row in rows:
         source = (row["source_id"], row["source_product"], row["variable"])
         start, stop = row["window_start"], row["window_end"]
         if (
             source not in sources
-            or (row["model_run_time"] is not None and row["variable"] == "precipitation")
             or (row["vertical_level"], row["unit"], row["value_kind"])
             != ("surface", "mm", "interval_sum")
             or start < warmup_start
@@ -92,6 +99,13 @@ def operational_weather_rows(
             or row["available_at"] > as_of_time
             or row["source_revision"] < 0
         ):
+            continue
+        cycle = row["model_run_time"]
+        if is_gfs_runoff(row):
+            if cycle is not None and cycle <= start and cycle <= row["available_at"]:
+                forecast.append(row)
+            continue
+        if cycle is not None:
             continue
         interval = (row["basin_id"], row["basin_version"], row["variable"], start, stop)
         revisions[interval, sources[source]].append(row)
@@ -121,7 +135,7 @@ def operational_weather_rows(
                 row["source_grid_version"], row["source_cycle_id"], row["source_revision"],
             ),
         )
-    return list(selected.values())
+    return [*selected.values(), *forecast]
 
 
 def _select_partition(items, options):
@@ -146,7 +160,7 @@ def select_operational_rainfall(
     min_valid_coverage_fraction: float,
     allow_pdir_now_fallback: bool,
 ) -> DataFrame:
-    """Select satellite rainfall, retaining eligible ERA5-Land runoff as a separate signal."""
+    """Select satellite rainfall and retain eligible runoff for window-level selection."""
     from pyspark.sql import functions as F
 
     _validate_bounds(warmup_start, end, as_of_time, min_valid_coverage_fraction)

@@ -1,5 +1,5 @@
-method_version: kg-impact-v1
-routing_policy_id: impact-routing-v1
+method_version: kg-impact-policy-a-v1
+routing_policy_id: experimental_basin_exclusion_v1
 policy_id: gold-impact-v1
 enable_operational_schedule: false
 reconcile_minutes: 15
@@ -7,7 +7,6 @@ freshness_minutes: 120
 vehicle_profile_ids: [car]
 destination_groups: [healthcare, shelter, evacuation_verified]
 comparison_metric: travel_time_s
-downstream_max_hops: 3
-# Only activate model-based avoidance with thresholds validated for operational use.
-avoid_levels: []
+downstream_max_hops: 1
+avoid_levels: [MONITOR, PRIORITY_REVIEW]
 kg_batch_size: 500

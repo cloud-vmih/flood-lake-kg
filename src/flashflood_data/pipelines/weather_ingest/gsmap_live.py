@@ -33,7 +33,8 @@ def parse_now_asset(
     except ValueError:
         return None
     end = start + timedelta(hours=1)
-    if start.minute not in (0, 30) or (end_label is not None and end.strftime("%H%M") != end_label):
+    valid_end_labels = {None, end.strftime("%H%M"), (end - timedelta(minutes=1)).strftime("%H%M")}
+    if start.minute not in (0, 30) or end_label not in valid_end_labels:
         return None
     modified = facts.get("modify")
     return GsmapNowAsset(

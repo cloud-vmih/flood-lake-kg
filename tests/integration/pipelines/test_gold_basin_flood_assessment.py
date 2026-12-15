@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -336,6 +337,51 @@ def test_publish_scope_and_late_revision(tmp_path, monkeypatch):
     assert subset_result["scope_id"] == subset_plan["scope_id"]
 
 
+def test_replay_publisher_checks_signals_even_when_classifier_has_no_data(tmp_path, monkeypatch):
+    catalog = SqlCatalog(
+        "gold_replay", uri="sqlite:///:memory:", warehouse=(tmp_path / "iceberg").as_uri(),
+    )
+    runtime = AssessmentRuntime(
+        root=ROOT, catalog=catalog, object_store=None, submitter=None, checkpoint_root=tmp_path,
+    )
+    request = AssessmentRequest(start=UTC_TIME - timedelta(hours=2), end=UTC_TIME, as_of_time=UTC_TIME)
+    first, second = request.targets
+    plan = {
+        "request": request.model_dump(mode="json"), "basin_version": BASIN_VERSION,
+        "basin_ids": ["100"], "is_full_scope": True, "cn_build_version": "cn-v1",
+        "configuration_id": "config-v1", "config_hash": "cfg",
+        "config": {"algorithm_version": "v1", "window_hours": [1, 3, 6]},
+        "pins": {BASIN: 11, CURVE_NUMBER: 12, WEATHER: 13},
+    }
+    candidates = score_basin(
+        {"basin_id": "100", "basin_version": BASIN_VERSION, "cn_ii": 75.0, "cn_build_version": "cn-v1"},
+        (), request.targets, dry_gap_hours=6, initial_abstraction_ratio=0.2, window_hours=(1, 3, 6),
+    )
+    for row in candidates:
+        if row["target_time"] == first and row["window_hours"] == 3:
+            row.update(rainfall_mm=1.0, excess_rainfall_mm=0.0, runoff_mm=0.0, data_status="OK")
+    publisher = AssessmentPublisher(catalog, runtime.policy)
+    unclassified = tuple(
+        replace(batch, rows=tuple(
+            {**row, "data_status": "NO_DATA", "priority_level": None} for row in batch.rows
+        )) if batch.target == first and batch.window_hours == 3 else batch
+        for batch in publisher.prepare(plan, candidates)
+    )
+    monkeypatch.setattr(publisher, "prepare", lambda *_: unclassified)
+    result = publisher.publish_many(
+        [(plan, candidates)], orchestrator_run_id="fixture-replay", require_complete_3h=True,
+    )
+    assert {(row["target_time"], row["window_hours"]) for row in result["sets"]} == {
+        (first.isoformat(), window) for window in (1, 3, 6)
+    }
+    table = catalog.load_table(tuple(OUTPUT.split(".")))
+    assert table.scan(row_filter=EqualTo("target_time", second)).count() == 0
+    [saved] = table.scan(row_filter=EqualTo("window_hours", 3)).to_arrow().to_pylist()
+    assert saved["rainfall_mm"] == 1.0
+    assert saved["data_status"] == "NO_DATA"
+    assert saved["priority_level"] is None
+
+
 @pytest.mark.parametrize("hourly_plans", [False, True])
 def test_publish_batches_meta_commits_and_retries_without_duplicating_gold(
     tmp_path, monkeypatch, hourly_plans,
@@ -414,7 +460,7 @@ def test_publish_batches_meta_commits_and_retries_without_duplicating_gold(
     assert publish() == {"status": "skipped", "sets": result["sets"]}
 
 
-def test_operational_plan_uses_only_snapshots_published_by_as_of(tmp_path):
+def test_operational_plan_rebuilds_when_inputs_become_available(tmp_path):
     catalog = SqlCatalog(
         "gold_live", uri="sqlite:///:memory:", warehouse=(tmp_path / "iceberg").as_uri()
     )
@@ -494,6 +540,47 @@ def test_operational_plan_uses_only_snapshots_published_by_as_of(tmp_path):
     assert len(rows) == 2
     assert rows[1]["supersedes_id"] == rows[0]["assessment_id"]
     assert rows[1]["run_mode"] == "operational"
+
+    threshold_publication = ahead + timedelta(minutes=20)
+    config_dir = tmp_path / "config/pipelines/gold"
+    config_dir.mkdir(parents=True)
+    config_name = "basin_flood_assessment.yaml"
+    (config_dir / config_name).write_text(
+        (ROOT / "config/pipelines/gold" / config_name).read_text()
+        + "\nclassification_thresholds_file: thresholds.json\n"
+    )
+    quality_dir = tmp_path / "config/quality"
+    quality_dir.mkdir(parents=True)
+    quality_name = "gold_basin_flood_assessment.yaml"
+    (quality_dir / quality_name).write_bytes((ROOT / "config/quality" / quality_name).read_bytes())
+    document = {
+        "version": "thresholds-v1", "unit": "mm", "validation_status": "validated",
+        "cohort_id": "wet-events", "calibration_run_id": "reference-run",
+        "reference_start": "2020-01-01T00:00:00Z", "reference_end": "2025-12-31T00:00:00Z",
+        "published_at": threshold_publication.isoformat(),
+        "quality_gate": {"minimum_samples": 500, "minimum_independent_storms": 25,
+                         "minimum_tail_samples": 20, "minimum_coverage_fraction": 0.8},
+        "thresholds": [{
+            "basin_id": "100", "basin_version": BASIN_VERSION, "run_mode": "operational",
+            "configuration_id": "fixture-config", "signal": "runoff_mm", "value_mm": 10,
+            "sample_count": 1000, "independent_storm_count": 100, "tail_sample_count": 50,
+            "reference_coverage_fraction": 0.96,
+            "quantile": 0.95, "source_profile": [["era5_land", "reanalysis-era5-land", "grid"]],
+        }],
+    }
+    artifact = tmp_path / "thresholds.json"
+    artifact.write_text(json.dumps(document))
+    runtime = AssessmentRuntime(
+        root=tmp_path, catalog=catalog, object_store=staged, submitter=staged,
+        checkpoint_root=staged.checkpoint_root,
+    )
+    runtime.config = runtime.config.model_copy(update={"window_hours": (3,)})
+    publisher = AssessmentPublisher(catalog, runtime.policy, thresholds=runtime.thresholds)
+    previous = publish_live(threshold_publication - timedelta(minutes=2), primary)
+    assert runtime.plan_live(threshold_publication - timedelta(minutes=1)) == []
+    (plan,) = runtime.plan_live(threshold_publication)
+    assert plan["live_input_receipt"] != previous
+    assert plan["classification_threshold_ref"]["sha256"] == hashlib.sha256(artifact.read_bytes()).hexdigest()
 
 
 def test_multiscale_publish_evolves_legacy_table_and_tracks_window_revisions(tmp_path):

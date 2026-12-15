@@ -21,6 +21,13 @@ from flashflood_data.pipelines.weather_ingest.ifs_live import (
     validate_ifs_cycle,
 )
 from flashflood_data.pipelines.weather_ingest.models import WeatherRasterSlice
+from flashflood_data.pipelines.weather_ingest.providers.gfs_surface import (
+    ACCUMULATION as GFS_ACCUMULATION,
+)
+from flashflood_data.pipelines.weather_ingest.providers.gfs_surface import (
+    NATIVE_UNIT as GFS_RUNOFF_UNIT,
+)
+from flashflood_data.pipelines.weather_ingest.providers.gfs_surface import forecast_hour_count
 from flashflood_data.shared.contracts import SourceObjectRow
 
 _SOIL_LEVEL = re.compile(r"(?:layer_)?(\d+_to_\d+cm|layer_\d+)$")
@@ -243,7 +250,7 @@ def _coordinate_name(dataset: xr.Dataset, choices: tuple[str, ...]) -> str:
     raise ValueError(f"weather dataset lacks coordinate: {choices}")
 
 
-def _era5_slices(
+def _netcdf_slices(
     row: SourceObjectRow,
     path: Path,
     selection: Mapping[str, object],
@@ -254,9 +261,27 @@ def _era5_slices(
     with xr.open_dataset(path) as dataset:
         time_name = _coordinate_name(dataset, ("valid_time", "time"))
         if "cell_index" not in dataset.coords and "cell_index" not in dataset.dims:
-            raise ValueError("ERA5 scoped payload has no cell_index coordinate")
+            raise ValueError("scoped NetCDF payload has no cell_index coordinate")
         indices = [int(value) for value in dataset["cell_index"].values.reshape(-1)]
         variables = tuple(map(str, selection.get("variables", ())))
+        is_gfs = row.source_id == "gfs_surface"
+        if is_gfs:
+            if row.model_run_time is None or variables != ("surface_runoff",):
+                raise ValueError("GFS Bronze requires the model cycle and SSRUN")
+            cycle = _time(row.model_run_time)
+            hours = forecast_hour_count(selection["options"])
+            expected_times = [cycle + timedelta(hours=hour) for hour in range(1, hours + 1)]
+            if [_time(value) for value in dataset[time_name].values] != expected_times:
+                raise ValueError("GFS payload does not cover the planned cycle leads")
+            starts = dataset["forecast_start_hour"].values
+            if (
+                row.product != "noaa_gfs_surface_flux" or cycle != _time(selection["window_start"])
+                or starts.shape != (hours,) or starts.dtype.kind not in {"i", "u"}
+                or any(not 0 <= hour < lead for lead, hour in enumerate(starts, 1))
+                or dataset["surface_runoff"].dims != (time_name, "cell_index")
+                or dataset["surface_runoff"].attrs.get("units") != GFS_RUNOFF_UNIT
+            ):
+                raise ValueError("GFS payload does not match its cycle, accumulation or grid contract")
         for variable in variables:
             stored = variable if variable in dataset.data_vars else _ERA5_ALIASES.get(variable)
             if stored not in dataset.data_vars:
@@ -268,7 +293,7 @@ def _era5_slices(
                 if time_name in array.dims
                 else np.asarray([selection["window_end"]])
             )
-            for time_value in time_values:
+            for index, time_value in enumerate(time_values):
                 time_slice = (
                     array.sel({time_name: time_value}) if time_name in array.dims else array
                 )
@@ -276,7 +301,10 @@ def _era5_slices(
                 if len(values) != len(indices):
                     raise ValueError(f"ERA5 scoped value alignment failed: {variable}")
                 valid = _time(time_value)
-                start, end = _interval(row.source_id, variable, valid)
+                if is_gfs:
+                    start, end = cycle + timedelta(hours=int(starts[index])), valid
+                else:
+                    start, end = _interval(row.source_id, variable, valid)
                 yield _slice(
                     row,
                     selection,
@@ -289,7 +317,7 @@ def _era5_slices(
                     cell_indices=indices,
                     values=[_number(value) for value in values],
                     unit=unit,
-                    value_kind=_value_kind(row.source_id, variable),
+                    value_kind=GFS_ACCUMULATION if is_gfs else _value_kind(row.source_id, variable),
                 )
 
 
@@ -344,8 +372,8 @@ def parse_weather_object(
         yield from _openmeteo_slices(
             row, path, selection, run_id=run_id, parser_version=parser_version
         )
-    elif row.source_id == "era5_land":
-        yield from _era5_slices(row, path, selection, run_id=run_id, parser_version=parser_version)
+    elif row.source_id in {"era5_land", "gfs_surface"}:
+        yield from _netcdf_slices(row, path, selection, run_id=run_id, parser_version=parser_version)
     elif row.source_id in {"gsmap", "pdir_now"}:
         yield from _precipitation_npz_slices(
             row, path, selection, run_id=run_id, parser_version=parser_version,

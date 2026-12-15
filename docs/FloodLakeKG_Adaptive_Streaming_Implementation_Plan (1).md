@@ -1,289 +1,122 @@
-# FloodLakeKG — Kế hoạch bổ sung luồng Adaptive Streaming
+# FloodLakeKG — Kế hoạch triển khai Adaptive Streaming với OpenWeather
 
-**Phiên bản:** 1.1 | **Ngày:** 08/12/2026 | **Trạng thái:** Đề xuất triển khai, chưa chạy thử.
+**Phiên bản 1.2 · 13/12/2026 · Kế hoạch triển khai**
 
-**Phụ thuộc:** `FloodLakeKG_Multi_Window_Flood_Assessment_Plan.md` (phương pháp, ngưỡng, temporal contract) và `FloodLakeKG_Web_Dashboard_Implementation_Plan_v2.md` (serving/UI). Không thay thế batch lakehouse hiện có.
+OpenWeather One Call bổ sung dự báo mưa từng phút cho các điểm đang được theo dõi tại Sơn La. Giai đoạn đầu mở phiên thủ công cho một hoặc hai lưu vực, xác minh chất lượng dữ liệu và đưa forecast lên dashboard Live. Sau pilot mới mở kích hoạt tự động và tổng hợp theo lưu vực. [Kế hoạch Live, mục E5](superpowers/plans/2026-12-12-dashboard-live-replay.vi.md#e5--openweather-theo-nhu-cầu) · [Schema lakehouse](schema_contract/data.md)
 
-**Contract liên tài liệu:** `FloodLakeKG_Gold_Impact_Design_and_Implementation_Plan.md` là đặc tả chuẩn về impact, Gold schema, release và routing. Không triển khai PostgreSQL/PostGIS/Redis serving; dashboard/routing query Gold qua Trino/FastAPI. Quan hệ KG có version; kết quả impact được materialize tự động, không phụ thuộc thao tác UI. `flood.assessment.updated` thông báo assessment đã commit/DQ, đánh thức impact DAG và controller (controller chỉ nhận primary LIVE). `flood.risk_release.published` chỉ phát sau khi Gold effective assessment, impact, DQ/lineage và `meta.risk_release_manifest` đã hoàn chỉnh. Dashboard/routing pin cùng `release_id` + `target_time` + graph/road/basin versions; không tự chọn latest từng bảng. LIVE/REPLAY/WHAT_IF tách scope và không promote nhầm. Mọi thời điểm lưu UTC.
+Chọn **Spark Structured Streaming** cho luồng OpenWeather vì dự án đã có Spark 4.1.3 và Scala 2.13. Collector và controller dùng Python. Kafka và Redis dùng chung hạ tầng với Live. Redis chạy service riêng trong Compose. Profile và dịch vụ mới đều ở mức thiết kế đến khi hoàn thành các bước nghiệm thu bên dưới.
 
-## 1. Mục tiêu, phạm vi và điều kiện đầu vào
-
-Giám sát 179 basin bằng GSMaP NOW + IFS và SCS–CN đa cửa sổ. Khi CURRENT hoặc PROJECTED assessment chỉ ra lưu vực cần chú ý, tự kích hoạt OpenWeather tại một số điểm sampling, nhận forecast từng phút trong 60 phút tới, tinh chỉnh projected excess rainfall và đưa tín hiệu provisional lên dashboard. Dừng khi nguy cơ giảm hoặc nguồn/quota không đáp ứng. Không yêu cầu OpenWeather có historical archive, không dùng local inflow hoặc B0–B3 cũ.
-
-- OpenWeather One Call 4.0 là nguồn chọn để thử nghiệm, chưa xác minh API bằng tài khoản thật. Forecast resolution 1 phút không phải cập nhật model mỗi phút; cadence công bố khoảng 10 phút. Polling mặc định 10 phút, chỉ emit revision thực sự mới. Không phát 60 dự báo thành 60 quan trắc thực.
-- One Call không có soil moisture và runoff trong contract đang xét; giữ IFS cho hai biến này. CN cố định theo đợt.
-- Free quota giả định 1.000 calls/ngày cho One Call subscription; xác nhận pricing, reset timezone, daily hard limit và các endpoint tính quota trước chạy. Không dựa vào nhiều API key để vượt giới hạn. Link kiểm tra: https://openweathermap.org/api/one-call-4 ; https://openweathermap.org/full-price ; https://openweathermap.org/faq .
-- Streaming là P2 so với core GIS/assessment/KG/routing; nếu nguồn lỗi, primary vẫn chạy. Chỉ publish nhãn đánh giá dự phóng đã qua kiểm tra; chưa hiệu chỉnh thì experimental.
-
-## 2. Kiến trúc và phân công thành phần
+## 1. Luồng dữ liệu và trách nhiệm
 
 ```mermaid
-flowchart TD
-    A[Airflow GSMaP NOW / IFS] --> B[Iceberg Silver + Gold primary]
-    B --> C[Publish assessment event / outbox]
-    C --> D[Kafka flood.assessment.updated]
-    D --> E[Adaptive Monitoring Controller]
-    E --> F[(SQLite persistent volume: single writer)]
-    E --> G[Monitoring plan / command topic]
-    G --> H[Python async OpenWeather producer]
-    H --> F
-    H --> I[OpenWeather One Call]
-    I --> H
-    H --> J[MinIO raw response + Kafka raw event]
-    J --> K[Spark validation and Bronze archive]
-    K --> L[Validated forecast topic]
-    L --> M[Spark revision handling + basin aggregation]
-    B --> M
-    M --> N[Silver forecast / Gold provisional]
-    N --> O[Assessment updated event / Airflow impact DAG]
-    B --> O
-    KG[Neo4j versioned] --> O
-    O --> R[Gold effective and impact + release manifest]
-    R --> P[Trino / FastAPI / Web GIS and routing]
-    N --> Q[Reconciliation and evaluation]
-    B --> Q
+flowchart LR
+    U["Người dùng chọn theo dõi"] --> C["Python controller và collector"]
+    L["Release Live đủ điều kiện"] -. "sau pilot" .-> C
+    C <--> B["SQLite · phiên, quota, lịch gọi, outbox"]
+    C <--> O["OpenWeather One Call"]
+    C --> R["MinIO Raw · JSON và manifest"]
+    C --> K["Kafka · sự kiện trỏ tới Raw"]
+    K --> S["Spark Structured Streaming · DQ và chuẩn hóa"]
+    R --> S
+    S --> RED["Redis · forecast tạm có TTL"]
+    S --> N["Kafka · thông báo sau khi Redis ghi xong"]
+    RED --> A["FastAPI"]
+    N --> A
+    K --> F["Cầu nối Airflow · gom receipt theo batch"]
+    R --> F
+    F --> I["Iceberg · Bronze và Meta"]
+    I -. "sau khi xác minh sampling" .-> SI["Silver · điểm lấy mẫu và dự báo theo basin"]
+    SI -. "sau hiệu chỉnh riêng" .-> G["Gold · lưu tín hiệu dự phóng thử nghiệm"]
+    A --> W["Dashboard Live · dự báo tại điểm"]
+    P["Release Gold CURRENT hoặc PROJECTED qua Trino"] --> W
 ```
 
-| Component | Trách nhiệm |
-|---|---|
-| Airflow | Batch ingestion, primary assessment, publish events, reconciliation và compaction; không trigger DAG theo phút |
-| Controller (Python service) | Candidate selection, priority scheduling, session state, quota, commands |
-| SQLite control state (local persistent file) | Controller/producer cùng một service single-writer, transaction quota/lease/job/outbox; không thêm DB server, không dùng làm serving |
-| Producer (Python asyncio/httpx) | Poll theo monitoring plan, rate limiter, retry có quota, fetch/DQ sơ bộ, Raw archive và event publish |
-| Kafka/Redpanda | Durable event transport; partition by location/basin tùy topic, consumer groups, retention |
-| Spark Structured Streaming | Validation, dedup, forecast revision, aggregate, state, checkpoint |
-| Iceberg + MinIO + Polaris | Raw lineage, Bronze/Silver/Gold, audit lịch sử; không dùng làm khóa quota realtime |
-| Airflow impact DAG / Neo4j | Tự chạy sau primary/provisional commit, resolve effective và ghi impact Gold, một publisher chung |
-| Trino/FastAPI | Query Gold đã publish qua manifest; UI/routing không đọc control DB |
-| DataOps | SQL/CLI trước; metrics, logs, alert; Grafana/admin UI tùy chọn |
+| Thành phần | Trách nhiệm |
+| --- | --- |
+| Python controller và collector | Mở/đóng phiên, lên lịch theo điểm, giữ quota, gọi API, ghi Raw một lần và phát sự kiện. Các lịch theo dõi cùng điểm chia sẻ một lượt gọi. |
+| SQLite trên volume bền vững | Giữ phiên, lệnh, lease, quota, từng lần gọi và outbox. Một process chịu trách nhiệm ghi. Dashboard nhận trạng thái qua API. |
+| Kafka | Giữ sự kiện để đọc lại. Spark và cầu nối Airflow dùng các nhóm consumer độc lập. |
+| Spark Structured Streaming | Đọc payload qua URI, kiểm checksum, dùng cùng quy tắc chuẩn hóa với parser Bronze, chọn revision và xuất forecast đủ điều kiện vào Redis. Checkpoint nằm trên volume bền vững, mỗi query một đường dẫn riêng. |
+| Redis | Giữ forecast theo revision và con trỏ mới nhất theo phạm vi và điểm. Có TTL, giới hạn bộ nhớ và healthcheck. Dựng lại từ Kafka và MinIO khi cache mất. |
+| Airflow | Đăng ký Raw, parse và ghi Bronze, DQ, quarantine và lineage theo batch. Gom receipt theo khoảng thời gian hoặc theo phiên. |
+| FastAPI, Trino và web | FastAPI đọc forecast tạm từ Redis và phát SSE. Trino đọc lịch sử đã audit và release chính thức. Dashboard ghim kết quả tác động, KG và định tuyến theo release Gold. |
 
-MVP chốt SQLite file cục bộ trên persistent volume cho atomic quota/session; controller và producer chạy cùng một service hoặc cùng host với một writer, producer reserve qua controller. Dùng transaction `BEGIN IMMEDIATE`, UNIQUE request/job IDs, WAL trên local filesystem hỗ trợ locking, busy timeout và durable commit trước HTTP send. Không chạy nhiều replica writer hoặc chia sẻ file qua network FS. Nếu mất ledger thì pause polling, đối chiếu usage provider hoặc chờ reset đã xác minh trước khi chạy lại. Audit append vào Meta Iceberg theo batch; không dùng Iceberg để reserve từng request. Không PostgreSQL/PostGIS/Redis; SQLite chỉ là runtime control file, không phục vụ dashboard/routing. Nếu không muốn SQLite, phải có durable single-writer ledger tương đương trước khi bật API thật.
+Luồng PDIR/GSMaP NOW tiếp tục theo E1–E4 của kế hoạch Live, dùng Python worker. OpenWeather dùng Spark để xử lý riêng forecast theo điểm và tái sử dụng Kafka, Redis, API, SSE. Đo tài nguyên và độ trễ của Spark khi chạy cùng Airflow backfill trước khi cân nhắc chuyển các nguồn khác.
 
-## 3. Trigger và Adaptive Monitoring Controller
+## 2. Phiên theo dõi, sampling và quota
 
-### 3.1. Candidate selection
+- **Pilot thủ công.** Người dùng có quyền mở phiên cho basin và các điểm đã cấu hình. API trả trạng thái phiên. Collector lần lượt xử lý `QUEUED`, `ACTIVE`, `WAITING_FOR_QUOTA`, `DEGRADED` và `CLOSED`. Khi hết thời lượng hoặc người dùng đóng phiên, ngừng lên lịch poll mới. Lượt gọi đã gửi vẫn ghi lịch sử; phiên đóng không nhận bản cập nhật mới trên web.
+- **Kích hoạt tự động sau pilot.** Controller chỉ xét release Live đã công bố, còn hiệu lực và đúng scope, window, policy. Bắt đầu với `CURRENT` 3 giờ và mức `PRIORITY_REVIEW`. Chỉ bổ sung `PROJECTED` khi có policy đã kiểm chứng. Dùng `release_id` và policy version cho quyết định idempotent. Hạ ưu tiên hoặc chuyển cooldown dựa trên các lượt primary đủ dữ liệu. `NO_DATA` và `STALE` giữ ý nghĩa thiếu dữ liệu.
+- **Điểm và độ phủ.** Pilot 1–2 basin với điểm cố định từ config. Mỗi forecast gắn tọa độ và `location_id`. Khi mở rộng, ghim một mapping theo `basin_version` và `sampling_version`, đánh giá vị trí, trọng số và độ phủ. Cùng `location_id` dùng chung poll giữa nhiều basin. Chỉ công bố trung bình basin khi điểm hợp lệ đáp ứng coverage và độ lệch thời gian cho phép.
+- **Quota.** One Call 4.0 là ứng viên cho pilot. Xác minh endpoint, quyền truy cập, chu kỳ reset, hard cap, cadence thực tế và đơn vị mưa trên tài khoản trước khi mở gọi thật. Reserve quota bằng transaction SQLite trước mỗi lần gửi HTTP, gồm cả retry. Timeout sau send giữ phần đã reserve cho đến khi có bằng chứng đối chiếu. Khi gặp `429`, tôn trọng `Retry-After` hoặc chờ reset. Ledger hỏng hoặc mất thì dừng poll và đối chiếu trước khi tiếp tục.
+- **Ước tính tải.** Poll thử 10 phút/lần tương đương 6 lượt/giờ/điểm. Năm basin, ba điểm riêng mỗi basin, theo dõi ba giờ cần tối đa 270 lượt trước retry. Nếu gọi 1 điểm cho cả 179 basin suốt ngày ở nhịp này thì cần 25.776 lượt. Giới hạn phiên theo **số điểm thực sự gọi** và quota đã xác minh. Thời lượng từng interval dự báo và tần suất mô hình phát bản mới được đo riêng.
 
-Consume `flood.assessment.updated` sau Gold assessment commit + DQ; controller chỉ xử lý CURRENT/PROJECTED LIVE, không tự kích hoạt lại từ provisional/replay. Impact DAG nhận cả primary và provisional. Event là pointer tới immutable assessment, không dùng payload chưa qua DQ. Reconcile định kỳ từ latest eligible Gold để bù event bị mất. Xét 3h primary trước khi multi-window policy được hiệu chỉnh; sau đó dùng summary 1/3/6h đã khóa.
+## 3. Raw, sự kiện Kafka và định danh revision
 
-Điều kiện đề xuất (config, chưa hiệu chỉnh): CURRENT PRIORITY_REVIEW; PROJECTED PRIORITY_REVIEW trong horizon theo dõi (ưu tiên target gần, ví dụ ≤ 1h, chuẩn bị trước cho 1–3h); MONITOR có ratio gần ngưỡng hoặc forecast tăng; exposure chỉ dùng sắp xếp ứng viên, không đổi hazard taxonomy. NO_DATA/STALE không đồng nghĩa safe; có thể cho vào hàng chờ kiểm tra nếu policy dự phòng cho phép nhưng không tạo high risk giả.
+Collector kiểm JSON đọc được, nhận dạng điểm, phạm vi thời gian và checksum. Mỗi forecast revision hợp lệ có một JSON bất biến và manifest trong MinIO Raw. Manifest giữ provider/product version, lựa chọn điểm, checksum, size, `retrieved_at`, mốc phát hành khi có, URI đã che query chứa secret và phiên bản parser/envelope. Dùng contract định danh Raw hiện tại của `meta.source_objects`.
 
-Sort theo nhóm ưu tiên, thời gian dự kiến vượt ngưỡng, tỷ số của window kích hoạt, exposure, rồi basin_id. Các tiêu chí phải có fallback khi thiếu dữ liệu. Giữ reason codes, trigger assessment ID, version, chosen window, target và lý do bị hoãn. Không dùng candidate mới làm đổi primary result.
+`forecast_revision_id` được tạo từ source version, điểm và nội dung forecast chuẩn hóa, gồm các khoảng hiệu lực, giá trị/đơn vị và mốc phát hành đáng tin cậy nếu nguồn cung cấp. Trùng revision thì giữ `retrieved_at` đầu tiên và ghi riêng lần poll vào ledger. Thay đổi ở valid times hoặc giá trị tạo revision mới. Chuỗi dự báo dịch theo giờ thu nhận có thể đổi revision dù chưa có bằng chứng mô hình chạy lại.
 
-### 3.2. State machine
+Ghi payload, manifest và receipt bền vững trước khi phát Kafka. Outbox gửi lại cùng `event_id` nếu publish lỗi. Spark và Airflow cùng đọc URI đã lưu. Cầu nối Airflow xác nhận handoff bằng mã run xác định rồi đối soát các run thất bại từ receipt. Payload đang chờ archive được giữ. Sau khi archive, retention theo policy của nguồn và bằng chứng Bronze/DQ/lineage trong `meta.object_lifecycle`.
 
-| State | Ý nghĩa / chuyển trạng thái |
-|---|---|
-| NORMAL | Theo dõi batch; khi đạt trigger → QUEUED |
-| QUEUED | Đủ điều kiện, chờ sampling/quota; đủ budget → ACTIVE |
-| ACTIVE | Poll các điểm được phân bổ; điều kiện giảm → COOLDOWN |
-| COOLDOWN | Giảm/ngừng poll theo policy; nếu risk tăng lại → ACTIVE, nếu dưới ngưỡng đủ số chu kỳ → NORMAL |
-| WAITING_FOR_QUOTA | Không đủ budget; primary tiếp tục, đánh giá lại khi quota reset/giải phóng |
-| DEGRADED | Provider lỗi/stale/coverage thấp; backoff, hiển thị trạng thái; phục hồi → ACTIVE hoặc dừng theo primary |
-| CLOSED | Session đã kết thúc (audit); basin trở lại NORMAL/QUEUED tùy trigger |
+| Contract sự kiện | Khóa Kafka | Nội dung |
+| --- | --- | --- |
+| `weather.payload.ready.v1` | `source_id/product/location_id` với OpenWeather | Dùng contract E1, bổ sung `location_id`, `issued_at` nullable, `retrieved_at` và `forecast_revision_id`. `provider_revision` nhận cùng ID revision. `window_start/end` bao toàn khoảng forecast. Có `asset_id`, `object_id`, `payload_uri`, `manifest_uri`, `payload_format`, `sha256` và `scope_id`. |
+| `provisional.updated` | `scope_id/product/location_id` | Thông báo nội bộ khi Redis đọc được forecast. Gửi `provisional_id`, `forecast_revision_id`, `location_id`, khoảng hiệu lực, `generated_at` và `expires_at`. FastAPI chuyển thông báo thành SSE. |
+| `release.published` | `scope_id/run_mode/product_view` | Thông báo chỉ tới từ release chính thức có manifest `PUBLISHED`. Luồng OpenWeather pilot không phát sự kiện này. |
 
-Chỉ một session active cho mỗi basin/config; lease/heartbeat, session_id deterministic theo activation sequence, command version tăng dần; discard command cũ. Hysteresis thử 2–3 **primary cycles đủ dữ liệu** dưới điều kiện thoát, không dùng missing/stale như bằng chứng giảm. Nếu quota cạn, đóng/hoãn lịch polling nhưng không hạ priority. TTL cho assessment trigger; không giữ active vô hạn vì dữ liệu stale. Cooldown, min active duration, max session duration và preemption là config đề xuất cần thử nghiệm.
+Với OpenWeather, ID sự kiện Raw tính từ source, product, scope, điểm, asset, revision và checksum theo contract v1. Lượt gửi lại có cùng ID. Delivery có thể lặp ở bất kỳ bước nào, nên writer Iceberg và Redis đều xác minh ID/revision trước khi ghi.
 
-## 4. Spatial sampling và quota
+## 4. Xử lý gần thời gian thực và Serving
 
-Không lấy mặc định một centroid cho basin. Tạo monitoring grid hoặc nhiều điểm theo diện tích/địa hình, ánh xạ điểm → basin với weight (sum=1 trên tập hợp lệ; coverage tuyệt đối lưu riêng). Dùng `sampling_version`, `location_id`, geometry/weight versions. Nếu các basin dùng chung location thì poll một lần, fan-out theo mapping. Không tự coi điểm API là raster native grid. Pilot 1–2 basin, so forecast spatial variability, kiểm tra overlap/correlation và đối chiếu GSMaP/trạm nếu có. Chỉ tính basin mean khi đủ coverage; nếu chưa đủ, hiển thị point-based signal chứ không gọi basin mean.
+Spark chạy một query Kafka lâu dài trong service riêng, dùng image Spark hiện tại với connector Kafka khớp Spark/Scala. Xử lý mỗi micro-batch bằng `foreachBatch`. Với mỗi receipt, đọc đúng Raw URI, xác minh checksum, gọi parser dùng chung và chọn dữ liệu đủ điều kiện hiển thị. Thử trigger 5 giây, đặt giới hạn mỗi micro-batch theo pilot rồi đo khi chạy cùng backfill. Theo dõi thời gian chờ Spark và thời gian xử lý riêng.
 
-### 4.1. Budget
+- **DQ.** Checksum sai, thiếu định danh hoặc payload hỏng thì chặn cả object. Dòng có interval sai, giá trị âm/vô hạn hoặc khóa trùng mâu thuẫn bị loại. `null` biểu thị thiếu dữ liệu, còn `0` chỉ được giữ khi nguồn xác nhận không mưa. Mốc phát hành thiếu được gắn cờ và giữ null. Parser giữ `rain_raw` và `raw_unit`; chỉ công bố giá trị chuẩn hóa khi xác minh được semantics. Nếu native unit là rate mm/h thì lượng mưa phút bằng rate chia 60. Nếu native unit là lượng mưa của phút thì giữ nguyên lượng mưa và suy ra rate tương ứng.
+- **Thứ tự và phát lại.** So revision trong cùng sản phẩm và điểm bằng mốc phát hành đáng tin cậy hoặc `retrieved_at` đầu tiên. Revision trễ vẫn vào archive nếu qua DQ. Bản mới hơn trong Redis giữ ưu tiên, và lượt phát lại revision cũ giữ nguyên hạn dùng gốc. Bước pilot dùng so sánh version khi ghi Redis. Chỉ thêm watermark khi có phép tính stateful thực sự cần, dùng thời gian revision đã kiểm làm event time. Các phút tương lai là valid time.
+- **Redis.** Lưu bản bất biến theo `provisional_id`, TTL tới mốc nhỏ hơn giữa cuối horizon và `retrieved_at + max_age`. Con trỏ latest theo `scope_id/product/location_id`. Ghi bản đầy đủ và đổi con trỏ trong một thao tác nguyên tử nếu revision còn mới và còn hiệu lực. Phát thông báo sau khi ghi. Khi một lần gửi thông báo bị retry, chỉ gửi cho revision vẫn đang hiện hành. Nếu mất Redis, khởi tạo lại từ receipt/Kafka còn giữ, tính TTL từ mốc cũ rồi mới mở lại Serving. Reconnect SSE luôn gọi discovery để bù sự kiện bị lỡ.
+- **API và dashboard.** `GET /api/v1/live/provisional` dùng `source_id=openweather_onecall`, `product=minutely_precipitation`, scope và `location_id` hoặc `provisional_id`. Trả giá trị forecast theo phút, thời gian nguồn phát hành nếu có, giờ thu nhận, khoảng hiệu lực, chất lượng và hạn dùng. `GET /api/v1/live/events` gửi SSE `provisional.updated` kèm ID và context để web tải đúng bản. Khi thiếu forecast hợp lệ, UI hiển thị `NO_DATA` hoặc `STALE` theo bằng chứng đang có. Overlay OpenWeather độc lập với màu nguy cơ, tác động và tuyến đường của release.
+- **Đo độ trễ.** Ghi `detected_at`, `kafka_at`, `cached_at` và `rendered_at`. Thử mục tiêu hiển thị forecast trong 60 giây từ khi collector nhận được response mới. Báo riêng phần độ trễ do nhịp gọi và phần xử lý từ response tới web. Lưu chỉ số khi máy rảnh và khi backfill.
 
-`calls = unique active points × số lần poll + retry + calls khác trong subscription`. Poll 10p = 6 lần/giờ/điểm. 179 basin × 1 điểm × 144 lần/ngày = 25.776 requests/ngày (không phù hợp free quota). 10 basin × 3 điểm × 3h × 6 = 540 calls, chưa retry. 10 basin × 3 điểm × 5h × 6 = 900 calls, còn 100 nếu quota là 1.000. 5 basin × 3 điểm × 3h × 6 = 270 calls. Không cố định số điểm/basin; kiểm soát bằng unique point budget.
+## 5. Schema theo tầng
 
-Đề xuất daily cap 1.000 trên provider account (nếu hỗ trợ), application budget 900 + 100 safety reserve; không coi safety reserve là quota riêng. Reserve request bằng transaction trước send, tính retry như request mới. Ledger `budget_day` theo timezone/reset provider, count all relevant endpoints; nếu không biết request timeout có bị tính hay không, tính bảo thủ. Reconcile billing stats khi có. Giới hạn concurrency/rate, stagger polling; không vượt cap dù restart hoặc chạy nhiều worker. Khi quota giảm, ưu tiên basin theo ranking, không silently giảm coverage rồi gắn nhãn đầy đủ. Không retry HTTP 429 liên tục; respect Retry-After, quota reset, circuit breaker.
+Các tên bảng đề xuất dưới đây dùng chung namespace hiện có. [Data dictionary](schema_contract/data.md) quy định khóa và kiểu dữ liệu.
 
-## 5. API acquisition, revision và thời gian
+| Tầng | Bảng hoặc nơi lưu | Grain và phạm vi |
+| --- | --- | --- |
+| Raw | MinIO JSON và manifest OpenWeather | Một forecast revision tại một điểm. URI, checksum, mốc thu nhận và metadata sạch. Pilot lưu cho các điểm có phiên. |
+| Meta hiện có | `meta.source_registry`, `meta.source_objects`, `meta.object_lifecycle` | Đăng ký nguồn, mỗi object Raw và vòng đời. Giữ checksum và URI theo contract chung. |
+| Meta hiện có | `meta.ingest_attempts`, `meta.pipeline_runs`, `meta.table_snapshot_ref`, `meta.quality_results`, `meta.lineage_edges` | Mỗi lần poll/retry và audit theo batch. Airflow đồng bộ audit từ ledger SQLite sang Iceberg, liên kết bằng fingerprint và run ID. |
+| Meta đề xuất | `meta.monitoring_sessions`, `meta.api_usage` | Một phiên × revision trạng thái và một dòng cho mỗi HTTP `request_id`. Lưu trigger, timestamps, trạng thái, ngân sách và số lần gọi theo batch. SQLite giữ quyền quyết định quota. |
+| Quarantine hiện có | `quarantine.rejected_objects`, `quarantine.rejected_rows` | Evidence object bị chặn và dòng bị loại. Revision đến trễ hợp lệ vẫn vào archive. |
+| Bronze đề xuất, pilot | `bronze.openweather_minutely_forecast` | `(location_id, forecast_revision_id, valid_start)`. Một giá trị forecast theo điểm và phút, kèm unit gốc, trường chuẩn hóa, Raw object, parser và DQ. |
+| Silver đề xuất, sau pilot | `silver.basin_monitoring_point` | `(basin_id, basin_version, location_id, sampling_version)`. Mapping điểm, tọa độ, trọng số kế hoạch và độ phủ không gian. |
+| Silver đề xuất, sau pilot | `silver.basin_minutely_forecast` | `(basin_id, basin_version, forecast_set_id, valid_start, sampling_version)`. Forecast theo basin/phút với refs của revision thành phần, coverage và timestamps. Các bảng Silver weather hiện hành tiếp tục ghi chuỗi chính. |
+| Gold đề xuất, sau hiệu chỉnh | `gold.basin_streaming_assessment` | Một đánh giá thử nghiệm theo basin/version, as-of, target, window, cấu hình và revision. Giữ base assessment, forecast set, tín hiệu tính được, DQ, hạn dùng. Chỉ mở khi đủ dữ liệu và policy đã kiểm. |
+| Redis phục vụ Live | Forecast `PROVISIONAL` | Một điểm × revision trong scope, có `provisional_id` và TTL. Dữ liệu có thể dựng lại từ Raw/Kafka. |
 
-### 5.1. Polling producer
+Airflow có DAG mới dự kiến `openweather_forecast_archive`. Task nhận manifest và các sự kiện audit đã gom, đăng ký Raw/Meta, dùng cùng parser với Spark Streaming để ghi Bronze và quarantine, sau đó commit snapshot refs và lineage. Gom theo phiên hoặc thời gian, khóa batch và business key xác định. Một writer sở hữu bảng OpenWeather. Với record đã ghi đủ bằng chứng thì dùng lại khi retry. Chỉ thêm job tổng hợp Silver khi mapping điểm được nghiệm thu.
 
-1. Consume plan, load current commands/lease, schedule mỗi unique location (10 phút mặc định); lần đầu activation có thể fetch ngay nếu còn quota.
-2. Reserve quota atomically, call One Call endpoint theo docs/account version; timeout, retry backoff có giới hạn, không retry auth/validation errors mù quáng.
-3. Lưu raw JSON response immutable + checksum + location + retrieved_at + API product/version, HTTP status, request_id, sanitized metadata. Không lưu API key/query chứa secret. Raw retention chốt theo policy; nếu expire phải có Bronze, DQ, lineage evidence.
-4. Tạo forecast revision từ provider run/issued ID nếu có; nếu không có, hash canonical minutely payload gồm valid times và values, giữ retrieved_at đầu tiên của revision, lưu poll observation riêng. Rolling forecast mới có thể chỉ dịch timestamp, không chứng minh model run mới. Payload unchanged: không emit revision mới nhưng audit poll và freshness; không reset issued_at giả.
-5. Publish một forecast envelope/point/revision, chứa tất cả phút (mảng records), event ID deterministic. Dùng durable outbox hoặc inventory reconcile để sửa trường hợp Raw commit nhưng Kafka send fail. Retry gửi cùng ID.
+## 6. Phạm vi tính toán sau pilot
 
-### 5.2. Time contract
+Forecast theo điểm là sản phẩm đầu tiên. Khi có đủ sampling và coverage, mới thử forecast theo basin và đối chiếu trên các interval có quan trắc phù hợp. IFS tiếp tục cung cấp các biến đã được xác minh trong contract khí tượng. OpenWeather bổ sung riêng mưa dự báo.
 
-| Field | Ý nghĩa |
-|---|---|
-| `issued_at`, `model_run_time` | nullable nếu provider không có |
-| `retrieved_at` | hệ thống thu nhận response thành công, dùng làm event-time proxy khi thiếu issued_at |
-| `valid_start`, `valid_end` | interval forecast minute UTC, không dùng làm revision event time |
-| `ingested_at`, `processed_at`, `published_at` | broker receive (nếu xác định), Spark processing, output publish |
-| `as_of_time`, `target_time`, `window_hours` | mốc ra quyết định, cuối window, độ dài window |
-| `expires_at` | cutoff sử dụng provisional theo forecast horizon và freshness policy |
+Khi thử SCS–CN, lấy base assessment và trạng thái đợt đã ghim tại cutoff, giữ CN theo cấu hình đã khóa, tính trên bản sao trạng thái. Với từng interval chọn một nguồn mưa dự báo. Giữ runoff và độ ẩm từ đầu vào đã xác minh. Trường hợp thiếu interval, nguồn đến trễ hoặc forecast lệch cutoff phải trả coverage tương ứng. Tính lại dự phóng khi base đổi hoặc forecast hết hạn. Lưu kết quả đối chiếu theo cùng interval/footprint và các phiên bản đầu vào.
 
-Không gọi revision mới mỗi phút nếu không có dữ liệu nguồn mới. Optional minute tick chỉ chọn lại phần forecast còn hiệu lực và cập nhật clock/freshness hoặc rolling projection; phải ghi `forecast_revision_id` cũ, không phát nhãn new observation. Nếu forecast hết hạn hoặc thiếu đoạn, trả STALE/PARTIAL/NO_DATA.
+Prototype Gold phục vụ kiểm chứng. Assessment, Impact, KG và routing trên web đọc release Gold chính thức. Việc dùng OpenWeather để thay đổi cấp cảnh báo hoặc trạng thái đường cần một quyết định triển khai riêng sau hiệu chỉnh. Replay có thể đọc forecast đã archive với cutoff phù hợp khi chức năng này được triển khai. Replay và What-if không mở phiên gọi API.
 
-## 6. Kafka topics, schema và delivery
+## 7. File và thứ tự triển khai
 
-| Topic | Partition key | Producer → Consumer |
-|---|---|---|
-| `flood.assessment.updated` | scope_id + scenario_id (assessment run envelope) | primary/provisional publisher → impact trigger; primary LIVE → controller, rebase service |
-| `monitoring.plan.updated` | location_id | controller → producer; command version + active sessions |
-| `openweather.forecast.raw` | location_id | producer → Bronze validator |
-| `openweather.forecast.validated` | location_id | Bronze publisher → aggregation |
-| `flood.assessment.provisional` | basin_id | optional internal refinement event; không phát trực tiếp web, output phải commit Gold rồi emit assessment.updated |
-| `flood.risk_release.published` | scope_id | single impact publisher → notification/API; sau manifest |
-| `monitoring.session.updated` | basin_id | controller → Meta audit writer |
-| `flood.alert.updated` | basin_id | optional alert adapter sau risk release publish → UI |
+| Bước | File dự kiến và nhiệm vụ | Tiêu chí nghiệm thu |
+| --- | --- | --- |
+| S0 · Xác minh provider | `config/pipelines/weather/openweather.yaml` giữ product, cadence, timezone reset, hard cap và policy thời hạn sau pilot. `src/flashflood_data/live/openweather.py` bao HTTP adapter, che secret và parse metadata; `tests/unit/live/test_openweather.py` dùng fixture đã loại thông tin nhạy cảm. | Thử 1–2 basin. Xác minh unit, số phút, issued time có hay thiếu, cadence thực tế và quota. Fixture được gắn nhãn khi chưa có sample thật. |
+| S1 · Phiên và Raw | `src/flashflood_data/live/monitoring.py` giữ trạng thái, schedule và SQLite quota/outbox; `live/collector.py` và `live/events.py` lưu Raw/receipt và phát envelope chung. Kiểm ở `tests/unit/live/test_monitoring.py` và `test_collector.py` cùng thư mục. | Test reserve đồng thời tại cap−1, timeout sau gửi, hai phiên dùng chung điểm, Kafka lỗi sau upload, restart và lệnh cũ sau đóng phiên. Cùng revision chỉ có một object/event nghiệp vụ. |
+| S2 · Spark và Redis | `compose.yaml` thêm Spark driver service theo profile Live, dùng Redis/Kafka chung của E1. `infra/docker/spark/Dockerfile` cài connector Kafka tương thích. `src/flashflood_data/live/openweather_stream.py` giữ query, `openweather_normalize.py` giữ parser/DQ chung và `live/state.py` giữ ghi Redis theo revision. | `tests/integration/live/test_openweather_stream.py` kiểm V2 tới trước V1, retry một batch, checksum sai, thiếu phút, Redis restart và TTL. Đo response → Redis. |
+| S3 · API và dashboard | `src/flashflood_data/serving/live/{repository,api,notifications}.py` nối Redis/SSE và các thao tác mở/đóng phiên theo quyền. `web/dashboard/src/features/live/OpenWeatherPanel.tsx` hiện điểm, hạn dùng, dữ liệu thiếu và biểu đồ từng phút. | `web/dashboard/tests/live-openweather.spec.ts` kiểm SSE đến sau khi Redis ghi, reconnect tải latest, hết TTL, chuyển sang Replay, giữ nguyên context release khi forecast mới tới. Đo response → web. |
+| S4 · Archive và audit | `airflow/dags/openweather_forecast_archive.py` nạp entrypoint từ `src/flashflood_data/pipelines/openweather_archive/airflow.py`. `runtime.py` cùng package ghi Bronze/Meta/quarantine theo batch. `src/flashflood_data/shared/openweather_tables.py` khai báo các bảng đề xuất, đăng ký theo `storage/iceberg_schemas.py`. | `tests/integration/pipelines/test_openweather_forecast_archive.py` kiểm replay cùng receipt, bắt kịp sau outage, audit từng HTTP request, object/row reject, và tính tương đương giá trị giữa Spark và Bronze. |
+| S5 · Tổng hợp và đánh giá | `src/flashflood_data/pipelines/silver_openweather/` giữ mapping, tổ hợp revision và coverage. Tận dụng hàm scoring hiện có trong `pipelines/gold_basin_flood_assessment/` cho kiểm thử offline. Sau đó mới mở tự kích hoạt theo policy từ release Live. | So forecast theo điểm/basin, đánh giá sai số theo lead, coverage, chi phí và tần suất bản mới. Ghi riêng kết quả holdout nếu đủ nhãn. Bước Gold thử nghiệm cần đầu vào và ngưỡng đã xác minh. |
 
-Schema envelope JSON/Pydantic cho MVP (Avro/schema registry khi cần):
+S2 và S4 có thể thực hiện song song sau khi contract S1 ổn định. S3 cần S2 và API Live chung. Pilot hoàn tất khi mở được phiên theo dõi, ghi forecast vào Redis, xem được trên dashboard, lưu được Bronze và audit theo batch, thử qua restart và chứng minh cùng revision không tạo trùng. Kết quả fixture và kết quả gọi nguồn thật ghi riêng. Airflow báo lỗi làm chậm archive, còn dashboard tiếp tục hiển thị bản tạm đang hợp lệ. Khi Redis lỗi, dashboard vẫn dùng được release chính thức.
 
-```json
-{
-  "schema_version": 1,
-  "event_id": "demo-event",
-  "event_type": "forecast_revision",
-  "source": "openweather_onecall",
-  "location_id": "DEMO-P01",
-  "forecast_revision_id": "demo-revision",
-  "issued_at": null,
-  "retrieved_at": "2026-12-02T07:00:00Z",
-  "raw_object_id": "demo-object",
-  "minutes": [{"valid_start": "2026-12-02T07:01:00Z", "valid_end": "2026-12-02T07:02:00Z", "rain_rate_mm_h": 12.0}],
-  "is_demo": true
-}
-```
+## 8. Theo dõi vận hành
 
-Ví dụ rút gọn; thực tế validate số phút, timestamp alignment, semantics và coverage. Retention Kafka đủ cho expected outage/replay (thử 7 ngày, benchmark dung lượng), Raw/Iceberg archive cho dài hạn. Producer idempotence + acks phù hợp; at-least-once end-to-end, deterministic upsert/idempotent sinks. Không tuyên bố exactly-once xuyên Kafka/MinIO/Iceberg/DB khi chưa chứng minh. Outbox/reconcile cho cross-system failure; consumer commit/checkpoint sau sink thành công, retry repair evidence.
-
-## 7. Spark processing, late data và state
-
-### 7.1. Jobs
-
-- **Job A — Archive/validate:** read raw topic; schema, IDs, nonnegative finite rate, interval length, unique valid_time, timezone, coverage; DQ policy. Lưu Bronze accepted/warning trước/độc lập với bất kỳ stateful watermark drop; quarantine malformed object/row thật sự, không quarantine chỉ vì late. Publish validated event sau Bronze commit hoặc repair bằng reconciliation.
-- **Job B — Basin forecast:** explode minute arrays; mapping versioned location → basin; chọn snapshot đúng as-of; chọn revision mới nhất theo location, không mix revisions chồng nhau tùy tiện. Aggregate theo valid interval/target, track sample weights, missing points, temporal skew. Nếu điểm thu nhận lệch quá tolerance thì PARTIAL; nếu không đủ coverage không đánh giá basin mean.
-- **Job C — Refinement:** consume forecast và primary updates; chọn base state phù hợp; clone & recompute projected excess rainfall, 5/15/30/60p features, 1/3/6h projected windows phù hợp horizon; giữ IFS runoff. Commit provisional Gold, expiry và evidence; emit assessment.updated cho impact DAG; không publish web state trực tiếp. Rebase khi primary mới, kể cả không có forecast revision mới; không overwrite latest bằng output dựa trên base cũ. Có thể gộp B/C lúc MVP bằng foreachBatch với explicit deterministic merge và state repository thay vì phức tạp hóa stream–stream join.
-
-### 7.2. Watermark
-
-Dùng `revision_event_time = issued_at` nếu reliable và cùng semantics; nếu không, `retrieved_at` (proxy) cố định khi first received. Không dùng `valid_time` tương lai để watermark revision. Watermark minh họa = max event time observed − delay (Spark cập nhật qua micro-batch, theo operator). Delay thử 20 phút, đo out-of-order distribution; không phải polling interval. Watermark không sửa provider delay hoặc missing slots và không tự đảm bảo freshness. Nếu chỉ dùng latest-state upsert, không cần watermark cho mọi bước; dùng khi stateful dedup/window/join hỗ trợ, state TTL/expiry riêng. Persist archive trước phép drop. Validate clock skew, future issued_at, monotonic watermark; một timestamp lỗi không được đẩy watermark đi xa.
-
-```python
-# Pseudocode; xác minh Spark/Iceberg versions trước khi dùng API cụ thể.
-validated = read_validated_stream()
-revision_stream = validated.withWatermark("revision_event_time", "20 minutes")
-# Stateful dedup theo event_id/revision key bằng operator tương thích phiên bản.
-# Window aggregation dự báo dùng valid interval, chọn revision trước khi tính.
-# foreachBatch: merge idempotent, check base version/as_of, publish audit.
-```
-
-Late arrival trong ngưỡng vẫn phải kiểm tra ordering và freshness; revision cũ lưu history nhưng không thay latest; quá watermark archive còn nguyên, operational state không retroactively đổi. Replay/reconcile riêng khi cần, không tự emit lại cảnh báo cũ. Checkpoint persistent, mỗi query một path, không xóa checkpoint để recover mặc định. Micro-batch trigger thử 30s; Iceberg writes gom theo volume/time 5–10p nếu SLA cho phép, không có fast path serving DB; publish web chỉ sau Iceberg commit và risk release manifest thật. Coalesce forecast revisions nếu cần, đo end-to-end latency. Compaction/snapshot expiry định kỳ có retention/replay policy; benchmark small files/state size.
-
-## 8. Tính toán nghiệp vụ và reconciliation
-
-Áp dụng mục 6 file phương pháp. Forecast intensity r_i (mm/h) → p_i=r_i/60 nếu đã xác minh semantics. Lấy observation_cutoff từ primary, bridge gap bằng IFS/nguồn đủ điều kiện hoặc báo thiếu, không coi forecast quá hạn là observed. Mỗi interval chọn đúng một nguồn; OpenWeather thay phần forecast tương ứng chứ không cộng lên IFS. SCS–CN tính từ storm state cloned, không reset CN hoặc tích lũy, không sửa actual state. R_w giữ runoff IFS cùng window và version; không tạo runoff/soil moisture từng phút. Dự phóng có thể thay đổi khi forecast mới hoặc base state mới.
-
-Nếu forecast chưa được kiểm chứng, publish rainfall/excess signal experimental. Nếu đã có config ngưỡng projected/mixed source, áp quy tắc hai tín hiệu cùng window; mức provisional độc lập. Primary thấp + provisional tăng → tín hiệu cần chú ý; primary cao + provisional giảm → giữ primary đến khi primary update. Expiry/outage → bỏ overlay hoặc gắn stale, không hạ primary. Khi GSMaP mới tới, compare đúng interval/availability và sampling footprint, thay thế estimate, rebuild affected state, rebase; lưu comparison error, không chỉnh sửa quá khứ operational replay.
-
-### 8.1. Tích hợp impact, release và routing
-
-Sau khi provisional hợp lệ commit + DQ, emit `flood.assessment.updated` cùng logical contract của primary. Airflow `gold_impact_and_publish` discover input refs, pin graph/version, resolve effective, query Neo4j (hoặc relation cache đúng graph_version), tính contribution/aggregated impact, commit Gold, validate và publish manifest. Một publisher serialize primary/provisional; event đến trễ không rollback LIVE. Streaming không viết trực tiếp road risk hay thay đổi graph định tuyến, không cần UI mở. Reconcile theo committed inputs khi event mất, và theo deadline để rebuild khi expiry/freshness chuyển trạng thái dù không có forecast mới. Full recompute MVP; incremental sau benchmark. Provisional chưa kiểm chứng chỉ là overlay; đã kiểm chứng có thể nâng effective tại target phù hợp, không hạ primary. Không mở lại edge từ forecast giảm/expiry nếu primary còn cờ hoặc chưa có release thay thế đủ điều kiện. Nếu release cũ expired, API không trả live candidate dựa trên trạng thái hết hiệu lực.
-
-**Routing policy — `strict_basin_exclusion_v1`:** Hard exclusion là yêu cầu đã chốt; lựa chọn bảo thủ cho MVP là ánh xạ “basin có nguy cơ” thành `MONITOR` hoặc `PRIORITY_REVIEW` trong `effective_priority` (3h mặc định, MAX_PRIORITY chỉ sau hiệu chỉnh). Mọi directed road edge có giao cắt không gian hợp lệ với ít nhất một basin như vậy bị loại khỏi graph ứng viên, không tăng trọng số rồi vẫn cho phép đi qua. `NOT_FLAGGED` chỉ đủ điều kiện khi dữ liệu/mapping đầy đủ và còn hiệu lực; `NO_DATA`, `STALE`, `PARTIAL` không đủ để xác nhận không có cờ thì loại theo chính sách strict. Bằng chứng đóng đường còn hiệu lực cũng loại cạnh. Downstream potential đơn thuần không phải hazard của basin đích, không tự loại road hạ lưu nếu basin đích chưa được gắn cờ và không có bằng chứng đóng đường. Đây là chính sách tránh vùng nguy cơ của đồ án, không phải xác nhận ngập/đường bị đóng ngoài thực tế. Không tự mở lại cạnh vì thiếu dữ liệu hoặc forecast giảm. Không có đường hợp lệ thì trả `NO_ROUTE`/`NO_RELIABLE_ROUTE`, không fallback sang đường bị loại. Baseline không áp dụng lớp cấm do mô hình, chỉ để đối chiếu và vẫn tôn trọng đóng đường xác nhận, hướng đi/access.
-
-Provisional forecast minute không tạo 60 release bắt buộc. Gold release grid hourly tới +6h, chỉ dùng target thực có đủ coverage; 5/15/30/60p series bổ sung ở UI không tự sinh road state từng phút. Dashboard poll manifest 30–60s hoặc SSE chỉ notify release đã publish; query Gold trực tiếp. Replay không gọi provider, không tiêu quota, không promote LIVE.
-
-## 9. Schema lakehouse và control state
-
-Không tạo schema `streaming` riêng. Dùng Medallion + meta/quarantine chung. Names là đề xuất, map schema repo trước khi implement.
-
-| Table | Grain | Fields chính |
-|---|---|---|
-| `bronze.openweather_minutely_forecast` | location × revision × valid interval | rain_raw, units, rate, retrieved/issued, object_id, DQ |
-| `silver.basin_monitoring_point` | basin × location × sampling_version | lat/lon, weight, mapping, coverage |
-| `silver.basin_minutely_forecast` | basin × forecast_set_id × interval × mapping_version | weighted rate, amount, point coverage, component revisions |
-| `gold.basin_streaming_assessment` | basin/version × as_of × target × window × config × revision | base ID, forecast IDs, E/R, thresholds, level, expiry, quality |
-| `gold.basin_effective_assessment`, `gold.impact_contribution`, `gold.basin_impact`, `gold.road_segment_impact`, `gold.facility_impact` | release × entity/source/target theo Gold plan | Impact DAG sở hữu, không ghi trực tiếp từ Spark |
-| `meta.risk_release_manifest` | release_id | Published generation và refs, chỉ single publisher ghi |
-| `meta.monitoring_sessions` | session_id × state_revision | trigger, status, active points, timestamps, reason, close |
-| `meta.api_usage` | request_id | provider, budget_day, reservation/sent/status, retry_of, cost estimate |
-| `meta.monitoring_decisions` | decision_id | candidate rank, source assessment, selected/deferred reason, budget snapshot |
-| `meta.pipeline_runs`, `meta.quality_results`, `meta.lineage_edges` | theo contract hiện có | audit micro-batch/build, lineage, DQ |
-| `quarantine.rejected_objects/rows` | theo contract hiện có | DQ fatal/reject evidence, không dùng làm late-data table |
-
-SQLite control tables (transactional, không phải data serving): `monitoring_session_current`, `monitoring_plan`, `poll_job`, `api_budget`, `api_reservation`, `event_outbox`. Unique constraints cho active lease/job/request IDs. Audit copy vào Iceberg theo batch; dashboard đọc audit Meta đã commit (có thể trễ theo flush cadence), không query SQLite trực tiếp. `monitoring_session_current` chứa trigger ID, priority, status, assigned location IDs, started_at, lease_until, next_poll_at, last_successful_poll_at, cooldown_count, config version. `api_budget` chứa cap, reserved/consumed counts, reset time; không release request đã gửi khi không biết billing.
-
-## 10. Config và cấu trúc thư mục đề xuất
-
-```yaml
-adaptive_monitoring:
-  enabled: false                 # bật sau pilot và hard cap
-  primary_window_hours: 3
-  assessment_windows_hours: [1, 3, 6]
-  projected_horizons_hours: [1, 2, 3, 4, 5, 6]
-  priority_policy: PRIMARY_3H    # MAX_PRIORITY chỉ sau calibration
-  cooldown_primary_cycles: 3     # thử nghiệm
-  polling_interval_minutes: 10
-  max_retries: 2                 # retry vẫn reserve quota
-  daily_provider_cap: 1000       # xác minh theo account
-  daily_application_budget: 900
-  reserve_calls: 100
-  revision_watermark_minutes: 20
-  processing_trigger_seconds: 30
-  forecast_horizon_minutes: 60
-  control_store: sqlite
-  control_single_writer: true
-  impact_dag: gold_impact_and_publish
-  # phải chốt: freshness_limit, sampling coverage, max point skew,
-  # reset timezone, trigger thresholds, max active duration, rate limit.
-```
-
-```text
-config/streaming/openweather.yaml
-orchestration/streaming/
-  controller.py          # state machine / candidates / scheduler
-  budget.py              # transactional reservation
-  producer.py            # HTTP / archive / events
-  schemas.py             # versioned envelope / IDs
-  sampling.py            # spatial mapping + coverage
-  quality.py             # domain rules via shared DQ
-  jobs/
-    forecast_archive.py
-    basin_forecast.py
-    assessment_refinement.py
-  reconcile.py           # raw/outbox/Gold & revision repair
-  metrics.py
-  control_store.py
-  migrations/
-  runbook.md
-airflow/dags/            # existing primary DAGs + optional reconciliation/maintenance
- tests/streaming/        # unit, integration, replay fixtures, failure injection
-```
-
-Điều chỉnh paths theo repo hiện hữu, tái sử dụng domain modules cho SCS–CN; không copy công thức sang streaming package riêng. Secrets qua environment/secret store, restrict Kafka/DB/MinIO access, no key in logs. Docker compose overlay thêm Kafka/Redpanda, workers, SQLite local persistent volume, persistent volumes và healthchecks; không reset lakehouse cũ.
-
-## 11. DataOps và vận hành
-
-| Metric | Hành động |
-|---|---|
-| candidate/active/deferred basin & coverage | Kiểm tra fairness/quota; không đồng nghĩa số high risk |
-| calls reserved/consumed/remaining, 429/5xx | Pause/backoff, alert quota |
-| actual source revision cadence, last success, duplicate ratio | Đo freshness, tránh emit duplicate |
-| Kafka lag, processing latency, dropped late events, state size | Tune watermark, trigger, resources |
-| invalid payload/coverage, warning/reject/fatal | Shared DQ/quarantine, inspect evidence |
-| base assessment age, forecast expiry, reconciliation mismatch | Rebase, mark stale, suppress invalid provisional |
-| Iceberg snapshots/files, compaction backlog | Maintenance, retention |
-
-Runbook: provider outage → DEGRADED + primary continues; quota exhausted → WAITING_FOR_QUOTA; consumer crash → restart checkpoint/reconcile; Raw committed but topic missing → outbox retry same ID; Bronze commit but audit missing → repair; stale/missing forecast → expire overlay; bad DQ → quarantine and reprocess when fixed; IFS unavailable → no fabricated R; stale base → pause refinement; data gap → bridge explicitly or PARTIAL. Airflow UI/Trino ops views/CLI trước custom admin console. CLI đề xuất `ops monitoring status`, `ops quota`, `ops stream lag`, `ops reconcile --session-id ...`, `ops pause --reason ...`, `ops resume`; mutation có quyền và audit, pause không dừng primary.
-
-## 12. Kế hoạch triển khai, test và nghiệm thu
-
-| Phase | Tasks | Gate |
-|---|---|---|
-| S0 — Provider pilot | [ ] kiểm tra endpoint/quota/hard cap; [ ] sample 1–2 basin nhiều điểm; [ ] log timestamp, native semantics, update cadence | Có sample thật, coverage/cost report; nếu không thì ghi blocker, fixture chỉ demo |
-| S1 — Infra & contracts | [ ] broker/SQLite volume/checkpoints; [ ] topics/schema/IDs; [ ] test container health | Persistent restart, credentials an toàn |
-| S2 — Controller | [ ] state transitions, candidate ordering; [ ] quota reservation, lease, outbox; [ ] hysteresis | Concurrent requests không vượt cap, restart không double-charge ledger, stale không dừng sai |
-| S3 — Producer & archive | [ ] async scheduler; [ ] raw archive, retries/DQ, revision dedup | HTTP 429/timeout tests; raw+event recoverable, no duplicates |
-| S4 — Streaming transforms | [ ] Bronze, mapping, weighted forecast; [ ] late data/state, checkpoint; [ ] Gold provisional | Fixture revision chồng lấn, late/archive, incomplete coverage, replay consistent |
-| S5 — Hybrid refinement | [ ] reuse SCS–CN; [ ] IFS bridge, cutoff; [ ] primary event rebase/expiry | Không double count, CN không reset, no leakage/no downgrade primary |
-| S6 — Serving & DataOps | [ ] impact trigger/release manifest; [ ] Gold direct API; [ ] dashboard overlay/session; [ ] ops views, metrics/runbook | UI phân biệt forecast resolution vs refresh, stale, quota; outage primary không hỏng |
-| S7 — Evaluation | [ ] prospective forecast archive; [ ] compare IFS-only và adaptive; [ ] cost/latency/coverage | Báo top-k/lead time (nếu nhãn đủ), forecast errors, requests tiết kiệm; không báo PASS khi chưa có real evidence |
-
-Test cụ thể: concurrent reservations tại cap−1; request timeout sau send; restart sau Raw commit; duplicate delivery; command cũ sau deactivate; 179 basin cùng high risk; shared point chỉ call một lần; forecast V1/V2 cùng valid_time; V1 đến sau V2; forecast timestamp tương lai không đẩy revision watermark; missing minute/point; gap giữa GSMaP cutoff và forecast; primary revision về giữa forecast; forecast hết hạn; threshold thiếu; pause/resume; invalid source token. Integration smoke với Kafka/Spark/MinIO/Polaris thật nếu môi trường hỗ trợ; nếu chưa có ghi SKIP. Load test theo số active points và phút, không cần giả lập toàn 179 basin chạy 24/7 bằng API thật.
-
-Test bổ sung: primary/provisional cùng đến, chỉ single publisher promote; impact lỗi trước manifest giữ release cũ; mất event reconcile; expiry rebuild không cần forecast mới; provisional hợp lệ nâng cờ làm loại road edge, experimental không đổi routing; primary còn cờ không mở đường; SQLite restart tại cap, ledger mất thì pause; không có route thì không fallback.
-
-**Definition of Done MVP:** một đợt demo có primary trigger → session active → quota reserve → fetch thật hoặc fixture có nhãn → Bronze/Silver → provisional Gold → impact DAG/KG → Gold impact + manifest → dashboard/routing → primary rebase → cooldown/stop; có test quota/late/outage, provenance và logs; core hoạt động khi streaming disabled. Không mặc định minutely forecast chính xác tại Sơn La, chưa chứng minh hiệu quả cảnh báo; các tham số là proposal. Không bắt buộc build UI DataOps; không Redis serving.
+Theo dõi số phiên/điểm đang chạy, quota đã reserve và đã gửi, HTTP status, forecast age, tỷ lệ response trùng, Kafka lag, thời gian micro-batch, Redis timeout/TTL, backlog archive, số object/row reject và dung lượng Raw. Log và metadata dùng fingerprint thay cho URL có query secret. Khi mất sự kiện, tra receipt và gửi lại đúng ID. Khi Bronze lỗi, chạy lại batch theo manifest. Khi mất provider hoặc hết quota, giữ trạng thái phiên tương ứng và hiển thị rõ thời điểm forecast cuối.

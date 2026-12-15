@@ -67,6 +67,7 @@ from flashflood_data.pipelines.weather_ingest.planner import (
     select_missing_or_overlap,
 )
 from flashflood_data.pipelines.weather_ingest.providers.era5_land import Era5LandProvider
+from flashflood_data.pipelines.weather_ingest.providers.gfs_surface import GfsSurfaceProvider
 from flashflood_data.pipelines.weather_ingest.providers.gsmap import GsmapProvider
 from flashflood_data.pipelines.weather_ingest.providers.ifs_openmeteo import IfsOpenMeteoProvider
 from flashflood_data.pipelines.weather_ingest.providers.pdir_now import PdirNowProvider
@@ -245,8 +246,8 @@ class WeatherRuntime:
         return RepairCampaign(self).continue_repair_campaign(plan, run_id=run_id)
 
     def assert_no_active_repair_campaign(self) -> None:
-        if self.config.provider == "pdir_now":
-            # PDIR backfills use the hourly planner and do not own a repair campaign.
+        if self.config.provider in {"pdir_now", "gfs_surface"}:
+            # These streams use the regular backfill planner.
             return
 
         from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaign
@@ -962,23 +963,46 @@ class WeatherRuntime:
             "input_snapshots": proof_snapshots,
         }
 
-    def register_meta(self) -> dict[str, int]:
-        valid_from = min(stream.start_at for stream in self.config.streams)
-        source = self.meta.register_source(
-            {
-                "source_id": self.config.source_id,
-                "source_version": self.config.source_version,
-                "provider": self.config.provider,
-                # Acquisition streams can share a provider dataset. Registry
-                # identity must not change when adding/reordering such streams.
-                "dataset": ",".join(sorted({stream.product for stream in self.config.streams})),
-                "license_uri": self.config.license_uri,
-                "coverage_ref": str(self.config.aoi_path),
-                "refresh_sla_minutes": min(stream.step_minutes for stream in self.config.streams),
-                "valid_from": valid_from,
-                "valid_to": None,
+    def _register_source_metadata(self) -> int | None:
+        key = {"source_id": self.config.source_id, "source_version": self.config.source_version}
+        products = {stream.product for stream in self.config.streams}
+        row = {
+            **key,
+            "provider": self.config.provider,
+            "dataset": ",".join(sorted(products)),
+            "license_uri": self.config.license_uri,
+            "coverage_ref": str(self.config.aoi_path),
+            "refresh_sla_minutes": min(stream.step_minutes for stream in self.config.streams),
+            "valid_from": min(stream.start_at for stream in self.config.streams),
+            "valid_to": None,
+        }
+        gsmap_cadence = {"gauge_standard_v8": 60, "gauge_now_v8": 30}
+        if (
+            (row["source_id"], row["source_version"], row["provider"]) == ("gsmap", "v8", "gsmap")
+            and products <= gsmap_cadence.keys()
+        ):
+            # Both products share this source key. Use the original Standard
+            # registration on new installs, independent of either DAG's dates.
+            registry_defaults = {
+                "dataset": "gauge_standard_v8",
+                "refresh_sla_minutes": 60,
+                "valid_from": datetime(2020, 1, 1, tzinfo=UTC),
             }
-        )
+            row.update(registry_defaults)
+            existing = self.table_store.get_meta_row(("meta", "source_registry"), key)
+            if existing is not None:
+                legacy_cadence = gsmap_cadence.get(existing["dataset"])
+                if (
+                    legacy_cadence is not None
+                    and existing["refresh_sla_minutes"] == legacy_cadence
+                    and {**existing, **registry_defaults} == row
+                ):
+                    # Retain whichever product registered the shared key first.
+                    return None
+        return self.meta.register_source(row)
+
+    def register_meta(self) -> dict[str, int]:
+        source = self._register_source_metadata()
         dataset = self.meta.register_dataset(
             {
                 "dataset_id": "flood_lakehouse.bronze.weather_raster_slice",
@@ -1020,6 +1044,10 @@ class WeatherRuntime:
 
     def safe_end_document(self, now: datetime | None = None) -> dict[str, str]:
         current = datetime.now(UTC) if now is None else now
+        if self.config.provider == "gfs_surface":
+            # Forecast availability is measured from cycle start, while the planner
+            # consumes complete six-hour cycle anchors.
+            current += timedelta(hours=6)
         return {
             stream.stream_id: provider_safe_end(current, stream).isoformat()
             for stream in self.config.streams
@@ -1134,6 +1162,8 @@ class WeatherRuntime:
         recheck_revisions: bool = False,
     ) -> dict[str, object]:
         if mode == "coverage_repair":
+            if self.config.provider == "gfs_surface":
+                raise ValueError("GFS scope changes are handled by backfill with the current grid")
             return self._coverage_repair_plan(
                 repair_plan_uri=repair_plan_uri,
                 requested_limit=requested_limit,
@@ -1157,7 +1187,6 @@ class WeatherRuntime:
         is_pdir_now = self.config.provider == "pdir_now"
         pdir_bounds: dict[str, tuple[datetime, datetime]] = {}
         if is_pdir_now:
-            window_starts = set()
             for stream in self.config.streams:
                 end = _datetime(safe_ends[stream.stream_id])
                 start = max(stream.start_at, end - timedelta(hours=24))
@@ -1165,32 +1194,10 @@ class WeatherRuntime:
                     requested = (_datetime(requested_start), _datetime(requested_end))
                     if any(t != t.replace(minute=0, second=0, microsecond=0) for t in requested):
                         raise ValueError("PDIR-Now backfill bounds must be on UTC clock hours")
-                    start, end = max(stream.start_at, requested[0]), min(end, requested[1])
+                    archive_start = stream.archive_start_at or stream.start_at
+                    start, end = max(archive_start, requested[0]), min(end, requested[1])
                 pdir_bounds[stream.stream_id] = (start, end)
-                window_starts.update(
-                    (start + timedelta(hours=offset)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                    for offset in range((end - start) // timedelta(hours=1))
-                )
-            available_rows = self.inventory.available_objects(
-                self.config.source_id, valid_times=tuple(sorted(window_starts)),
-            )
-        else:
-            available_rows = self.inventory.available_objects(self.config.source_id)
-        by_window = defaultdict(list)
-        for row in available_rows:
-            try:
-                selection = json.loads(row.selection_json)
-                key = (
-                    str(selection["stream_id"]),
-                    _datetime(selection["window_start"]),
-                    _datetime(selection["window_end"]),
-                )
-            except (ValueError, TypeError, KeyError):
-                continue
-            by_window[key].append((row, selection))
-        stream_documents: list[dict[str, object]] = []
-        all_missing: list[dict[str, object]] = []
-        pdir_object_ids: set[str] = set()
+        stream_plans = []
         for stream in self.config.streams:
             watermark_doc = cursors.get(stream.stream_id)
             watermark = (
@@ -1200,11 +1207,17 @@ class WeatherRuntime:
             if is_pdir_now:
                 start, end = pdir_bounds[stream.stream_id]
             elif mode == "backfill":
-                start = max(stream.start_at, _datetime(requested_start))
+                start = max(stream.archive_start_at or stream.start_at, _datetime(requested_start))
                 end = min(safe_end, _datetime(requested_end))
+                if self.config.provider == "gfs_surface" and any(
+                    stamp.hour % 6 or stamp.minute or stamp.second or stamp.microsecond for stamp in (start, end)
+                ):
+                    raise ValueError("GFS backfill bounds must align to synoptic cycle hours")
             else:
                 start = operational_start(stream, watermark)
                 end = safe_end
+                if self.config.provider == "gfs_surface" and watermark is None:
+                    start = max(start, end - timedelta(hours=6))
             request_options = {**stream.options, "aoi_bounds": list(bounds)}
             planned = plan_expected_objects(
                 source_id=self.config.source_id,
@@ -1220,9 +1233,34 @@ class WeatherRuntime:
                 cell_indices=tuple(grid_registration.cell_index_by_grid_id.values())
                 if grid_registration
                 else (),
+                limit=limit if mode == "catchup" and not is_pdir_now else None,
             )
-            if mode == "catchup" and not is_pdir_now:
-                planned = planned[:limit]
+            stream_plans.append((stream, watermark, safe_end, planned))
+
+        selection_fields = {"products": tuple(dict.fromkeys(s.product for s in self.config.streams))}
+        if mode == "catchup" or is_pdir_now:
+            selection_fields["valid_times"] = tuple(sorted({
+                item.window.start.strftime("%Y-%m-%dT%H:%M:%SZ")
+                for _, _, _, planned in stream_plans for item in planned
+            }))
+        available_rows = self.inventory.available_objects(self.config.source_id, **selection_fields)
+        by_window = defaultdict(list)
+        for row in available_rows:
+            try:
+                selection = json.loads(row.selection_json)
+                key = (
+                    str(selection["stream_id"]),
+                    _datetime(selection["window_start"]),
+                    _datetime(selection["window_end"]),
+                )
+            except (ValueError, TypeError, KeyError):
+                continue
+            by_window[key].append((row, selection))
+
+        stream_documents: list[dict[str, object]] = []
+        all_missing: list[dict[str, object]] = []
+        pdir_object_ids: set[str] = set()
+        for stream, watermark, safe_end, planned in stream_plans:
             matching_rows = []
             for item in planned:
                 for row, original_selection in by_window.get(
@@ -1320,6 +1358,8 @@ class WeatherRuntime:
             return GsmapProvider(self.config, stream)
         if self.config.provider == "pdir_now":
             return PdirNowProvider(stream)
+        if self.config.provider == "gfs_surface":
+            return GfsSurfaceProvider(stream)
         bounds = _aoi_bounds(self.root, self.config.aoi_path)
         if self.config.provider == "era5_land":
             return Era5LandProvider(self.config, stream, aoi_bounds=bounds)
@@ -1715,18 +1755,21 @@ class WeatherRuntime:
 
     def expire_transient_raw(self, now: datetime | None = None) -> dict[str, object]:
         """Delete only lifecycle-approved Raw payloads and confirm their absence."""
+        if self.config.retention_class == "durable":
+            return {"eligible": 0, "expired": [], "failed": {}}
         checked_at = datetime.now(UTC) if now is None else now.astimezone(UTC)
         lifecycle = ObjectLifecycleStore(self.table_store)
-        candidates = lifecycle.eligible(checked_at)
+        candidates = lifecycle.expiry_candidates(checked_at)
         available = {
-            row.object_id: row for row in self.inventory.available_objects(self.config.source_id)
+            row.object_id: row
+            for row in self.inventory.available_objects(
+                self.config.source_id, object_ids=candidates,
+            )
         }
-        expired: list[str] = []
-        failed: dict[str, str] = {}
-        for candidate in candidates:
-            row = available.get(candidate.object_id)
-            if row is None:
-                continue
+        eligible = lifecycle.mark_eligible(tuple(available), checked_at)
+        outcomes: dict[str, str | None] = {}
+        for object_id in eligible:
+            row = available[object_id]
             try:
                 uri = urlsplit(row.object_uri)
                 path = PurePosixPath(uri.path.lstrip("/"))
@@ -1741,19 +1784,21 @@ class WeatherRuntime:
                 self.object_store.delete(key)
                 if self.object_store.exists(key):
                     raise RuntimeError("object store still reports payload after delete")
-                lifecycle.mark_expired(candidate.object_id, checked_at)
-                expired.append(candidate.object_id)
+                outcomes[object_id] = None
             except Exception as error:  # noqa: BLE001 - cleanup is best effort per object
-                reason = type(error).__name__
-                failed[candidate.object_id] = reason
-                try:
-                    lifecycle.mark_delete_failed(candidate.object_id, checked_at, reason)
-                except Exception:  # noqa: BLE001 - preserve successful Bronze task state
-                    failed[candidate.object_id] = "LifecycleStateWriteError"
+                outcomes[object_id] = type(error).__name__
+        try:
+            lifecycle.record_expiry_results(outcomes, checked_at)
+        except Exception:
+            # A later run can verify the same keys again if the result was not committed.
+            logging.getLogger(__name__).exception(
+                "Failed to save Raw expiry results for %s", self.config.source_id,
+            )
+            outcomes = dict.fromkeys(outcomes, "LifecycleStateWriteError")
         return {
-            "eligible": len(candidates),
-            "expired": sorted(expired),
-            "failed": failed,
+            "eligible": len(eligible),
+            "expired": sorted(object_id for object_id, reason in outcomes.items() if reason is None),
+            "failed": {object_id: reason for object_id, reason in outcomes.items() if reason is not None},
         }
 
 
@@ -1767,6 +1812,8 @@ class _ReadOnlyInventory(SourceObjectInventory):
 def build_weather_runtime(
     config_path: Path, root: Path | None = None, *, read_only: bool = False
 ) -> WeatherRuntime:
+    # Airflow's local executor shares its memory budget between mapped tasks.
+    os.environ.setdefault("PYICEBERG_MAX_WORKERS", "4")
     paths = ProjectPaths.discover(root)
     settings = LakehouseSettings(_env_file=paths.root / ".env", project_root=paths.root)
     catalog = load_polaris_catalog(settings)

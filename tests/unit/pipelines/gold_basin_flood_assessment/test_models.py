@@ -79,6 +79,16 @@ def test_live_timer_and_asset_targets_use_the_utc_deadline_and_bound_late_revisi
     assert hours(live_targets(datetime.fromisoformat("2026-12-06T10:00:00Z"))) == [9]
 
 
+def test_gfs_event_targets_only_windows_that_overlap_the_changed_hour():
+    from flashflood_data.pipelines.gold_basin_flood_assessment.models import live_targets
+
+    targets = live_targets(datetime.fromisoformat("2026-12-06T10:20:00Z"), [{
+        "source_id": "gfs_surface", "source_product": "noaa_gfs_surface_flux",
+        "valid_times": ["2026-12-06T02:00:00Z", "2026-12-06T14:00:00Z"],
+    }], max_window_hours=3)
+    assert [target.hour for target in targets] == [2, 3, 4]
+
+
 def test_set_identity_is_complete_order_independent_and_content_addressed():
     args = request()
     target = args.targets[0]

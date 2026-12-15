@@ -1,0 +1,179 @@
+"""Read basin results from a single published release and its Iceberg snapshots."""
+
+import json
+from datetime import UTC, datetime
+from typing import Literal
+
+from pydantic import AwareDatetime, BaseModel, Field, Json
+
+from flashflood_data.serving.trino import ServingUnavailable, TrinoReader, sql_text
+
+_MANIFEST = "lakehouse.meta.risk_release_manifest"
+_ASSESSMENT = "gold.basin_flood_assessment"
+_IMPACT = "gold.basin_impact"
+_BASIN = "silver.dim_basin"
+_PROJECTION = """
+    release_id, scope_id, run_mode, product_view, generation,
+    transform(target_times, t -> to_iso8601(t)) AS target_times,
+    to_iso8601(as_of_time) AS as_of_time,
+    to_iso8601(road_status_time) AS road_status_time,
+    to_iso8601(published_at) AS published_at,
+    to_iso8601(freshness_deadline) AS freshness_deadline,
+    assessment_set_ids, basin_version, graph_version, road_version, routing_aoi_version,
+    routing_profile_version, access_build_version, routing_policy_id,
+    input_snapshot_refs, output_snapshot_refs, coverage_summary
+"""
+
+
+class UnknownRelease(LookupError):
+    """No published entry matches the requested context."""
+
+
+class SnapshotRef(BaseModel):
+    table_name: str
+    iceberg_snapshot_id: int = Field(gt=0, strict=True)
+
+
+class Release(BaseModel):
+    release_id: str
+    scope_id: str
+    run_mode: Literal["operational", "retrospective"]
+    product_view: str
+    generation: int
+    target_times: tuple[AwareDatetime, ...] = Field(min_length=1)
+    as_of_time: AwareDatetime
+    road_status_time: AwareDatetime
+    published_at: AwareDatetime
+    freshness_deadline: AwareDatetime
+    assessment_set_ids: tuple[str, ...] = Field(min_length=1)
+    basin_version: str
+    graph_version: str
+    road_version: str
+    routing_aoi_version: str
+    routing_profile_version: str
+    access_build_version: str
+    routing_policy_id: str
+    input_snapshot_refs: Json[tuple[SnapshotRef, ...]]
+    output_snapshot_refs: Json[tuple[SnapshotRef, ...]]
+    coverage_summary: Json[dict]
+
+    def snapshot(self, table: str, *, output: bool = False) -> int:
+        refs = self.output_snapshot_refs if output else self.input_snapshot_refs
+        ids = [ref.iceberg_snapshot_id for ref in refs if ref.table_name == table]
+        if len(ids) != 1:
+            raise ServingUnavailable("Release is missing a unique snapshot reference")
+        return ids[0]
+
+    def target(self, value: datetime | None) -> datetime:
+        if value is None and len(self.target_times) == 1:
+            return self.target_times[0]
+        if value is None or value not in self.target_times:
+            raise UnknownRelease("Target does not belong to the published release")
+        return value.astimezone(UTC)
+
+    def status_at(self, now: datetime) -> str:
+        if self.run_mode == "operational" and now >= self.freshness_deadline:
+            return "STALE"
+        return "PUBLISHED"
+
+
+class ReleaseRepository:
+    def __init__(self, trino: TrinoReader):
+        self.trino = trino
+
+    def ready(self) -> None:
+        self.trino.query(f"SELECT release_id FROM {_MANIFEST} LIMIT 1", max_rows=1)
+
+    def latest(self, scope_id: str, run_mode: str, product_view: str) -> Release | None:
+        rows = self.trino.query(f"""
+            SELECT {_PROJECTION} FROM {_MANIFEST}
+            WHERE status = 'PUBLISHED' AND scope_id = {sql_text(scope_id)}
+              AND run_mode = {sql_text(run_mode)} AND product_view = {sql_text(product_view)}
+            ORDER BY array_max(target_times) DESC, generation DESC, published_at DESC, release_id
+            LIMIT 1
+        """, max_rows=1)
+        return Release.model_validate(rows[0]) if rows else None
+
+    def get(self, release_id: str) -> Release:
+        rows = self.trino.query(f"""
+            SELECT {_PROJECTION} FROM {_MANIFEST}
+            WHERE status = 'PUBLISHED' AND release_id = {sql_text(release_id)}
+            LIMIT 2
+        """, max_rows=2)
+        if not rows:
+            raise UnknownRelease("Release ID is unavailable")
+        if len(rows) > 1:
+            raise ServingUnavailable("Release ID is duplicated")
+        return Release.model_validate(rows[0])
+
+    @staticmethod
+    def _impact_filter(release: Release, target: datetime) -> str:
+        return (
+            f"i.release_id = {sql_text(release.release_id)} "
+            f"AND i.basin_version = {sql_text(release.basin_version)} "
+            f"AND i.target_time = from_iso8601_timestamp({sql_text(target.isoformat())})"
+        )
+
+    def basin_map(self, release: Release, target: datetime) -> list[dict]:
+        rows = self.trino.query(f"""
+            SELECT i.basin_id, b.crs, i.impact_status, a.priority_level, a.data_status,
+                   to_geojson_geometry(ST_GeomFromBinary(b.geometry_wkb)) AS geometry_json
+            FROM lakehouse.{_IMPACT} FOR VERSION AS OF {release.snapshot(_IMPACT, output=True)} i
+            LEFT JOIN lakehouse.{_BASIN} FOR VERSION AS OF {release.snapshot(_BASIN)} b
+                ON i.basin_id = b.basin_id AND i.basin_version = b.basin_version
+            LEFT JOIN lakehouse.{_ASSESSMENT} FOR VERSION AS OF {release.snapshot(_ASSESSMENT)} a
+                ON i.assessment_id = a.assessment_id AND i.basin_version = a.basin_version
+            WHERE {self._impact_filter(release, target)}
+            ORDER BY i.basin_id
+        """, max_rows=5000)
+        if not rows or len({row["basin_id"] for row in rows}) != len(rows):
+            raise ServingUnavailable("Unable to verify basin coverage for this release")
+        features = []
+        for row in rows:
+            geometry = row.pop("geometry_json")
+            crs = row.pop("crs")
+            if crs != "EPSG:4326" or not geometry:
+                raise ServingUnavailable("Published basin geometry is unavailable")
+            features.append({
+                "type": "Feature", "id": row["basin_id"],
+                "geometry": json.loads(geometry), "properties": row,
+            })
+        return features
+
+    def basin_detail(self, release: Release, target: datetime, basin_id: str) -> dict:
+        impact_rows = self.trino.query(f"""
+            SELECT i.basin_id, i.assessment_id, i.impact_status, i.population_estimate,
+                   i.population_coverage_ratio, i.facility_count, i.crossing_count, i.road_length_m,
+                   i.reason_codes, i.coverage_summary, i.evidence_refs
+            FROM lakehouse.{_IMPACT} FOR VERSION AS OF {release.snapshot(_IMPACT, output=True)} i
+            WHERE {self._impact_filter(release, target)} AND i.basin_id = {sql_text(basin_id)}
+            LIMIT 2
+        """, max_rows=2)
+        if not impact_rows:
+            raise UnknownRelease("Basin does not belong to the published release")
+        if len(impact_rows) > 1:
+            raise ServingUnavailable("Duplicate basin impacts in the published snapshot")
+        impact = impact_rows[0]
+        sets = ", ".join(map(sql_text, release.assessment_set_ids))
+        windows = self.trino.query(f"""
+            SELECT assessment_id, assessment_set_id, window_hours, cn_base, cn_selected,
+                   soil_moisture_at_event_start, rainfall_mm, excess_rainfall_mm, runoff_mm,
+                   rain_ratio, excess_ratio, runoff_ratio, priority_level, data_status,
+                   quality_status, calibration_status, threshold_version, reason_codes,
+                   rain_reference_id, excess_threshold_ref_id, runoff_threshold_ref_id
+            FROM lakehouse.{_ASSESSMENT} FOR VERSION AS OF {release.snapshot(_ASSESSMENT)}
+            WHERE assessment_set_id IN ({sets}) AND basin_id = {sql_text(basin_id)}
+              AND basin_version = {sql_text(release.basin_version)}
+              AND target_time = from_iso8601_timestamp({sql_text(target.isoformat())})
+            ORDER BY window_hours
+        """, max_rows=9)
+        if impact["assessment_id"] and not any(
+            row["assessment_id"] == impact["assessment_id"] for row in windows
+        ):
+            raise ServingUnavailable("Pinned Gold assessment is missing")
+        for key in ("coverage_summary", "evidence_refs"):
+            impact[key] = json.loads(impact[key])
+        return {
+            "impact": impact, "assessments": windows,
+            "missing_window_hours": sorted({1, 3, 6} - {row["window_hours"] for row in windows}),
+        }

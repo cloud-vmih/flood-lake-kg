@@ -56,6 +56,16 @@ manifest để bỏ qua tháng đã hoàn tất. MERGE theo business key giữ c
 tạo hàng trùng. Khi Bronze hoặc basin snapshot đổi, build signature đổi. Chạy
 lại cùng ba snapshot và config đã thành công trả về `skip`.
 
+Khi trừ hai giờ mưa tích lũy ERA5-Land, độ sâu âm trong biên
+`era5_precipitation_rounding_tolerance_mm` được quy về 0 mm. Giá trị hiện
+đặt là 0,00002 mm, bao phủ các chênh lệch từ −0,000016 đến −0,0000027 mm
+đã đo trong tháng 6/2022 và tháng 6/2023 ở basin `4121027490`. Ô thiếu
+giá trị hoặc âm vượt biên vẫn bị loại. Quy tắc reset 01 UTC và quy tắc
+runoff giữ biên riêng hiện có. Đổi cấu hình dung sai làm đổi build
+signature của Silver Weather. Có thể tính lại các tháng bị ảnh hưởng
+từ các lát Bronze đã có.
+[Giải thích sai số đóng gói của ECMWF](https://confluence.ecmwf.int/spaces/UDOC/pages/208501579/Why%2Bare%2Bthere%2Bsometimes%2Bsmall%2Bnegative%2Bprecipitation%2Baccumulations%2B-%2BecCodes%2BGRIB%2BFAQ)
+
 Manifest chỉ được tái sử dụng trong cùng build signature. Khi snapshot hoặc
 config đổi, runtime xét lại các tháng; hiện chưa chọn riêng dirty slice/window.
 Log `weather_silver_batch_started` và `weather_silver_batch_finished` ghi tháng,

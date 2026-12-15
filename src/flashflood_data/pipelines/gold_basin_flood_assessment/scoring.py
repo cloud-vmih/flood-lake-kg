@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from math import fsum, isfinite
 
+from flashflood_data.pipelines.gold_basin_flood_assessment.config import DryGapPolicy
+from flashflood_data.pipelines.gold_basin_flood_assessment.runoff import (
+    index_gfs_cycles,
+    is_gfs_runoff,
+    select_gfs_window,
+)
 from flashflood_data.pipelines.gold_basin_flood_assessment.storm import (
     HOUR,
     CurveNumberSelection,
@@ -207,16 +214,22 @@ def _score_window(
     target: datetime,
     window: int,
     *,
+    gfs_cycles: tuple,
     cn_evidence: dict,
     run_mode: str,
     rain_references: Mapping[int, dict] | None,
     as_of_time: datetime | None,
     moisture_enabled: bool,
+    include_threshold_profile: bool,
 ) -> dict:
     cn = cn_evidence["cn_ii"]
     ends = [target - offset * HOUR for offset in range(window - 1, -1, -1)]
     rain_refs = [rain_by_end.get(end) for end in ends]
-    runoff_refs = [runoff_by_end.get(end) for end in ends]
+    forecast = select_gfs_window(gfs_cycles, target, window)
+    runoff_refs = [
+        {key: _json_value(row[key]) for key in _REFERENCE_FIELDS if key in row}
+        for row in forecast
+    ] if forecast else [runoff_by_end.get(end) for end in ends]
     states = [storm[end] for end in ends]
     rain, rain_coverage = _summarize(
         [row["value"] if row else None for row in rain_refs], rain_refs
@@ -247,7 +260,9 @@ def _score_window(
         (state.evidence_since for state in states if state.evidence_since is not None),
         default=ends[0],
     )
-    warmup = [rain_by_end[end] for end in rain_hours if first_evidence <= end < ends[0]]
+    first_index = bisect_left(rain_hours, first_evidence)
+    last_index = bisect_left(rain_hours, ends[0], lo=first_index)
+    warmup = [rain_by_end[end] for end in rain_hours[first_index:last_index]]
     uses_pdir = any(ref and ref["source_id"] == "pdir_now" for ref in [*warmup, *rain_refs])
     if uses_pdir:
         reasons.append("PDIR_NOW_FALLBACK")
@@ -312,7 +327,9 @@ def _score_window(
                 if rain_p99 is not None
                 else {}
             ),
-            **({"storm_warmup": warmup} if run_mode == "operational" or uses_pdir else {}),
+            **({"storm_warmup": warmup}
+               if run_mode == "operational" or uses_pdir
+               or (include_threshold_profile and window == WINDOW_HOURS) else {}),
             "hours": [
                 {
                     "window_end": end.isoformat(),
@@ -347,6 +364,7 @@ def score_basin(
     *,
     dry_gap_hours: int,
     initial_abstraction_ratio: float,
+    dry_gap_policy: DryGapPolicy | None = None,
     run_mode: str = "retrospective",
     window_hours: tuple[int, ...] = (WINDOW_HOURS,),
     rain_references: Mapping[int, dict] | None = None,
@@ -354,6 +372,8 @@ def score_basin(
     moisture_enabled: bool = False,
     moisture_max_age_hours: int = 6,
     as_of_time: datetime | None = None,
+    include_threshold_profile: bool = False,
+    minimum_weather_coverage: float = 0.8,
 ) -> list[dict]:
     """Produce one result per requested UTC hour and accumulation window."""
     if not targets or any(not _utc_hour(target) for target in targets):
@@ -368,7 +388,14 @@ def score_basin(
         raise ValueError("assessment windows must be unique and selected from 1, 3 and 6 hours")
     if moisture_enabled and (type(moisture_max_age_hours) is not int or moisture_max_age_hours < 1):
         raise ValueError("maximum moisture age must be a positive number of hours")
-    weather, moisture = _weather_by_hour(rows)
+    observations, forecasts = [], []
+    for row in rows:
+        if not is_gfs_runoff(row):
+            observations.append(row)
+        elif run_mode == "operational" and as_of_time is not None and row["available_at"] <= as_of_time:
+            forecasts.append(row)
+    gfs_cycles = index_gfs_cycles(forecasts, minimum_weather_coverage)
+    weather, moisture = _weather_by_hour(observations)
     rain_by_end, runoff_by_end = weather[RAIN], weather[RUNOFF]
     cn_evidence = {
         "cn_ii": basin["cn_ii"],
@@ -399,6 +426,7 @@ def score_basin(
         cn_evidence=cn_evidence,
         dry_gap_hours=dry_gap_hours,
         initial_abstraction_ratio=initial_abstraction_ratio,
+        dry_gap_policy=dry_gap_policy if run_mode == "retrospective" else None,
         select_event_cn=select_event_cn if moisture_enabled else None,
     )
     rain_hours = sorted(rain_by_end)
@@ -411,11 +439,13 @@ def score_basin(
             storm,
             target,
             window,
+            gfs_cycles=gfs_cycles,
             cn_evidence=cn_evidence,
             run_mode=run_mode,
             rain_references=rain_references,
             as_of_time=as_of_time,
             moisture_enabled=moisture_enabled,
+            include_threshold_profile=include_threshold_profile,
         )
         for target in targets
         for window in window_hours

@@ -1,0 +1,102 @@
+{
+  "schema_version": "silver-flood-review-v1",
+  "unreported_windows": "unlabeled",
+  "episodes": [
+    {
+      "storm_id": "son-la-2025-07-26-27",
+      "first_target_local": "2025-07-26T20:00:00+07:00",
+      "last_target_local": "2025-07-27T06:00:00+07:00",
+      "target_window_role": "weather_screening_only",
+      "episode_source": "https://vanban.chinhphu.vn/?classid=2&docid=214730&pageid=27160",
+      "events": [
+        {
+          "flood_event_id": "237dca39c7631a038f581c9f9419fc525ce1b9e4a3732bf9f2c4012f147671b2",
+          "event_revision": 1,
+          "place": "Xã Sông Mã",
+          "review_status": "needs_flood_location_geometry",
+          "evidence": [
+            {
+              "source_url": "https://sonlatv.vn/mua-lu-gay-thiet-hai-nang-ne-tai-son-la-28947.html",
+              "reported_place": "Bản Mé Bon",
+              "observed_local_from": "2025-07-26T20:00:00+07:00",
+              "observed_local_to": null,
+              "time_role": "approximate_arrival",
+              "observed_type": "flash_flood",
+              "summary": "Nhân chứng tại bản mô tả lũ bắt đầu đổ về khoảng 20 giờ khi mưa lớn dần. Nguồn gọi đây là lũ quét."
+            },
+            {
+              "source_url": "https://sonlatv.vn/mua-lu-gay-thiet-hai-nang-ne-tai-son-la-28947.html",
+              "reported_place": "Đoạn đường tại bản Mé Bon",
+              "observed_local_from": "2025-07-26T21:30:00+07:00",
+              "observed_local_to": "2025-07-26T22:00:00+07:00",
+              "time_role": "reported_road_inundation",
+              "observed_type": "flash_flood",
+              "summary": "Cùng lời kể nêu nước tràn ra đường trong khoảng 21:30–22:00."
+            },
+            {
+              "source_url": "https://dantri.com.vn/doi-song/hanh-dong-dut-khoat-cua-nguoi-hung-o-son-la-cuu-nguoi-bi-nuoc-lu-cuon-20250728083942996.htm",
+              "reported_place": "Bản Mé Bon",
+              "observed_local_from": "2025-07-26T22:00:00+07:00",
+              "observed_local_to": null,
+              "time_role": "approximate_rescue_during_flood",
+              "observed_type": "flood",
+              "summary": "Nhân chứng khác kể hoạt động cứu người trong dòng lũ gần 22 giờ. Đây là mốc xác nhận lũ đang diễn ra."
+            }
+          ]
+        },
+        {
+          "flood_event_id": "6461f218d063ce397746dd0f182884036cdb2ef4199fd304132ba28101d4e327",
+          "event_revision": 1,
+          "place": "Xã Chiềng Sơ",
+          "review_status": "needs_flood_location_geometry",
+          "evidence": [
+            {
+              "source_url": "https://sonlatv.vn/huoi-sai-sau-con-lu-28997.html",
+              "reported_place": "Bản Huổi Sài",
+              "observed_local_from": "2025-07-26T21:00:00+07:00",
+              "observed_local_to": null,
+              "time_role": "reported_flood_present",
+              "observed_type": "flash_flood",
+              "summary": "Nhân chứng thấy nước lũ về nhiều lúc 21 giờ và người dân chạy lên điểm trường. Mốc này ghi nhận nước đã về."
+            },
+            {
+              "source_url": "https://vov.vn/xa-hoi/tim-thay-thi-the-nan-nhan-bi-lu-quet-cuon-troi-tai-xa-chieng-so-son-la-post1218317.vov",
+              "reported_place": "Khu vực bản Nà Cần 2 và sông Mã",
+              "observed_local_from": null,
+              "observed_local_to": null,
+              "time_role": "reported_night_to_early_morning",
+              "observed_type": "flash_flood",
+              "summary": "Nguồn ghi nhận lũ cuốn người đêm 26 đến rạng sáng 27/07. Điểm tìm thấy nạn nhân cách vị trí bị cuốn hơn 4 km, nên không dùng tọa độ điểm tìm thấy làm vị trí phát sinh lũ."
+            }
+          ]
+        },
+        {
+          "flood_event_id": "bbd9982681df3b6c97c77184036f70bf666ab8290b23ae63cfbb6bfc06880341",
+          "event_revision": 1,
+          "place": "Xã Sốp Cộp và vùng biên giới lân cận",
+          "review_status": "needs_local_flood_time_type_and_location",
+          "evidence": [
+            {
+              "source_url": "https://vanban.chinhphu.vn/?classid=2&docid=214730&pageid=27160",
+              "reported_place": "Xã Sốp Cộp trong danh sách nhiều xã",
+              "observed_local_from": null,
+              "observed_local_to": null,
+              "time_role": "regional_report_only",
+              "observed_type": null,
+              "summary": "Công điện xác nhận đợt mưa lớn, lũ quét và sạt lở trên phạm vi nhiều xã. Thông tin tổng hợp chưa tách loại và mốc lũ ở một điểm cụ thể của Sốp Cộp."
+            },
+            {
+              "source_url": "https://drvn.gov.vn/tin-tuc/hoat-dong-nganh-duong-bo/khan-truong-ung-pho-khac-phuc-hau-qua-con-bao-so-3-wipha-hang-tram-vi-tri-sat-lo-gay-ach-tac-tai-nghe-an.html",
+              "reported_place": "Quốc lộ 4G, Km95–Km113 qua Huổi Một và Sốp Cộp",
+              "observed_local_from": null,
+              "observed_local_to": null,
+              "time_role": "road_damage_report_on_morning_of_27_july",
+              "observed_type": "slope_failure",
+              "summary": "Cục Đường bộ xác nhận sạt lở taluy làm ách tắc sáng 27/07. Đây là bằng chứng thiệt hại giao thông."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

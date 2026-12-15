@@ -1,4 +1,6 @@
+import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 from shapely.geometry import LineString, box
 
@@ -49,3 +51,44 @@ def test_projection_keeps_both_basins_and_marks_uncovered_road_and_access():
     road = next(node for node in result.nodes.values() if node["node_type"] == "RoadEdgeNode")
     assert road["has_uncovered_length"] and road["uncovered_length_m"] == 5.0
     assert result.coverage["coverage_gaps"]["access_unsnapped"] == 1
+
+
+def test_graph_pins_terrain_used_as_input_to_selected_travel_profile(monkeypatch):
+    from flashflood_data.pipelines.knowledge_graph import runtime
+    from flashflood_data.shared.spark.models import PinnedSnapshot
+
+    terrain = "silver.road_edge_terrain"
+    travel = "silver.road_edge_travel_profile"
+    metadata = {
+        "silver_road_network": {
+            "basin_version": "basin-v1", "road_version": "road-v1", "routing_aoi_version": "aoi-v1",
+        },
+        "silver_river_crossings": {
+            "basin_version": "basin-v1", "routing_aoi_version": "aoi-v1", "river_version": "river-v1",
+        },
+        "silver_road_access_points": {"routing_aoi_version": "aoi-v1", "access_build_version": "a1"},
+        "silver_road_routing_profile": {"routing_profile_version": "travel-v1"},
+    }
+
+    def audited(_catalog, job, required, *, road_version):
+        snapshot_ids = {(travel, "output"): 41, (terrain, "input"): 57}
+        refs = {key: PinnedSnapshot(key[0], snapshot_ids.get(key, 10)) for key in required}
+        return {}, metadata.get(job, {}), refs
+
+    monkeypatch.setattr(runtime, "latest_audited_build", audited)
+    monkeypatch.setattr(runtime, "table", lambda _catalog, _name: SimpleNamespace(
+        snapshot_by_id=lambda _snapshot: SimpleNamespace(timestamp_ms=1767225600000),
+    ))
+    graph = runtime.GraphRuntime(None, None)
+    rows = {
+        "dim_basin": [{"basin_id": "4121027490"}],
+        "basin_edge": [{"topology_version": "topology-v1"}],
+        "dim_river_reach": [{"river_reach_id": "1"}],
+    }
+    monkeypatch.setattr(graph, "_read", lambda _pins, name, **_filters: rows[name])
+
+    plan = graph.plan()
+    assert plan["routing_profile_version"] == "travel-v1"
+    pins = json.loads(plan["input_snapshot_refs"])
+    assert pins[travel] == 41
+    assert pins[terrain] == 57

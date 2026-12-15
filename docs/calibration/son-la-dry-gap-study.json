@@ -1,0 +1,2044 @@
+{
+  "curve_number_snapshot": 6953583125825904357,
+  "basin_snapshot": 8428447966213941176,
+  "weather_snapshot": 3136145827116157398,
+  "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+  "basin_query": "\n    SELECT b.basin_id, b.basin_version, cn.cn_build_version, cn.coverage_fraction AS cn_coverage_fraction,\n        cn.quality_status AS cn_quality_status,\n        CASE WHEN cn.coverage_fraction BETWEEN 0.95 AND 1\n              AND cn.quality_status IN ('passed', 'warning')\n              AND cn.cn_ii > 0 AND cn.cn_ii <= 100 THEN cn.cn_ii END AS cn_ii\n    FROM lakehouse.silver.dim_basin FOR VERSION AS OF 8428447966213941176 b\n    LEFT JOIN lakehouse.silver.basin_curve_number FOR VERSION AS OF 6953583125825904357 cn\n        ON b.basin_id = cn.basin_id AND b.basin_version = cn.basin_version\n        AND cn.cn_build_version = '7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba'\n    WHERE b.basin_version = 'basin-0a49319fd6108824' AND b.hydrobasins_level = 12\n    ",
+  "basin_query_id": "20261209_110326_00011_8gup5",
+  "basins": 179,
+  "dry_gap_hours": 6,
+  "initial_abstraction_ratio": 0.2,
+  "policy_selection": "smallest rule reaching 95% of the largest gain in complete CURRENT 3h rows per development interval",
+  "selected_pilot_policy": {
+    "hourly_max_mm": 0.2,
+    "total_max_mm": 0.8
+  },
+  "development": {
+    "2020-08-06": {
+      "request": {
+        "start": "2020-08-06T06:00:00Z",
+        "end": "2020-08-06T17:00:00Z",
+        "as_of_time": "2026-12-09T09:56:06Z",
+        "warmup_start": "2020-08-04T06:00:00Z",
+        "run_mode": "retrospective",
+        "basin_version": "basin-0a49319fd6108824",
+        "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+        "basin_ids": null,
+        "weather_snapshot_id": 3136145827116157398,
+        "reference_set_id": null
+      },
+      "query_id": "20261209_110326_00012_8gup5",
+      "query": "\n    WITH ranked AS (\n      SELECT basin_id, variable, window_start, window_end, source_id, value, valid_coverage_fraction,\n        dense_rank() OVER (\n          PARTITION BY basin_id, variable, window_start\n          ORDER BY CASE WHEN (source_id, source_product) = ROW('gsmap', 'gauge_standard_v8') THEN 0 WHEN (source_id, source_product) = ROW('pdir_now', 'pdir_now_hourly') THEN 1 ELSE 2 END, available_at DESC\n        ) AS authority\n      FROM lakehouse.silver.basin_weather_value FOR VERSION AS OF 3136145827116157398\n      WHERE basin_version = 'basin-0a49319fd6108824'\n        AND ((variable = 'precipitation' AND ((source_id, source_product) = ROW('gsmap', 'gauge_standard_v8') OR ((source_id, source_product) = ROW('pdir_now', 'pdir_now_hourly') AND model_run_time IS NULL) OR (source_id, source_product) = ROW('era5_land', 'reanalysis-era5-land')))\n          OR (variable = 'surface_runoff' AND (source_id, source_product) = ROW('era5_land', 'reanalysis-era5-land')))\n        AND vertical_level = 'surface' AND unit = 'mm' AND value_kind = 'interval_sum'\n        AND window_start >= from_iso8601_timestamp('2020-08-04T06:00:00+00:00')\n        AND window_end < from_iso8601_timestamp('2020-08-06T17:00:00+00:00')\n        AND window_end = valid_time AND window_end = date_add('hour', 1, window_start)\n        AND window_start = date_trunc('hour', window_start)\n        AND available_at <= from_iso8601_timestamp('2026-12-09T09:56:06+00:00')\n        AND source_revision >= 0 AND valid_coverage_fraction BETWEEN 0.8 AND 1\n        AND is_finite(value) AND value >= 0\n    )\n    SELECT basin_id, variable, to_iso8601(at_timezone(window_start, 'UTC')) AS window_start,\n      to_iso8601(at_timezone(window_end, 'UTC')) AS window_end,\n      min(source_id) AS source_id, min(value) AS value,\n      min(valid_coverage_fraction) AS valid_coverage_fraction,\n      min(value) = max(value) AND min(valid_coverage_fraction) = max(valid_coverage_fraction) AS consistent\n    FROM ranked WHERE authority = 1\n    GROUP BY basin_id, variable, window_start, window_end\n    ",
+      "warmup": {
+        "source_basin_hours": {
+          "gsmap": 8413
+        },
+        "complete_warmup_windows": 7518,
+        "basins_with_complete_warmup_windows": 179,
+        "low_dry_gap_total_mm": 0.0,
+        "median_of_basin_minimum_gap_total_mm": 0.0,
+        "high_dry_gap_total_mm": 1.27355544442573,
+        "candidate_basin_lowest_total_gap": {
+          "min_total_gap_mm": 0.0,
+          "hourly_max_in_gap_mm": 0.0,
+          "end_utc": "2020-08-05T18:00:00+00:00"
+        }
+      },
+      "trials": [
+        {
+          "policy": null,
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1287,
+              "excess_and_runoff": 1287,
+              "positive_excess": 1123
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1287,
+              "excess_and_runoff": 1287,
+              "positive_excess": 1126
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1287,
+              "excess_and_runoff": 1287,
+              "positive_excess": 1126
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.01,
+            "total_max_mm": 0.04
+          },
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1364,
+              "excess_and_runoff": 1364,
+              "positive_excess": 1184
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1364,
+              "excess_and_runoff": 1364,
+              "positive_excess": 1189
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1364,
+              "excess_and_runoff": 1364,
+              "positive_excess": 1189
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.025,
+            "total_max_mm": 0.1
+          },
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1430,
+              "excess_and_runoff": 1430,
+              "positive_excess": 1235
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1430,
+              "excess_and_runoff": 1430,
+              "positive_excess": 1240
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1430,
+              "excess_and_runoff": 1430,
+              "positive_excess": 1240
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.05,
+            "total_max_mm": 0.2
+          },
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1463,
+              "excess_and_runoff": 1463,
+              "positive_excess": 1261
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1463,
+              "excess_and_runoff": 1463,
+              "positive_excess": 1266
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1463,
+              "excess_and_runoff": 1463,
+              "positive_excess": 1266
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.1,
+            "total_max_mm": 0.4
+          },
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1562,
+              "excess_and_runoff": 1562,
+              "positive_excess": 1340
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1562,
+              "excess_and_runoff": 1562,
+              "positive_excess": 1347
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1562,
+              "excess_and_runoff": 1562,
+              "positive_excess": 1347
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.2,
+            "total_max_mm": 0.8
+          },
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1760,
+              "excess_and_runoff": 1760,
+              "positive_excess": 1496
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1760,
+              "excess_and_runoff": 1760,
+              "positive_excess": 1504
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1760,
+              "excess_and_runoff": 1760,
+              "positive_excess": 1505
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        }
+      ]
+    },
+    "2021-08-24": {
+      "request": {
+        "start": "2021-08-24T19:00:00Z",
+        "end": "2021-08-25T06:00:00Z",
+        "as_of_time": "2026-12-09T09:56:06Z",
+        "warmup_start": "2021-08-22T19:00:00Z",
+        "run_mode": "retrospective",
+        "basin_version": "basin-0a49319fd6108824",
+        "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+        "basin_ids": null,
+        "weather_snapshot_id": 3136145827116157398,
+        "reference_set_id": null
+      },
+      "query_id": "20261209_110333_00013_8gup5",
+      "query": "\n    WITH ranked AS (\n      SELECT basin_id, variable, window_start, window_end, source_id, value, valid_coverage_fraction,\n        dense_rank() OVER (\n          PARTITION BY basin_id, variable, window_start\n          ORDER BY CASE WHEN (source_id, source_product) = ROW('gsmap', 'gauge_standard_v8') THEN 0 WHEN (source_id, source_product) = ROW('pdir_now', 'pdir_now_hourly') THEN 1 ELSE 2 END, available_at DESC\n        ) AS authority\n      FROM lakehouse.silver.basin_weather_value FOR VERSION AS OF 3136145827116157398\n      WHERE basin_version = 'basin-0a49319fd6108824'\n        AND ((variable = 'precipitation' AND ((source_id, source_product) = ROW('gsmap', 'gauge_standard_v8') OR ((source_id, source_product) = ROW('pdir_now', 'pdir_now_hourly') AND model_run_time IS NULL) OR (source_id, source_product) = ROW('era5_land', 'reanalysis-era5-land')))\n          OR (variable = 'surface_runoff' AND (source_id, source_product) = ROW('era5_land', 'reanalysis-era5-land')))\n        AND vertical_level = 'surface' AND unit = 'mm' AND value_kind = 'interval_sum'\n        AND window_start >= from_iso8601_timestamp('2021-08-22T19:00:00+00:00')\n        AND window_end < from_iso8601_timestamp('2021-08-25T06:00:00+00:00')\n        AND window_end = valid_time AND window_end = date_add('hour', 1, window_start)\n        AND window_start = date_trunc('hour', window_start)\n        AND available_at <= from_iso8601_timestamp('2026-12-09T09:56:06+00:00')\n        AND source_revision >= 0 AND valid_coverage_fraction BETWEEN 0.8 AND 1\n        AND is_finite(value) AND value >= 0\n    )\n    SELECT basin_id, variable, to_iso8601(at_timezone(window_start, 'UTC')) AS window_start,\n      to_iso8601(at_timezone(window_end, 'UTC')) AS window_end,\n      min(source_id) AS source_id, min(value) AS value,\n      min(valid_coverage_fraction) AS valid_coverage_fraction,\n      min(value) = max(value) AND min(valid_coverage_fraction) = max(valid_coverage_fraction) AS consistent\n    FROM ranked WHERE authority = 1\n    GROUP BY basin_id, variable, window_start, window_end\n    ",
+      "warmup": {
+        "source_basin_hours": {
+          "gsmap": 8366,
+          "era5_land": 47
+        },
+        "complete_warmup_windows": 7518,
+        "basins_with_complete_warmup_windows": 179,
+        "low_dry_gap_total_mm": 0.0,
+        "median_of_basin_minimum_gap_total_mm": 1.163769471524712,
+        "high_dry_gap_total_mm": 3.408033392703436,
+        "candidate_basin_lowest_total_gap": {
+          "min_total_gap_mm": 1.332892665973045,
+          "hourly_max_in_gap_mm": 0.24335785564044934,
+          "end_utc": "2021-08-23T13:00:00+00:00"
+        }
+      },
+      "trials": [
+        {
+          "policy": null,
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 640,
+              "excess_and_runoff": 640,
+              "positive_excess": 11
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 392,
+              "excess_and_runoff": 392,
+              "positive_excess": 11
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 206,
+              "excess_and_runoff": 206,
+              "positive_excess": 11
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.01,
+            "total_max_mm": 0.04
+          },
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 677,
+              "excess_and_runoff": 677,
+              "positive_excess": 11
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 426,
+              "excess_and_runoff": 426,
+              "positive_excess": 11
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 232,
+              "excess_and_runoff": 232,
+              "positive_excess": 11
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.025,
+            "total_max_mm": 0.1
+          },
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 712,
+              "excess_and_runoff": 712,
+              "positive_excess": 11
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 464,
+              "excess_and_runoff": 464,
+              "positive_excess": 11
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 271,
+              "excess_and_runoff": 271,
+              "positive_excess": 11
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.05,
+            "total_max_mm": 0.2
+          },
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 759,
+              "excess_and_runoff": 759,
+              "positive_excess": 11
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 510,
+              "excess_and_runoff": 510,
+              "positive_excess": 11
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 308,
+              "excess_and_runoff": 308,
+              "positive_excess": 11
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.1,
+            "total_max_mm": 0.4
+          },
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 814,
+              "excess_and_runoff": 814,
+              "positive_excess": 14
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 569,
+              "excess_and_runoff": 569,
+              "positive_excess": 18
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 364,
+              "excess_and_runoff": 364,
+              "positive_excess": 24
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.2,
+            "total_max_mm": 0.8
+          },
+          "by_window": {
+            "1": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 1073,
+              "excess_and_runoff": 1073,
+              "positive_excess": 56
+            },
+            "3": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 863,
+              "excess_and_runoff": 863,
+              "positive_excess": 84
+            },
+            "6": {
+              "rows": 1969,
+              "rain": 1969,
+              "runoff": 1969,
+              "excess": 659,
+              "excess_and_runoff": 659,
+              "positive_excess": 126
+            }
+          },
+          "basins_with_multiple_events_in_targets": 1,
+          "candidate_basin_rows": []
+        }
+      ]
+    },
+    "2022-06-24": {
+      "request": {
+        "start": "2022-06-24T00:00:00Z",
+        "end": "2022-06-24T06:00:00Z",
+        "as_of_time": "2026-12-09T09:56:06Z",
+        "warmup_start": "2022-06-22T00:00:00Z",
+        "run_mode": "retrospective",
+        "basin_version": "basin-0a49319fd6108824",
+        "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+        "basin_ids": null,
+        "weather_snapshot_id": 3136145827116157398,
+        "reference_set_id": null
+      },
+      "query_id": "20261209_110337_00014_8gup5",
+      "query": "\n    WITH ranked AS (\n      SELECT basin_id, variable, window_start, window_end, source_id, value, valid_coverage_fraction,\n        dense_rank() OVER (\n          PARTITION BY basin_id, variable, window_start\n          ORDER BY CASE WHEN (source_id, source_product) = ROW('gsmap', 'gauge_standard_v8') THEN 0 WHEN (source_id, source_product) = ROW('pdir_now', 'pdir_now_hourly') THEN 1 ELSE 2 END, available_at DESC\n        ) AS authority\n      FROM lakehouse.silver.basin_weather_value FOR VERSION AS OF 3136145827116157398\n      WHERE basin_version = 'basin-0a49319fd6108824'\n        AND ((variable = 'precipitation' AND ((source_id, source_product) = ROW('gsmap', 'gauge_standard_v8') OR ((source_id, source_product) = ROW('pdir_now', 'pdir_now_hourly') AND model_run_time IS NULL) OR (source_id, source_product) = ROW('era5_land', 'reanalysis-era5-land')))\n          OR (variable = 'surface_runoff' AND (source_id, source_product) = ROW('era5_land', 'reanalysis-era5-land')))\n        AND vertical_level = 'surface' AND unit = 'mm' AND value_kind = 'interval_sum'\n        AND window_start >= from_iso8601_timestamp('2022-06-22T00:00:00+00:00')\n        AND window_end < from_iso8601_timestamp('2022-06-24T06:00:00+00:00')\n        AND window_end = valid_time AND window_end = date_add('hour', 1, window_start)\n        AND window_start = date_trunc('hour', window_start)\n        AND available_at <= from_iso8601_timestamp('2026-12-09T09:56:06+00:00')\n        AND source_revision >= 0 AND valid_coverage_fraction BETWEEN 0.8 AND 1\n        AND is_finite(value) AND value >= 0\n    )\n    SELECT basin_id, variable, to_iso8601(at_timezone(window_start, 'UTC')) AS window_start,\n      to_iso8601(at_timezone(window_end, 'UTC')) AS window_end,\n      min(source_id) AS source_id, min(value) AS value,\n      min(valid_coverage_fraction) AS valid_coverage_fraction,\n      min(value) = max(value) AND min(valid_coverage_fraction) = max(valid_coverage_fraction) AS consistent\n    FROM ranked WHERE authority = 1\n    GROUP BY basin_id, variable, window_start, window_end\n    ",
+      "warmup": {
+        "source_basin_hours": {
+          "gsmap": 8366,
+          "era5_land": 46
+        },
+        "complete_warmup_windows": 7512,
+        "basins_with_complete_warmup_windows": 179,
+        "low_dry_gap_total_mm": 0.0,
+        "median_of_basin_minimum_gap_total_mm": 0.0,
+        "high_dry_gap_total_mm": 0.0003580749420088087,
+        "candidate_basin_lowest_total_gap": {
+          "min_total_gap_mm": 0.0,
+          "hourly_max_in_gap_mm": 0.0,
+          "end_utc": "2022-06-23T11:00:00+00:00"
+        }
+      },
+      "trials": [
+        {
+          "policy": null,
+          "by_window": {
+            "1": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1062,
+              "excess_and_runoff": 1062,
+              "positive_excess": 0
+            },
+            "3": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1062,
+              "excess_and_runoff": 1062,
+              "positive_excess": 0
+            },
+            "6": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1062,
+              "excess_and_runoff": 1062,
+              "positive_excess": 0
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.01,
+            "total_max_mm": 0.04
+          },
+          "by_window": {
+            "1": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            },
+            "3": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            },
+            "6": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.025,
+            "total_max_mm": 0.1
+          },
+          "by_window": {
+            "1": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            },
+            "3": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            },
+            "6": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.05,
+            "total_max_mm": 0.2
+          },
+          "by_window": {
+            "1": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            },
+            "3": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            },
+            "6": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            }
+          },
+          "basins_with_multiple_events_in_targets": 1,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.1,
+            "total_max_mm": 0.4
+          },
+          "by_window": {
+            "1": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            },
+            "3": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            },
+            "6": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        },
+        {
+          "policy": {
+            "hourly_max_mm": 0.2,
+            "total_max_mm": 0.8
+          },
+          "by_window": {
+            "1": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            },
+            "3": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            },
+            "6": {
+              "rows": 1074,
+              "rain": 1074,
+              "runoff": 1074,
+              "excess": 1068,
+              "excess_and_runoff": 1068,
+              "positive_excess": 0
+            }
+          },
+          "basins_with_multiple_events_in_targets": 0,
+          "candidate_basin_rows": []
+        }
+      ]
+    }
+  },
+  "holdout": {
+    "request": {
+      "start": "2025-07-26T13:00:00Z",
+      "end": "2025-07-27T00:00:00Z",
+      "as_of_time": "2026-12-09T09:56:06Z",
+      "warmup_start": "2025-07-24T13:00:00Z",
+      "run_mode": "retrospective",
+      "basin_version": "basin-0a49319fd6108824",
+      "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+      "basin_ids": null,
+      "weather_snapshot_id": 3136145827116157398,
+      "reference_set_id": null
+    },
+    "query_id": "20261209_110342_00015_8gup5",
+    "query": "\n    WITH ranked AS (\n      SELECT basin_id, variable, window_start, window_end, source_id, value, valid_coverage_fraction,\n        dense_rank() OVER (\n          PARTITION BY basin_id, variable, window_start\n          ORDER BY CASE WHEN (source_id, source_product) = ROW('gsmap', 'gauge_standard_v8') THEN 0 WHEN (source_id, source_product) = ROW('pdir_now', 'pdir_now_hourly') THEN 1 ELSE 2 END, available_at DESC\n        ) AS authority\n      FROM lakehouse.silver.basin_weather_value FOR VERSION AS OF 3136145827116157398\n      WHERE basin_version = 'basin-0a49319fd6108824'\n        AND ((variable = 'precipitation' AND ((source_id, source_product) = ROW('gsmap', 'gauge_standard_v8') OR ((source_id, source_product) = ROW('pdir_now', 'pdir_now_hourly') AND model_run_time IS NULL) OR (source_id, source_product) = ROW('era5_land', 'reanalysis-era5-land')))\n          OR (variable = 'surface_runoff' AND (source_id, source_product) = ROW('era5_land', 'reanalysis-era5-land')))\n        AND vertical_level = 'surface' AND unit = 'mm' AND value_kind = 'interval_sum'\n        AND window_start >= from_iso8601_timestamp('2025-07-24T13:00:00+00:00')\n        AND window_end < from_iso8601_timestamp('2025-07-27T00:00:00+00:00')\n        AND window_end = valid_time AND window_end = date_add('hour', 1, window_start)\n        AND window_start = date_trunc('hour', window_start)\n        AND available_at <= from_iso8601_timestamp('2026-12-09T09:56:06+00:00')\n        AND source_revision >= 0 AND valid_coverage_fraction BETWEEN 0.8 AND 1\n        AND is_finite(value) AND value >= 0\n    )\n    SELECT basin_id, variable, to_iso8601(at_timezone(window_start, 'UTC')) AS window_start,\n      to_iso8601(at_timezone(window_end, 'UTC')) AS window_end,\n      min(source_id) AS source_id, min(value) AS value,\n      min(valid_coverage_fraction) AS valid_coverage_fraction,\n      min(value) = max(value) AND min(valid_coverage_fraction) = max(valid_coverage_fraction) AS consistent\n    FROM ranked WHERE authority = 1\n    GROUP BY basin_id, variable, window_start, window_end\n    ",
+    "warmup": {
+      "source_basin_hours": {
+        "era5_land": 8413
+      },
+      "complete_warmup_windows": 7518,
+      "basins_with_complete_warmup_windows": 179,
+      "low_dry_gap_total_mm": 0.1552890406045238,
+      "median_of_basin_minimum_gap_total_mm": 0.7963625093247517,
+      "high_dry_gap_total_mm": 4.241738208824791,
+      "candidate_basin_lowest_total_gap": {
+        "min_total_gap_mm": 0.9165644716406802,
+        "hourly_max_in_gap_mm": 0.2343580130508779,
+        "end_utc": "2025-07-25T13:00:00+00:00"
+      }
+    },
+    "candidate_basin_id": "4121027490",
+    "trials": [
+      {
+        "policy": null,
+        "by_window": {
+          "1": {
+            "rows": 1969,
+            "rain": 1969,
+            "runoff": 1969,
+            "excess": 0,
+            "excess_and_runoff": 0,
+            "positive_excess": 0
+          },
+          "3": {
+            "rows": 1969,
+            "rain": 1969,
+            "runoff": 1969,
+            "excess": 0,
+            "excess_and_runoff": 0,
+            "positive_excess": 0
+          },
+          "6": {
+            "rows": 1969,
+            "rain": 1969,
+            "runoff": 1969,
+            "excess": 0,
+            "excess_and_runoff": 0,
+            "positive_excess": 0
+          }
+        },
+        "basins_with_multiple_events_in_targets": 0,
+        "candidate_basin_rows": [
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T13:00:00+00:00",
+            "rainfall_mm": 0.7882364901467495,
+            "excess_mm": null,
+            "runoff_mm": 0.09507862215743836,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T13:00:00+00:00",
+            "rainfall_mm": 1.3734073908528668,
+            "excess_mm": null,
+            "runoff_mm": 0.1485243659558093,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T13:00:00+00:00",
+            "rainfall_mm": 5.223513745498047,
+            "excess_mm": null,
+            "runoff_mm": 0.6389181851831724,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T14:00:00+00:00",
+            "rainfall_mm": 0.521393936137995,
+            "excess_mm": null,
+            "runoff_mm": 0.06268827455182845,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T14:00:00+00:00",
+            "rainfall_mm": 1.6485529233793708,
+            "excess_mm": null,
+            "runoff_mm": 0.1901216930943958,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T14:00:00+00:00",
+            "rainfall_mm": 4.7377023472116315,
+            "excess_mm": null,
+            "runoff_mm": 0.6011979998382874,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T15:00:00+00:00",
+            "rainfall_mm": 0.45493049613174835,
+            "excess_mm": null,
+            "runoff_mm": 0.05457381634172504,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T15:00:00+00:00",
+            "rainfall_mm": 1.7645609224164929,
+            "excess_mm": null,
+            "runoff_mm": 0.21234071305099184,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T15:00:00+00:00",
+            "rainfall_mm": 4.156509743495892,
+            "excess_mm": null,
+            "runoff_mm": 0.5558260170655341,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T16:00:00+00:00",
+            "rainfall_mm": 0.8668659125542716,
+            "excess_mm": null,
+            "runoff_mm": 0.1073095043812329,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T16:00:00+00:00",
+            "rainfall_mm": 1.843190344824015,
+            "excess_mm": null,
+            "runoff_mm": 0.2245715952747864,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T16:00:00+00:00",
+            "rainfall_mm": 3.216597735676882,
+            "excess_mm": null,
+            "runoff_mm": 0.37309596123059574,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T17:00:00+00:00",
+            "rainfall_mm": 1.1197894870795644,
+            "excess_mm": null,
+            "runoff_mm": 0.1456162880859829,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T17:00:00+00:00",
+            "rainfall_mm": 2.4415858957655843,
+            "excess_mm": null,
+            "runoff_mm": 0.30749960880894084,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T17:00:00+00:00",
+            "rainfall_mm": 4.090138819144955,
+            "excess_mm": null,
+            "runoff_mm": 0.49762130190333664,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T18:00:00+00:00",
+            "rainfall_mm": 1.2911530770434985,
+            "excess_mm": null,
+            "runoff_mm": 0.18934245601534808,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T18:00:00+00:00",
+            "rainfall_mm": 3.2778084766773343,
+            "excess_mm": null,
+            "runoff_mm": 0.44226824848256385,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T18:00:00+00:00",
+            "rainfall_mm": 5.042369399093827,
+            "excess_mm": null,
+            "runoff_mm": 0.6546089615335557,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T19:00:00+00:00",
+            "rainfall_mm": 10.234876077122172,
+            "excess_mm": null,
+            "runoff_mm": 6.217019107618847,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T19:00:00+00:00",
+            "rainfall_mm": 12.645818641245235,
+            "excess_mm": null,
+            "runoff_mm": 6.551977851720178,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T19:00:00+00:00",
+            "rainfall_mm": 14.48900898606925,
+            "excess_mm": null,
+            "runoff_mm": 6.776549446994964,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T20:00:00+00:00",
+            "rainfall_mm": 9.979159266649631,
+            "excess_mm": null,
+            "runoff_mm": 4.980562619484403,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T20:00:00+00:00",
+            "rainfall_mm": 21.5051884208153,
+            "excess_mm": null,
+            "runoff_mm": 11.386924183118598,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T20:00:00+00:00",
+            "rainfall_mm": 23.946774316580886,
+            "excess_mm": null,
+            "runoff_mm": 11.69442379192754,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T21:00:00+00:00",
+            "rainfall_mm": 9.101097064236772,
+            "excess_mm": null,
+            "runoff_mm": 3.438691022910482,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T21:00:00+00:00",
+            "rainfall_mm": 29.315132408008573,
+            "excess_mm": null,
+            "runoff_mm": 14.636272750013731,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T21:00:00+00:00",
+            "rainfall_mm": 32.59294088468591,
+            "excess_mm": null,
+            "runoff_mm": 15.078540998496296,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T22:00:00+00:00",
+            "rainfall_mm": 7.117384422926255,
+            "excess_mm": null,
+            "runoff_mm": 1.681401030498321,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T22:00:00+00:00",
+            "rainfall_mm": 26.197640753812657,
+            "excess_mm": null,
+            "runoff_mm": 10.100654672893207,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T22:00:00+00:00",
+            "rainfall_mm": 38.84345939505789,
+            "excess_mm": null,
+            "runoff_mm": 16.652632524613384,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T23:00:00+00:00",
+            "rainfall_mm": 5.303992418923296,
+            "excess_mm": null,
+            "runoff_mm": 1.9154735194212618,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T23:00:00+00:00",
+            "rainfall_mm": 21.522473906086322,
+            "excess_mm": null,
+            "runoff_mm": 7.035565572830064,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T23:00:00+00:00",
+            "rainfall_mm": 43.02766232690163,
+            "excess_mm": null,
+            "runoff_mm": 18.422489755948664,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          }
+        ]
+      },
+      {
+        "policy": {
+          "hourly_max_mm": 0.2,
+          "total_max_mm": 0.8
+        },
+        "by_window": {
+          "1": {
+            "rows": 1969,
+            "rain": 1969,
+            "runoff": 1969,
+            "excess": 795,
+            "excess_and_runoff": 795,
+            "positive_excess": 483
+          },
+          "3": {
+            "rows": 1969,
+            "rain": 1969,
+            "runoff": 1969,
+            "excess": 735,
+            "excess_and_runoff": 735,
+            "positive_excess": 509
+          },
+          "6": {
+            "rows": 1969,
+            "rain": 1969,
+            "runoff": 1969,
+            "excess": 649,
+            "excess_and_runoff": 649,
+            "positive_excess": 548
+          }
+        },
+        "basins_with_multiple_events_in_targets": 6,
+        "candidate_basin_rows": [
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T13:00:00+00:00",
+            "rainfall_mm": 0.7882364901467495,
+            "excess_mm": null,
+            "runoff_mm": 0.09507862215743836,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T13:00:00+00:00",
+            "rainfall_mm": 1.3734073908528668,
+            "excess_mm": null,
+            "runoff_mm": 0.1485243659558093,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T13:00:00+00:00",
+            "rainfall_mm": 5.223513745498047,
+            "excess_mm": null,
+            "runoff_mm": 0.6389181851831724,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T14:00:00+00:00",
+            "rainfall_mm": 0.521393936137995,
+            "excess_mm": null,
+            "runoff_mm": 0.06268827455182845,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T14:00:00+00:00",
+            "rainfall_mm": 1.6485529233793708,
+            "excess_mm": null,
+            "runoff_mm": 0.1901216930943958,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T14:00:00+00:00",
+            "rainfall_mm": 4.7377023472116315,
+            "excess_mm": null,
+            "runoff_mm": 0.6011979998382874,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T15:00:00+00:00",
+            "rainfall_mm": 0.45493049613174835,
+            "excess_mm": null,
+            "runoff_mm": 0.05457381634172504,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T15:00:00+00:00",
+            "rainfall_mm": 1.7645609224164929,
+            "excess_mm": null,
+            "runoff_mm": 0.21234071305099184,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T15:00:00+00:00",
+            "rainfall_mm": 4.156509743495892,
+            "excess_mm": null,
+            "runoff_mm": 0.5558260170655341,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T16:00:00+00:00",
+            "rainfall_mm": 0.8668659125542716,
+            "excess_mm": null,
+            "runoff_mm": 0.1073095043812329,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T16:00:00+00:00",
+            "rainfall_mm": 1.843190344824015,
+            "excess_mm": null,
+            "runoff_mm": 0.2245715952747864,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T16:00:00+00:00",
+            "rainfall_mm": 3.216597735676882,
+            "excess_mm": null,
+            "runoff_mm": 0.37309596123059574,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T17:00:00+00:00",
+            "rainfall_mm": 1.1197894870795644,
+            "excess_mm": null,
+            "runoff_mm": 0.1456162880859829,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T17:00:00+00:00",
+            "rainfall_mm": 2.4415858957655843,
+            "excess_mm": null,
+            "runoff_mm": 0.30749960880894084,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T17:00:00+00:00",
+            "rainfall_mm": 4.090138819144955,
+            "excess_mm": null,
+            "runoff_mm": 0.49762130190333664,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T18:00:00+00:00",
+            "rainfall_mm": 1.2911530770434985,
+            "excess_mm": null,
+            "runoff_mm": 0.18934245601534808,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T18:00:00+00:00",
+            "rainfall_mm": 3.2778084766773343,
+            "excess_mm": null,
+            "runoff_mm": 0.44226824848256385,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T18:00:00+00:00",
+            "rainfall_mm": 5.042369399093827,
+            "excess_mm": null,
+            "runoff_mm": 0.6546089615335557,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T19:00:00+00:00",
+            "rainfall_mm": 10.234876077122172,
+            "excess_mm": null,
+            "runoff_mm": 6.217019107618847,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T19:00:00+00:00",
+            "rainfall_mm": 12.645818641245235,
+            "excess_mm": null,
+            "runoff_mm": 6.551977851720178,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T19:00:00+00:00",
+            "rainfall_mm": 14.48900898606925,
+            "excess_mm": null,
+            "runoff_mm": 6.776549446994964,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T20:00:00+00:00",
+            "rainfall_mm": 9.979159266649631,
+            "excess_mm": null,
+            "runoff_mm": 4.980562619484403,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T20:00:00+00:00",
+            "rainfall_mm": 21.5051884208153,
+            "excess_mm": null,
+            "runoff_mm": 11.386924183118598,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T20:00:00+00:00",
+            "rainfall_mm": 23.946774316580886,
+            "excess_mm": null,
+            "runoff_mm": 11.69442379192754,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T21:00:00+00:00",
+            "rainfall_mm": 9.101097064236772,
+            "excess_mm": null,
+            "runoff_mm": 3.438691022910482,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T21:00:00+00:00",
+            "rainfall_mm": 29.315132408008573,
+            "excess_mm": null,
+            "runoff_mm": 14.636272750013731,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T21:00:00+00:00",
+            "rainfall_mm": 32.59294088468591,
+            "excess_mm": null,
+            "runoff_mm": 15.078540998496296,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T22:00:00+00:00",
+            "rainfall_mm": 7.117384422926255,
+            "excess_mm": null,
+            "runoff_mm": 1.681401030498321,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T22:00:00+00:00",
+            "rainfall_mm": 26.197640753812657,
+            "excess_mm": null,
+            "runoff_mm": 10.100654672893207,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T22:00:00+00:00",
+            "rainfall_mm": 38.84345939505789,
+            "excess_mm": null,
+            "runoff_mm": 16.652632524613384,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 1,
+            "target_utc": "2025-07-26T23:00:00+00:00",
+            "rainfall_mm": 5.303992418923296,
+            "excess_mm": null,
+            "runoff_mm": 1.9154735194212618,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 3,
+            "target_utc": "2025-07-26T23:00:00+00:00",
+            "rainfall_mm": 21.522473906086322,
+            "excess_mm": null,
+            "runoff_mm": 7.035565572830064,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          },
+          {
+            "window_hours": 6,
+            "target_utc": "2025-07-26T23:00:00+00:00",
+            "rainfall_mm": 43.02766232690163,
+            "excess_mm": null,
+            "runoff_mm": 18.422489755948664,
+            "rain_event_id": null,
+            "reason_codes": [
+              "EXCESS_WINDOW_INCOMPLETE",
+              "STORM_WARMUP_UNCONFIRMED"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "extended_warmup_diagnostic": {
+    "request": {
+      "start": "2025-07-26T13:00:00Z",
+      "end": "2025-07-27T00:00:00Z",
+      "as_of_time": "2026-12-09T09:56:06Z",
+      "warmup_start": "2025-07-19T13:00:00Z",
+      "run_mode": "retrospective",
+      "basin_version": "basin-0a49319fd6108824",
+      "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+      "basin_ids": null,
+      "weather_snapshot_id": 3136145827116157398,
+      "reference_set_id": null
+    },
+    "query_id": "20261209_110343_00016_8gup5",
+    "query": "\n    WITH ranked AS (\n      SELECT basin_id, variable, window_start, window_end, source_id, value, valid_coverage_fraction,\n        dense_rank() OVER (\n          PARTITION BY basin_id, variable, window_start\n          ORDER BY CASE WHEN (source_id, source_product) = ROW('gsmap', 'gauge_standard_v8') THEN 0 WHEN (source_id, source_product) = ROW('pdir_now', 'pdir_now_hourly') THEN 1 ELSE 2 END, available_at DESC\n        ) AS authority\n      FROM lakehouse.silver.basin_weather_value FOR VERSION AS OF 3136145827116157398\n      WHERE basin_version = 'basin-0a49319fd6108824'\n        AND ((variable = 'precipitation' AND ((source_id, source_product) = ROW('gsmap', 'gauge_standard_v8') OR ((source_id, source_product) = ROW('pdir_now', 'pdir_now_hourly') AND model_run_time IS NULL) OR (source_id, source_product) = ROW('era5_land', 'reanalysis-era5-land')))\n          OR (variable = 'surface_runoff' AND (source_id, source_product) = ROW('era5_land', 'reanalysis-era5-land')))\n        AND vertical_level = 'surface' AND unit = 'mm' AND value_kind = 'interval_sum'\n        AND window_start >= from_iso8601_timestamp('2025-07-19T13:00:00+00:00')\n        AND window_end < from_iso8601_timestamp('2025-07-27T00:00:00+00:00')\n        AND window_end = valid_time AND window_end = date_add('hour', 1, window_start)\n        AND window_start = date_trunc('hour', window_start)\n        AND available_at <= from_iso8601_timestamp('2026-12-09T09:56:06+00:00')\n        AND source_revision >= 0 AND valid_coverage_fraction BETWEEN 0.8 AND 1\n        AND is_finite(value) AND value >= 0\n    )\n    SELECT basin_id, variable, to_iso8601(at_timezone(window_start, 'UTC')) AS window_start,\n      to_iso8601(at_timezone(window_end, 'UTC')) AS window_end,\n      min(source_id) AS source_id, min(value) AS value,\n      min(valid_coverage_fraction) AS valid_coverage_fraction,\n      min(value) = max(value) AND min(valid_coverage_fraction) = max(valid_coverage_fraction) AS consistent\n    FROM ranked WHERE authority = 1\n    GROUP BY basin_id, variable, window_start, window_end\n    ",
+    "warmup": {
+      "source_basin_hours": {
+        "era5_land": 29885
+      },
+      "complete_warmup_windows": 28950,
+      "basins_with_complete_warmup_windows": 179,
+      "low_dry_gap_total_mm": 0.00029946066841392976,
+      "median_of_basin_minimum_gap_total_mm": 0.06676692945049321,
+      "high_dry_gap_total_mm": 0.9385069230155382,
+      "candidate_basin_lowest_total_gap": {
+        "min_total_gap_mm": 0.029245243407854345,
+        "hourly_max_in_gap_mm": 0.018419080023799075,
+        "end_utc": "2025-07-23T18:00:00+00:00"
+      }
+    },
+    "trial": {
+      "policy": {
+        "hourly_max_mm": 0.2,
+        "total_max_mm": 0.8
+      },
+      "by_window": {
+        "1": {
+          "rows": 1969,
+          "rain": 1969,
+          "runoff": 1969,
+          "excess": 1881,
+          "excess_and_runoff": 1881,
+          "positive_excess": 1569
+        },
+        "3": {
+          "rows": 1969,
+          "rain": 1969,
+          "runoff": 1969,
+          "excess": 1871,
+          "excess_and_runoff": 1871,
+          "positive_excess": 1645
+        },
+        "6": {
+          "rows": 1969,
+          "rain": 1969,
+          "runoff": 1969,
+          "excess": 1856,
+          "excess_and_runoff": 1856,
+          "positive_excess": 1755
+        }
+      },
+      "basins_with_multiple_events_in_targets": 12,
+      "candidate_basin_rows": [
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T13:00:00+00:00",
+          "rainfall_mm": 0.7882364901467495,
+          "excess_mm": 0.5370339014796279,
+          "runoff_mm": 0.09507862215743836,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T13:00:00+00:00",
+          "rainfall_mm": 1.3734073908528668,
+          "excess_mm": 0.9338000252084839,
+          "runoff_mm": 0.1485243659558093,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T13:00:00+00:00",
+          "rainfall_mm": 5.223513745498047,
+          "excess_mm": 3.501933134878886,
+          "runoff_mm": 0.6389181851831724,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T14:00:00+00:00",
+          "rainfall_mm": 0.521393936137995,
+          "excess_mm": 0.35683723454489424,
+          "runoff_mm": 0.06268827455182845,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T14:00:00+00:00",
+          "rainfall_mm": 1.6485529233793708,
+          "excess_mm": 1.1238730728232191,
+          "runoff_mm": 0.1901216930943958,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T14:00:00+00:00",
+          "rainfall_mm": 4.7377023472116315,
+          "excess_mm": 3.194226395984469,
+          "runoff_mm": 0.6011979998382874,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T15:00:00+00:00",
+          "rainfall_mm": 0.45493049613174835,
+          "excess_mm": 0.3123813558729083,
+          "runoff_mm": 0.05457381634172504,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T15:00:00+00:00",
+          "rainfall_mm": 1.7645609224164929,
+          "excess_mm": 1.2062524918974304,
+          "runoff_mm": 0.21234071305099184,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T15:00:00+00:00",
+          "rainfall_mm": 4.156509743495892,
+          "excess_mm": 2.8175191331544163,
+          "runoff_mm": 0.5558260170655341,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T16:00:00+00:00",
+          "rainfall_mm": 0.8668659125542716,
+          "excess_mm": 0.5978639465314188,
+          "runoff_mm": 0.1073095043812329,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T16:00:00+00:00",
+          "rainfall_mm": 1.843190344824015,
+          "excess_mm": 1.2670825369492213,
+          "runoff_mm": 0.2245715952747864,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T16:00:00+00:00",
+          "rainfall_mm": 3.216597735676882,
+          "excess_mm": 2.2008825621577053,
+          "runoff_mm": 0.37309596123059574,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T17:00:00+00:00",
+          "rainfall_mm": 1.1197894870795644,
+          "excess_mm": 0.7773060157717175,
+          "runoff_mm": 0.1456162880859829,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T17:00:00+00:00",
+          "rainfall_mm": 2.4415858957655843,
+          "excess_mm": 1.6875513181760446,
+          "runoff_mm": 0.30749960880894084,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T17:00:00+00:00",
+          "rainfall_mm": 4.090138819144955,
+          "excess_mm": 2.811424390999264,
+          "runoff_mm": 0.49762130190333664,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T18:00:00+00:00",
+          "rainfall_mm": 1.2911530770434985,
+          "excess_mm": 0.903096692434783,
+          "runoff_mm": 0.18934245601534808,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T18:00:00+00:00",
+          "rainfall_mm": 3.2778084766773343,
+          "excess_mm": 2.2782666547379193,
+          "runoff_mm": 0.44226824848256385,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T18:00:00+00:00",
+          "rainfall_mm": 5.042369399093827,
+          "excess_mm": 3.48451914663535,
+          "runoff_mm": 0.6546089615335557,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T19:00:00+00:00",
+          "rainfall_mm": 10.234876077122172,
+          "excess_mm": 7.3959926508263685,
+          "runoff_mm": 6.217019107618847,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T19:00:00+00:00",
+          "rainfall_mm": 12.645818641245235,
+          "excess_mm": 9.076395359032869,
+          "runoff_mm": 6.551977851720178,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T19:00:00+00:00",
+          "rainfall_mm": 14.48900898606925,
+          "excess_mm": 10.34347789598209,
+          "runoff_mm": 6.776549446994964,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T20:00:00+00:00",
+          "rainfall_mm": 9.979159266649631,
+          "excess_mm": 7.562117437067293,
+          "runoff_mm": 4.980562619484403,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T20:00:00+00:00",
+          "rainfall_mm": 21.5051884208153,
+          "excess_mm": 15.861206780328445,
+          "runoff_mm": 11.386924183118598,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T20:00:00+00:00",
+          "rainfall_mm": 23.946774316580886,
+          "excess_mm": 17.54875809850449,
+          "runoff_mm": 11.69442379192754,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T21:00:00+00:00",
+          "rainfall_mm": 9.101097064236772,
+          "excess_mm": 7.146273933445279,
+          "runoff_mm": 3.438691022910482,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T21:00:00+00:00",
+          "rainfall_mm": 29.315132408008573,
+          "excess_mm": 22.10438402133894,
+          "runoff_mm": 14.636272750013731,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T21:00:00+00:00",
+          "rainfall_mm": 32.59294088468591,
+          "excess_mm": 24.38265067607686,
+          "runoff_mm": 15.078540998496296,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T22:00:00+00:00",
+          "rainfall_mm": 7.117384422926255,
+          "excess_mm": 5.729786102352342,
+          "runoff_mm": 1.681401030498321,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T22:00:00+00:00",
+          "rainfall_mm": 26.197640753812657,
+          "excess_mm": 20.438177472864915,
+          "runoff_mm": 10.100654672893207,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T22:00:00+00:00",
+          "rainfall_mm": 38.84345939505789,
+          "excess_mm": 29.514572831897784,
+          "runoff_mm": 16.652632524613384,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 1,
+          "target_utc": "2025-07-26T23:00:00+00:00",
+          "rainfall_mm": 5.303992418923296,
+          "excess_mm": 4.3409075640409895,
+          "runoff_mm": 1.9154735194212618,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 3,
+          "target_utc": "2025-07-26T23:00:00+00:00",
+          "rainfall_mm": 21.522473906086322,
+          "excess_mm": 17.21696759983861,
+          "runoff_mm": 7.035565572830064,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        },
+        {
+          "window_hours": 6,
+          "target_utc": "2025-07-26T23:00:00+00:00",
+          "rainfall_mm": 43.02766232690163,
+          "excess_mm": 33.078174380167056,
+          "runoff_mm": 18.422489755948664,
+          "rain_event_id": "rain-event-7d22259f9170e8dd36b61109deb2d6df3023dd8dce5ac6c6b1f3738e66186d4f",
+          "reason_codes": [
+            "SOIL_MOISTURE_UNAVAILABLE"
+          ]
+        }
+      ]
+    }
+  }
+}

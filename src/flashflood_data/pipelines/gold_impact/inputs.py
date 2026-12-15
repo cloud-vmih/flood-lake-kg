@@ -12,13 +12,13 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     assessment_scope_id,
     digest,
 )
+from flashflood_data.pipelines.gold_impact.assessment import ASSESSMENT
 from flashflood_data.pipelines.silver_road_access_points.reader import pinned_rows, table
 from flashflood_data.shared.spark.models import PinnedSnapshot
 
 if TYPE_CHECKING:
     from flashflood_data.pipelines.gold_impact.models import ImpactRequest
 
-ASSESSMENT = "gold.basin_flood_assessment"
 BASINS = "silver.dim_basin"
 POPULATION = "silver.population_by_basin"
 ROAD_STATUS = "silver.road_status_evidence"
@@ -173,7 +173,10 @@ class ImpactInputs:
         return None, None, None
 
     def _road_evidence(self, as_of, road_status_time, road_version):
-        from flashflood_data.pipelines.gold_impact.road_policy import select_road_evidence
+        from flashflood_data.pipelines.gold_impact.road_policy import (
+            road_travel_multiplier,
+            select_road_evidence,
+        )
 
         for run in self._runs("road_status_ingest", as_of):
             metrics = json.loads(run["metrics_json"] or "{}")
@@ -196,9 +199,11 @@ class ImpactInputs:
                     road_status_time=road_status_time,
                 )
                 for (edge, direction), row in sorted(effective.items()):
-                    facts.append((vehicle, edge, direction, row["evidence_id"], row["match_version"],
-                                  row["status"], row["valid_from"].isoformat(),
-                                  row["valid_to"].isoformat() if row["valid_to"] else None))
+                    fact = (vehicle, edge, direction, row["evidence_id"], row["match_version"],
+                            row["status"], row["valid_from"].isoformat(),
+                            row["valid_to"].isoformat() if row["valid_to"] else None)
+                    multiplier = road_travel_multiplier(row.get("travel_time_multiplier"))
+                    facts.append((*fact, multiplier) if multiplier != 1 else fact)
             # A known future activation or expiry limits how long a live result may be used.
             transitions = [
                 value for row in rows if row.get("vehicle_profile_id") in (

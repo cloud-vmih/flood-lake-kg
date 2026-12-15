@@ -14,6 +14,10 @@ _FOR = Transformer.from_crs(4326, 32648, always_xy=True).transform
 _BACK = Transformer.from_crs(32648, 4326, always_xy=True).transform
 
 
+def project_geometry(geometry):
+    return transform(_FOR, geometry)
+
+
 @dataclass(frozen=True)
 class Road:
     edge_id: str
@@ -102,20 +106,35 @@ class Network:
             return None
         return self._node(road, point.fraction)
 
+    def coordinates(self, point):
+        """Give the same snapped position used by the rendered route geometry."""
+        if self.node(point) is None:
+            return None
+        geometry = self.roads[point.edge_id].geometry_wkb
+        if geometry is None:
+            return None
+        line = project_geometry(from_wkb(geometry))
+        if line.is_empty:
+            return None
+        location = line.interpolate(point.fraction, normalized=True)
+        return _BACK(location.x, location.y)
+
     def _add(self, arc):
         self.outgoing[arc.source].append(arc)
         self.incoming[arc.target].append(arc)
 
-    def _paths(self, starts, *, metric, reverse=False, goal=None, closed=(), penalties=None):
+    def _paths(self, starts, *, metric, reverse=False, goal=None, closed=(), penalties=None,
+               arc_cost=None, arc_exposure=None):
         blocked = set(closed)
         weights = penalties or {}
         graph = self.incoming if reverse else self.outgoing
         best, links, owners = {}, {}, {}
         queue, sequence = [], count()
+        zero = (0.0, 0.0, 0.0) if arc_exposure is not None else 0.0
         for node, owner in sorted(starts, key=lambda item: item[1]):
             if node is not None and node not in best:
-                best[node], owners[node] = 0.0, owner
-                heappush(queue, (0.0, next(sequence), node))
+                best[node], owners[node] = zero, owner
+                heappush(queue, (zero, next(sequence), node))
         while queue:
             current, _, node = heappop(queue)
             if current != best[node]:
@@ -132,8 +151,20 @@ class Network:
                 if not isfinite(factor) or factor < 1:
                     raise ValueError("invalid route cost multiplier")
                 previous = arc.source if reverse else arc.target
-                candidate = current + price * factor
-                if candidate < best.get(previous, float("inf")):
+                price *= factor
+                if arc_cost is not None:
+                    price = arc_cost(arc, price)
+                    if not isfinite(price) or price < 0:
+                        raise ValueError("invalid route arc cost")
+                if arc_exposure is None:
+                    candidate = current + price
+                else:
+                    exposure = arc_exposure(arc)
+                    if exposure is None:
+                        continue
+                    priority_m, warning_m = exposure
+                    candidate = (current[0] + priority_m, current[1] + warning_m, current[2] + price)
+                if previous not in best or candidate < best[previous]:
                     best[previous], links[previous], owners[previous] = candidate, arc, owners[node]
                     heappush(queue, (candidate, next(sequence), previous))
         return best, links, owners
@@ -142,12 +173,14 @@ class Network:
         starts = [(self.node(point), point.point_id) for point in points]
         return self._paths(starts, metric=metric, closed=closed, penalties=penalties, reverse=True)
 
-    def route(self, start, end, *, metric, closed=(), penalties=None):
+    def route(self, start, end, *, metric, closed=(), penalties=None, arc_cost=None,
+              travel_multipliers=None, arc_exposure=None):
         origin, target = self.node(start), self.node(end)
         if origin is None or target is None:
             return None
         best, links, _ = self._paths(
             [(origin, start.point_id)], metric=metric, goal=target, closed=closed, penalties=penalties,
+            arc_cost=arc_cost, arc_exposure=arc_exposure,
         )
         if target not in best:
             return None
@@ -157,15 +190,20 @@ class Network:
             arcs.append(arc)
             target = arc.source
         arcs.reverse()
-        seconds = [arc.seconds for arc in arcs]
+        travel_multipliers = travel_multipliers or {}
+        seconds = [
+            arc.seconds * travel_multipliers.get(arc.key, 1.0) if arc.seconds is not None else None
+            for arc in arcs
+        ]
         geometries = []
         for arc in arcs:
             if arc.road.geometry_wkb is not None:
-                line = transform(_FOR, from_wkb(arc.road.geometry_wkb))
+                line = project_geometry(from_wkb(arc.road.geometry_wkb))
                 part = substring(line, arc.start, arc.end, normalized=True)
                 if part.geom_type == "LineString":
                     geometries.append(list(transform(_BACK, part).coords))
-        return {
+        cost = best[self.node(end)]
+        result = {
             "edge_ids": list(dict.fromkeys(arc.road.edge_id for arc in arcs)),
             "ordered_edge_refs": [
                 {"edge_id": a.road.edge_id, "direction": a.direction, "from": a.start,
@@ -174,18 +212,27 @@ class Network:
             ],
             "length_m": sum(arc.distance for arc in arcs),
             "travel_time_s": None if any(value is None for value in seconds) else sum(seconds),
-            "cost": best[self.node(end)],
+            "cost": cost if arc_exposure is None else cost[2],
             "cost_unit": "m" if metric == "distance" else "s",
             "unknown_access_length_m": sum(a.distance for a in arcs if a.access_unknown),
             "geometry": {"type": "MultiLineString", "coordinates": geometries},
         }
+        if arc_exposure is not None:
+            result["priority_review_distance_m"], result["warning_distance_m"] = cost[:2]
+        return result
 
-    def compare(self, start, end, *, closed=(), penalties=None):
+    def compare(self, start, end, *, closed=(), penalties=None, travel_multipliers=None):
         shortest = self.route(start, end, metric="distance")
         fastest = self.route(start, end, metric="time")
-        risk_aware = self.route(start, end, metric="time", closed=closed, penalties=penalties)
+        risk_aware = self.route(
+            start, end, metric="time", closed=closed, penalties=penalties,
+            travel_multipliers=travel_multipliers,
+        )
         if risk_aware is None:
-            risk_aware = self.route(start, end, metric="distance", closed=closed, penalties=penalties)
+            risk_aware = self.route(
+                start, end, metric="distance", closed=closed, penalties=penalties,
+                travel_multipliers=travel_multipliers,
+            )
         return {
             "status": "OK" if risk_aware else ("NO_ROUTE" if shortest else "NO_BASELINE_ROUTE"),
             "shortest": shortest,

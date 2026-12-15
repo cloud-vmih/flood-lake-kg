@@ -8,9 +8,13 @@ import pyarrow as pa
 from pyiceberg.catalog import Catalog
 from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, Or
-from pyiceberg.types import DoubleType, ListType, LongType, StringType
+from pyiceberg.types import BooleanType, DoubleType, ListType, LongType, StringType, TimestamptzType
 
 from flashflood_data.core.disk_index import DiskUniqueIndex
+from flashflood_data.shared.iceberg_maintenance import (
+    MANIFEST_MERGE_PROPERTY,
+    WEATHER_MANIFEST_TABLES,
+)
 from flashflood_data.storage.iceberg_schemas import BRONZE_KEYS, table_schema
 
 
@@ -61,11 +65,14 @@ class IcebergTableStore:
 
     def ensure_table(self, identifier: tuple[str, str]) -> Any:
         schema = table_schema(identifier)
+        properties = {"format-version": "2", "write.format.default": "parquet"}
+        if identifier in WEATHER_MANIFEST_TABLES:
+            properties[MANIFEST_MERGE_PROPERTY] = "true"
         self.catalog.create_namespace_if_not_exists((identifier[0],))
         table = self.catalog.create_table_if_not_exists(
             identifier,
             schema=schema,
-            properties={"format-version": "2", "write.format.default": "parquet"},
+            properties=properties,
         )
         if identifier[1] == "osm_feature_raw":
             self._ensure_osm_node_refs_column(table)
@@ -73,16 +80,56 @@ class IcebergTableStore:
             self._ensure_crossing_waterway_columns(table)
         elif identifier == ("gold", "basin_flood_assessment"):
             self._ensure_assessment_reference_columns(table)
+        elif identifier == ("gold", "basin_scs_cn_reference"):
+            self._ensure_seasonal_reference_columns(table)
         return table
 
     @staticmethod
+    def _ensure_seasonal_reference_columns(table: Any) -> None:
+        reference_fields = {
+            "reference_set_kind": StringType(),
+            "source_profile_json": StringType(),
+            "p95_mm": DoubleType(),
+            "artifact_sha256": StringType(),
+            "cn_build_version": StringType(),
+            "independent_storm_count": LongType(),
+            "tail_sample_count": LongType(),
+            "tail_storm_count": LongType(),
+            "stable_within_factor_two": BooleanType(),
+            "quality_flags_json": StringType(),
+            "selection_end": TimestamptzType(),
+        }
+        for attempt in range(3):
+            fields = {field.name: field for field in table.schema().fields}
+            missing = []
+            for name, field_type in reference_fields.items():
+                field = fields.get(name)
+                if field is None:
+                    missing.append((name, field_type))
+                elif field.required or field.field_type != field_type:
+                    raise ValueError(f"incompatible Gold reference column: {name}")
+            if not missing:
+                return
+            try:
+                with table.update_schema() as update:
+                    for name, field_type in missing:
+                        update.add_column(name, field_type)
+                return
+            except CommitFailedException:
+                if attempt == 2:
+                    raise
+                table.refresh()
+
+    @staticmethod
     def _ensure_assessment_reference_columns(table: Any) -> None:
-        """Append nullable scoring evidence without changing existing rows or field IDs."""
+        """Evolve scoring evidence in metadata and keep the retained data snapshots."""
         reference_fields = {
             "rain_reference_mm": DoubleType(),
             "rain_ratio": DoubleType(),
             "rain_reference_id": StringType(),
             "moisture_reference_id": StringType(),
+            "excess_threshold_ref_id": StringType(),
+            "runoff_threshold_ref_id": StringType(),
         }
         for attempt in range(3):
             fields = {field.name: field for field in table.schema().fields}
@@ -93,12 +140,15 @@ class IcebergTableStore:
                     missing.append((name, field_type))
                 elif field.required or field.field_type != field_type:
                     raise ValueError(f"incompatible Gold assessment column: {name}")
-            if not missing:
+            obsolete = [name for name in ("excess_threshold_mm", "runoff_threshold_mm") if name in fields]
+            if not missing and not obsolete:
                 return
             try:
                 with table.update_schema() as update:
                     for name, field_type in missing:
                         update.add_column(name, field_type)
+                    for name in obsolete:
+                        update.delete_column(name)
                 return
             except CommitFailedException:
                 if attempt == 2:

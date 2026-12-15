@@ -7,10 +7,12 @@ minimum_weather_coverage: 0.8
 minimum_cn_coverage: 0.95
 allow_era5_precipitation_fallback: true
 allow_pdir_now_fallback: true
-operational_algorithm_version: scs-cn-multi-window-operational-v2
+operational_algorithm_version: scs-cn-multi-window-operational-v3
 enable_operational_schedule: false
 window_hours: [1, 3, 6]
 moisture_enabled: true
 moisture_max_age_hours: 6
 retrospective_reference_set_id: null
 operational_reference_set_id: null
+# Chỉ cấu hình khi đã có artifact ngưỡng Policy A từ lượt hiệu chỉnh.
+classification_thresholds_file: null

@@ -24,9 +24,14 @@ from flashflood_data.pipelines.gold_scs_cn_reference.models import (
     JOB,
     POLICY_PATH,
     RAIN_KIND,
+    RAIN_WINDOWS,
+    SEASONAL_ALGORITHM_VERSION,
+    SEASONAL_MODE,
     ReferenceRequest,
+    SeasonalPublishRequest,
     expected_samples,
 )
+from flashflood_data.pipelines.gold_scs_cn_reference.seasonal import load_study, study_path
 from flashflood_data.shared.gold_scs_cn_reference_tables import REFERENCE, REFERENCE_TABLE
 from flashflood_data.shared.metadata.registry import load_dataset_registry
 from flashflood_data.shared.metadata.service import MetaRecorder
@@ -54,7 +59,9 @@ class ReferenceRuntime:
         self.audit = SparkAudit(self.meta)
         self.policy = load_quality_policy(assessment.root / POLICY_PATH)
 
-    def plan(self, request: ReferenceRequest) -> dict:
+    def plan(self, request: ReferenceRequest | SeasonalPublishRequest) -> dict:
+        if isinstance(request, SeasonalPublishRequest):
+            return self._plan_seasonal(request)
         # Assessment and reference jobs select basin versions and audited input revisions alike.
         cutoff = request.as_of_time if request.run_mode == "operational" else None
         scope = AssessmentRequest(
@@ -81,12 +88,43 @@ class ReferenceRuntime:
         }
         return {**plan, "reference_set_id": "ref-set-" + self._signature(plan).value}
 
+    def _load_seasonal(self, request):
+        return load_study(study_path(self.assessment.root, request.artifact_dir), request.artifact_sha256)
+
+    def _plan_seasonal(self, request, study=None):
+        study = study or self._load_seasonal(request)
+        context = study.context
+        scope = AssessmentRequest(
+            start=study.periods[-1][1] - HOUR, end=study.periods[-1][1], as_of_time=context.as_of_time,
+            basin_version=context.basin_version, cn_build_version=context.cn_build_version,
+        )
+        basin, _, basin_ids, _ = self.assessment._basins(scope, None, pinned_snapshot=context.basin_snapshot)
+        cn, _ = self.assessment._curve_number(scope, context.basin_version, None,
+                                              pinned_snapshot=context.cn_snapshot)
+        if basin != context.basin_snapshot or cn != context.cn_snapshot or not any(
+            snapshot == context.weather_snapshot for snapshot, _ in self.assessment._audited_snapshots(WEATHER)
+        ):
+            raise ValueError("seasonal reference requires the retained audited Silver snapshots from its study")
+        if not {item.basin_id for item in study.statistics} <= set(basin_ids):
+            raise ValueError("seasonal study contains a basin outside its audited basin snapshot")
+        plan = {
+            "request": request.model_dump(mode="json"), "pins": context.pins,
+            "study": study.metadata, "basin_ids": basin_ids,
+        }
+        return {**plan, "reference_set_id": "ref-set-" + self._signature(plan).value}
+
+    @staticmethod
+    def _algorithm(plan):
+        return SEASONAL_ALGORITHM_VERSION if plan["request"].get("mode") == SEASONAL_MODE else ALGORITHM_VERSION
+
     def _signature(self, plan) -> BuildSignature:
         identity = {key: value for key, value in plan.items() if key != "reference_set_id"}
+        if self._algorithm(plan) == SEASONAL_ALGORITHM_VERSION:
+            identity["request"] = {key: value for key, value in plan["request"].items() if key != "artifact_dir"}
         return BuildSignature.create(
             snapshots=tuple(PinnedSnapshot(table, snapshot) for table, snapshot in plan["pins"].items()),
             config_hash=digest(identity), policy_id=self.policy.policy_id,
-            algorithm_version=ALGORITHM_VERSION, contract_version="v1",
+            algorithm_version=self._algorithm(plan), contract_version="v1",
         )
 
     def _application(self, plan) -> SparkApplicationRequest:
@@ -112,6 +150,8 @@ class ReferenceRuntime:
                      if metadata.get("reference_set_id") == set_id), None)
 
     def fit(self, plan) -> dict:
+        if self._algorithm(plan) == SEASONAL_ALGORITHM_VERSION:
+            return plan
         app = self._application(plan)
         if self._published_snapshot(plan["reference_set_id"]) is not None:
             return plan
@@ -122,42 +162,61 @@ class ReferenceRuntime:
         return plan
 
     def publish(self, plan, orchestrator_run_id) -> dict:
-        app = self._application(plan)
         set_id = plan["reference_set_id"]
+        signature = self._signature(plan).value
+        if set_id != "ref-set-" + signature:
+            raise ValueError("reference plan identity differs from its pinned inputs")
         existing = self._published_snapshot(set_id)
         if existing is not None:
             return {"reference_set_id": set_id, "snapshot_id": existing, "status": "skipped"}
-        document = json.loads(self.store.read(manifest_key(app.output_manifest_uri)))
-        if document.get("build_signature") != app.build_signature:
-            raise ValueError("reference fit manifest identity does not match the plan")
-        request = ReferenceRequest.model_validate(plan["request"])
-        rows = _validate_rows(document["rows"], plan, request)
+        missing = 0
+        if self._algorithm(plan) == SEASONAL_ALGORITHM_VERSION:
+            request = SeasonalPublishRequest.model_validate(plan["request"])
+            study = self._load_seasonal(request)
+            if self._plan_seasonal(request, study) != plan:
+                raise ValueError("seasonal reference plan differs from the approved artifact or its retained snapshots")
+            rows = list(study.rows(set_id))
+            covered = {(row["basin_id"], row["reference_kind"], row["window_hours"]) for row in rows}
+            missing = len(plan["basin_ids"]) * (len(RAIN_WINDOWS) + 2) - len(covered)
+            metadata = study.metadata
+            config_hash = request.artifact_sha256
+        else:
+            app = self._application(plan)
+            document = json.loads(self.store.read(manifest_key(app.output_manifest_uri)))
+            if document.get("build_signature") != app.build_signature:
+                raise ValueError("reference fit manifest identity does not match the plan")
+            request = ReferenceRequest.model_validate(plan["request"])
+            rows = _validate_rows(document["rows"], plan, request)
+            metadata = {**plan["request"], **plan["policy"], "basin_version": plan["basin_version"]}
+            config_hash = digest([plan["request"], plan["policy"]])
+        if missing < 0:
+            raise ValueError("seasonal reference contains unexpected basin and signal combinations")
         now = datetime.now(_UTC)
         audit_request = SparkAuditRequest(
             pipeline_run_id=set_id, orchestrator_run_id=orchestrator_run_id, job_name=JOB,
-            build_signature=app.build_signature, config_hash=digest([plan["request"], plan["policy"]]),
-            policy_id=self.policy.policy_id, algorithm_version=ALGORITHM_VERSION,
-            input_snapshots=app.snapshots, required_outputs=(REFERENCE,), started_at=now,
-            build_metadata={
-                **plan["request"], **plan["policy"], "reference_set_id": set_id,
-                "basin_version": plan["basin_version"],
-            },
+            build_signature=signature, config_hash=config_hash,
+            policy_id=self.policy.policy_id, algorithm_version=self._algorithm(plan),
+            input_snapshots=tuple(PinnedSnapshot(name, pin) for name, pin in sorted(plan["pins"].items())),
+            required_outputs=(REFERENCE,), started_at=now,
+            build_metadata={**metadata, "reference_set_id": set_id},
         )
         self.audit.start(audit_request)
         try:
             self._register()
             output = self._commit(rows, set_id)
             warnings = sum(row["quality_status"] == "warning" for row in rows)
+            insufficient = warnings + missing
             quality = [
                 {
                     "pipeline_run_id": set_id, "dataset_id": REFERENCE,
                     "check_phase": "pre_publish", "rule_id": rule.rule_id,
                     "rule_version": rule.rule_version, "scope_key": set_id,
                     "severity": rule.severity,
-                    "status": "failed" if rule.rule_id == "scs_cn_reference_sample" and warnings else "passed",
-                    "observed_value_json": canonical({"references": len(rows), "insufficient": warnings}),
+                    "status": "failed" if rule.rule_id == "scs_cn_reference_sample" and insufficient else "passed",
+                    "observed_value_json": canonical({"references": len(rows), "insufficient": warnings,
+                                                       **({"missing": missing} if "study" in plan else {})}),
                     "expected_value_json": None, "failed_row_count": (
-                        warnings if rule.rule_id == "scs_cn_reference_sample" else 0
+                        insufficient if rule.rule_id == "scs_cn_reference_sample" else 0
                     ), "sample_uri": None, "snapshot_table": REFERENCE,
                     "snapshot_id": output.snapshot_id, "checked_at": now,
                 }
@@ -171,7 +230,8 @@ class ReferenceRuntime:
                 error.add_note(f"reference failure audit also failed: {audit_error}")
             raise
         return {"reference_set_id": set_id, "snapshot_id": output.snapshot_id,
-                "status": "succeeded", "usable_rows": len(rows) - warnings, "warning_rows": warnings}
+                "status": "succeeded", "usable_rows": len(rows) - warnings, "warning_rows": warnings,
+                **({"missing_metrics": missing, "artifact_sha256": metadata["artifact_sha256"]} if "study" in plan else {})}
 
     def _register(self):
         catalog = self.assessment.catalog

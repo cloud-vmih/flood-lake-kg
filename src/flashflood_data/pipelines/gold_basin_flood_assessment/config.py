@@ -9,6 +9,13 @@ CONFIG_PATH = Path("config/pipelines/gold/basin_flood_assessment.yaml")
 QUALITY_PATH = Path("config/quality/gold_basin_flood_assessment.yaml")
 
 
+class DryGapPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    hourly_max_mm: float = Field(ge=0, allow_inf_nan=False)
+    total_max_mm: float = Field(ge=0, allow_inf_nan=False)
+
+
 class AssessmentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -16,6 +23,7 @@ class AssessmentConfig(BaseModel):
     algorithm_version: str
     policy_id: str
     dry_gap_hours: int = Field(ge=1, le=168, strict=True)
+    retrospective_dry_gap: DryGapPolicy | None = None
     initial_abstraction_ratio: float = Field(ge=0, le=1, allow_inf_nan=False)
     minimum_weather_coverage: float = Field(gt=0, le=1, allow_inf_nan=False)
     minimum_cn_coverage: float = Field(gt=0, le=1, allow_inf_nan=False)
@@ -28,6 +36,7 @@ class AssessmentConfig(BaseModel):
     moisture_max_age_hours: int = Field(default=6, ge=1, le=24, strict=True)
     retrospective_reference_set_id: str | None = Field(default=None, min_length=1)
     operational_reference_set_id: str | None = Field(default=None, min_length=1)
+    classification_thresholds_file: str | None = Field(default=None, min_length=1)
 
     @field_validator("window_hours")
     @classmethod
@@ -50,6 +59,10 @@ class AssessmentConfig(BaseModel):
             config["algorithm_version"] = self.operational_algorithm_version
         elif not self.allow_pdir_now_fallback:
             config.pop("allow_pdir_now_fallback")
+        if self.classification_thresholds_file is None:
+            config.pop("classification_thresholds_file")
+        if run_mode == "operational" or self.retrospective_dry_gap is None:
+            config.pop("retrospective_dry_gap")
         return config
 
 

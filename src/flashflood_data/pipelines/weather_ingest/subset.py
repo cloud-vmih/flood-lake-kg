@@ -33,10 +33,17 @@ from flashflood_data.pipelines.weather_ingest.models import (
     ScopedWeatherObject,
     WeatherPipelineConfig,
 )
+from flashflood_data.pipelines.weather_ingest.providers.gfs_surface import (
+    NATIVE_UNIT as GFS_RUNOFF_UNIT,
+)
+from flashflood_data.pipelines.weather_ingest.providers.gfs_surface import (
+    forecast_hour_count,
+)
 from flashflood_data.pipelines.weather_ingest.providers.ifs_openmeteo import (
     ifs_request_points,
     tag_ifs_point_responses,
 )
+from flashflood_data.shared.spatial_grid import gaussian_latitudes
 from flashflood_data.storage.atomic import atomic_target
 
 _ERA5_ALIASES = {
@@ -311,6 +318,63 @@ def _scope_ifs(fetched: FetchedWeatherObject, grid: GridRegistration, output: Pa
         )
 
 
+def _scope_gfs(fetched: FetchedWeatherObject, grid: GridRegistration, output: Path) -> None:
+    import eccodes
+
+    cycle = fetched.planned.model_run_time
+    definition = grid.definition
+    order = definition.gaussian_order
+    if cycle is None or order is None:
+        raise ValueError("GFS scoping requires a forecast cycle and the registered Gaussian grid")
+    leads = tuple(range(1, forecast_hour_count(fetched.planned.options) + 1))
+    indices = np.asarray(sorted(grid.cell_index_by_grid_id.values()), dtype=np.int32)
+    starts, values = [], []
+    latitudes = gaussian_latitudes(order)
+    with fetched.path.open("rb") as stream:
+        for lead in leads:
+            message = eccodes.codes_grib_new_from_file(stream)
+            if message is None:
+                raise ValueError(f"missing GFS forecast hour {lead}")
+            try:
+                expected = {
+                    "gridType": "regular_gg", "Ni": definition.width, "Nj": definition.height, "N": order,
+                    "scanningMode": 0, "shortName": "ssrun", "units": "kg m**-2", "stepType": "accum",
+                    "dataDate": int(cycle.strftime("%Y%m%d")), "dataTime": cycle.hour * 100,
+                    "endStep": lead,
+                }
+                if any(eccodes.codes_get(message, name) != value for name, value in expected.items()):
+                    raise ValueError(f"GFS cycle, field or grid changed at forecast hour {lead}")
+                coordinates = {
+                    "latitudeOfFirstGridPointInDegrees": latitudes[0],
+                    "latitudeOfLastGridPointInDegrees": latitudes[-1],
+                    "longitudeOfFirstGridPointInDegrees": 0.0,
+                    "iDirectionIncrementInDegrees": definition.resolution_x,
+                }
+                if any(abs(eccodes.codes_get(message, key) - value) > 2e-6 for key, value in coordinates.items()):
+                    raise ValueError("GFS GRIB coordinates do not match the registered Gaussian grid")
+                start = int(eccodes.codes_get(message, "startStep"))
+                if not 0 <= start < lead:
+                    raise ValueError("GFS accumulation has invalid forecast-step bounds")
+                starts.append(start)
+                selected = eccodes.codes_get_values(message)[indices]
+                selected[selected == eccodes.codes_get(message, "missingValue")] = np.nan
+                values.append(selected.astype(np.float32))
+            finally:
+                eccodes.codes_release(message)
+        extra = eccodes.codes_grib_new_from_file(stream)
+        if extra is not None:
+            eccodes.codes_release(extra)
+            raise ValueError("GFS object has unexpected extra forecast records")
+
+    times = np.asarray([cycle.replace(tzinfo=None) + timedelta(hours=lead) for lead in leads], dtype="datetime64[ns]")
+    dataset = xr.Dataset(
+        {"surface_runoff": (("valid_time", "cell_index"), np.stack(values), {"units": GFS_RUNOFF_UNIT})},
+        coords={"valid_time": times, "cell_index": indices, "forecast_start_hour": ("valid_time", starts)},
+    )
+    with atomic_target(output) as temporary:
+        dataset.to_netcdf(temporary, engine="netcdf4", format="NETCDF3_64BIT_OFFSET")
+
+
 def scope_fetched_object(
     fetched: FetchedWeatherObject,
     config: WeatherPipelineConfig,
@@ -339,6 +403,10 @@ def scope_fetched_object(
         output = fetched.path.with_name(f"{fetched.path.stem}.scoped.nc")
         media_type = "application/x-netcdf"
         _scope_era5(fetched, grid, output)
+    elif config.provider == "gfs_surface":
+        output = fetched.path.with_name(f"{fetched.path.stem}.scoped.nc")
+        media_type = "application/x-netcdf"
+        _scope_gfs(fetched, grid, output)
     elif config.provider == "ifs_openmeteo":
         output = fetched.path.with_name(f"{fetched.path.stem}.scoped.json")
         media_type = "application/json"

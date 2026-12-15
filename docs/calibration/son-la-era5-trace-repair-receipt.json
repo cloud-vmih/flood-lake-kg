@@ -1,0 +1,851 @@
+{
+  "basin_id": "4121027490",
+  "silver_snapshot_before": 1806917826978458349,
+  "silver_snapshot_after": 7078671543843506352,
+  "audit_query_id": "20261210_070737_00028_5c6nd",
+  "bronze_query_id": "20261210_070739_00029_5c6nd",
+  "latest_silver_query_id": "20261210_070739_00030_5c6nd",
+  "bronze_snapshot": 8959541073573966312,
+  "timeline_query_ids": {
+    "before": "20261210_070739_00031_5c6nd",
+    "after": "20261210_070742_00032_5c6nd"
+  },
+  "hour_comparison": [
+    {
+      "before": {
+        "t": "2022-06-25T12:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2022-06-25T12:00:00Z",
+        "value": 1.579606182235217e-06,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2022-06-26T00:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2022-06-26T00:00:00Z",
+        "value": 0.00017373912760156566,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2022-06-27T12:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2022-06-27T12:00:00Z",
+        "value": 6.947204043626185e-08,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2023-06-10T21:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2023-06-10T21:00:00Z",
+        "value": 2.444208076843698e-06,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2023-06-15T20:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2023-06-15T20:00:00Z",
+        "value": 9.071692328019563e-06,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2023-06-15T21:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2023-06-15T21:00:00Z",
+        "value": 6.753024136426518e-06,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2023-06-15T23:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2023-06-15T23:00:00Z",
+        "value": 4.907011397053958e-06,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2023-06-16T21:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2023-06-16T21:00:00Z",
+        "value": 3.1233469256672376e-06,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2023-06-20T12:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2023-06-20T12:00:00Z",
+        "value": 0.0002554509903559847,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2023-06-25T21:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2023-06-25T21:00:00Z",
+        "value": 0.0006164494127878936,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2023-06-26T14:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2023-06-26T14:00:00Z",
+        "value": 1.3707326536820896e-07,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    },
+    {
+      "before": {
+        "t": "2023-06-26T16:00:00Z",
+        "value": null,
+        "source_id": null,
+        "valid_coverage_fraction": null
+      },
+      "after": {
+        "t": "2023-06-26T16:00:00Z",
+        "value": 5.659898367736739e-06,
+        "source_id": "era5_land",
+        "valid_coverage_fraction": 1.0
+      }
+    }
+  ],
+  "boundary_hour": {
+    "before": {
+      "t": "2023-05-31T15:00:00Z",
+      "value": null,
+      "source_id": null,
+      "valid_coverage_fraction": null
+    },
+    "after": {
+      "t": "2023-05-31T15:00:00Z",
+      "value": 4.077443153732267e-06,
+      "source_id": "era5_land",
+      "valid_coverage_fraction": 1.0
+    }
+  },
+  "window_comparison": [
+    {
+      "before": {
+        "target_utc": "2022-06-25T12:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2022-06-25T12:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.3825269286792204,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2022-06-25T13:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2022-06-25T13:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.001694251851742179,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2022-06-25T14:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2022-06-25T14:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.0028053659528260925,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2022-06-26T00:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2022-06-26T00:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.11600360263619,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2022-06-26T01:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2022-06-26T01:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.02341937056406696,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2022-06-26T02:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2022-06-26T02:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.047952457107023845,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2022-06-27T12:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2022-06-27T12:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.0019558526396085294,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2022-06-27T13:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2022-06-27T13:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 1.8790017272811319e-06,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2022-06-27T14:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2022-06-27T14:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 6.947204043626185e-08,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-05-31T17:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-05-31T17:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 5.592152042980965e-06,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-10T21:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-10T21:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.0026334138606292625,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-10T22:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-10T22:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.001073752294886102,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-10T23:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-10T23:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 2.444208076843698e-06,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-15T20:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-15T20:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.003385565506908919,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-15T21:00:00+00:00",
+        "valid_hours": 1,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-15T21:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.0008752811055424294,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-15T22:00:00+00:00",
+        "valid_hours": 1,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-15T22:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 1.885413424294348e-05,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-15T23:00:00+00:00",
+        "valid_hours": 1,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-15T23:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 1.4689453311977871e-05,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-16T00:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-16T00:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.008011023670841376,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-16T01:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-16T01:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.04344539748984112,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-16T21:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-16T21:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.025320651579891995,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-16T22:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-16T22:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.022350670479066973,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-16T23:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-16T23:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 3.1233469256672376e-06,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-20T12:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-20T12:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.42917287108881375,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-20T13:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-20T13:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.008081434701916643,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-20T14:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-20T14:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.0016746426436967327,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-25T21:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-25T21:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.0014759049698892424,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-25T22:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-25T22:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.007819686204747819,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-25T23:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-25T23:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.008151908452944712,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-26T14:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-26T14:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.00043210297643787654,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-26T15:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-26T15:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.0004354218247320709,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-26T16:00:00+00:00",
+        "valid_hours": 1,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-26T16:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 9.115819927299323e-06,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-26T17:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-26T17:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.004552705221628223,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    },
+    {
+      "before": {
+        "target_utc": "2023-06-26T18:00:00+00:00",
+        "valid_hours": 2,
+        "rainfall_3h_mm": null,
+        "source_ids": [
+          "era5_land"
+        ]
+      },
+      "after": {
+        "target_utc": "2023-06-26T18:00:00+00:00",
+        "valid_hours": 3,
+        "rainfall_3h_mm": 0.2537127528811869,
+        "source_ids": [
+          "era5_land"
+        ]
+      }
+    }
+  ],
+  "months": {
+    "2022-06": {
+      "job_name": "silver_weather_normalization_repair",
+      "pipeline_run_id": "silver-era5-rounding-f80320f8569900f252cead",
+      "status": "succeeded_with_warning",
+      "metrics": {
+        "algorithm_version": "weather-normalize-aggregate-v4-coverage",
+        "build_metadata": {
+          "manifest_uri": "s3://staging/silver/silver_weather_normalization_repair/silver-era5-rounding-f80320f8569900f252cead/batch=2022-06/result.json",
+          "month": "2022-06",
+          "repair_kind": "era5_precipitation_rounding_tolerance"
+        },
+        "build_signature": "93dc377019bd0f9c30ad962501613f56124169eaca131ea4a1861637811d5648",
+        "output_snapshots": {
+          "silver.basin_weather_value": 5771047445792972105
+        },
+        "policy_id": "silver-weather-v1"
+      }
+    },
+    "2023-06": {
+      "job_name": "silver_weather_normalization_repair",
+      "pipeline_run_id": "silver-era5-rounding-52986ab8711c24a6fa8beb",
+      "status": "succeeded_with_warning",
+      "metrics": {
+        "algorithm_version": "weather-normalize-aggregate-v4-coverage",
+        "build_metadata": {
+          "manifest_uri": "s3://staging/silver/silver_weather_normalization_repair/silver-era5-rounding-52986ab8711c24a6fa8beb/batch=2023-06/result.json",
+          "month": "2023-06",
+          "repair_kind": "era5_precipitation_rounding_tolerance"
+        },
+        "build_signature": "93dc377019bd0f9c30ad962501613f56124169eaca131ea4a1861637811d5648",
+        "output_snapshots": {
+          "silver.basin_weather_value": 4603228979959747388
+        },
+        "policy_id": "silver-weather-v1"
+      }
+    },
+    "2023-05_boundary": {
+      "job_name": "silver_weather_normalization_repair",
+      "pipeline_run_id": "silver-weather-delta-aa3e549be088ab2b3f9ea313",
+      "status": "succeeded",
+      "metrics": {
+        "algorithm_version": "weather-normalize-aggregate-v4-coverage-incremental-v1",
+        "build_metadata": {
+          "anchor_utc": "2023-05-31T15:00:00.000000Z",
+          "diagnostic_query_id": "20261210_070036_00026_5c6nd",
+          "manifest_uri": "s3://staging/silver/silver_weather_incremental/silver-weather-delta-aa3e549be088ab2b3f9ea313/batch=2023-05/result.json",
+          "month": "2023-05",
+          "repair_kind": "era5_precip_rounding_boundary"
+        },
+        "build_signature": "aa3e549be088ab2b3f9ea3133e88c5b5de167bcf8adda8aac625e564c2fcbe78",
+        "output_snapshots": {
+          "silver.basin_weather_value": 7078671543843506352
+        },
+        "policy_id": "silver-weather-v1"
+      }
+    }
+  }
+}

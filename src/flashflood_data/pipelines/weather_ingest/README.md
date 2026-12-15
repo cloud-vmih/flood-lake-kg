@@ -1,8 +1,15 @@
 # Dynamic weather ingest pipeline
 
-Package dùng chung cho các DAG GSMaP NOW, GSMaP Standard, ERA5-Land, IFS/Open-Meteo và PDIR‑Now. Mỗi DAG lập kế hoạch window thiếu, fetch, scope theo AOI Sơn La, publish Raw/Meta, parse raster slice Bronze và ghi tiến độ nạp.
+Package dùng chung cho các DAG GSMaP NOW, GSMaP Standard, ERA5-Land, IFS/Open-Meteo, PDIR‑Now và GFS. Mỗi DAG lập kế hoạch window thiếu, fetch, scope theo AOI Sơn La, publish Raw/Meta, parse raster slice Bronze và ghi tiến độ nạp.
+
+GSMaP NOW ưu tiên FTP và chuyển sang mirror HTTPS ẩn danh của JAXA khi FTP lỗi. Cấu hình `streams[0].https_fallback_base` trong `gsmap_now.yaml` áp dụng cho cả archive theo ngày và thư mục `latest`. Khi bật mirror, DAG giới hạn một task tải tại một thời điểm để giảm tải máy chủ tạm. Lúc chạy bù, chọn khoảng ngày còn trong thời hạn lưu tạm JAXA công bố. Có thể bỏ dòng `https_fallback_base` khi kênh tạm kết thúc.
 
 PDIR‑Now (`providers/pdir_now.py`) lấy mưa tích lũy giờ tròn từ CHRS. Lịch tự động kiểm 24 giờ gần nhất. `404` giữ cửa sổ ở trạng thái chưa có tệp. `subset.py` giải mã binary little-endian, cắt theo AOI thủy văn Sơn La và ghi NPZ. Bronze giữ `mm` và `interval_sum`. [Runbook vận hành](../../../../docs/runbooks/pdir_now_fallback.md)
+
+GFS (`providers/gfs_surface.py`) tải dải byte `SSRUN` tương ứng từng lead.
+Raw giữ NetCDF đã cắt theo lưới Gaussian gốc, Bronze giữ khoảng tích lũy của
+từng bản ghi. Silver Weather Incremental lấy hiệu trong cùng cycle, revision
+và gốc tích lũy trước khi tổng hợp theo basin. [Runbook GFS](../../../../docs/runbooks/gfs_surface_runoff.md)
 
 ## Thứ tự đọc
 
@@ -10,7 +17,7 @@ PDIR‑Now (`providers/pdir_now.py`) lấy mưa tích lũy giờ tròn từ CHRS
 2. `airflow.py` — task graph dùng chung và Airflow pool.
 3. `runtime.py` — composition root và incremental inventory matching.
 4. `planner.py`, `watermarks.py` — safe end, window thiếu và cursor.
-5. `providers/` — request/fetch riêng GSMaP, ERA5-Land và IFS.
+5. `providers/` — request và fetch theo từng nguồn thời tiết.
 6. `subset.py`, `landing.py` — cắt AOI và publish Raw bất biến.
 7. `grids.py` — đăng ký source grid.
 8. `bronze.py`, `parsers.py`, `quality.py` — raster slice arrays, DQ partition và commit Bronze.
