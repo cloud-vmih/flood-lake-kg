@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dự báo mưa Live · FloodLakeKG</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="content top-inner">
+      <a class="brand" href="./">FloodLakeKG</a>
+      <span class="connection" id="connection">Đang kết nối</span>
+    </div>
+  </header>
+  <main class="content">
+    <div class="intro">
+      <div>
+        <h1>Dự báo mưa Live</h1>
+        <p>Tomorrow.io · Dự báo theo điểm, từng phút</p>
+      </div>
+      <form id="selection">
+        <label>Phạm vi <input id="scope" name="scope_id" value="sonla-pilot" maxlength="128" required></label>
+        <label>Điểm theo dõi <input id="location" name="location_id" value="sonla-pilot-01" maxlength="128" required></label>
+        <button type="submit">Xem dự báo</button>
+      </form>
+      <label id="basin-point-control" hidden>Điểm theo dõi <select id="basin-point"></select></label>
+    </div>
+
+    <section class="panel" aria-labelledby="chart-title">
+      <div class="panel-heading">
+        <div><h2 id="chart-title">Cường độ mưa</h2><p>mm/h · Giờ Việt Nam</p></div>
+        <span id="state" class="state" role="status">Đang tải</span>
+      </div>
+      <div class="chart-area">
+        <canvas id="chart" role="img" aria-label="Biểu đồ cường độ mưa theo phút"></canvas>
+        <div id="empty" class="empty">Đang tải dự báo…</div>
+        <div id="tooltip" class="tooltip" hidden></div>
+      </div>
+      <dl id="summary" class="summary" hidden>
+        <div><dt>Thu nhận</dt><dd id="retrieved"></dd></div>
+        <div><dt>Hết hạn</dt><dd id="expires"></dd></div>
+        <div><dt>Mốc có dữ liệu mưa</dt><dd id="coverage"></dd></div>
+      </dl>
+    </section>
+    <details id="details" class="panel" hidden>
+      <summary>Dữ liệu từng phút</summary>
+      <div class="scroll">
+        <table>
+          <thead><tr><th scope="col">Giờ Việt Nam</th><th scope="col">Cường độ (mm/h)</th><th scope="col">Lượng mưa ước tính (mm)</th><th scope="col">Xác suất mưa</th></tr></thead>
+          <tbody id="records"></tbody>
+        </table>
+      </div>
+    </details>
+    <section id="session-controls" class="panel" aria-labelledby="session-heading" hidden>
+      <div class="panel-heading"><h2 id="session-heading">Phiên theo dõi Sơn La</h2></div>
+      <form id="session-form" class="session-form">
+        <label>Mã điều khiển <input id="operator-token" type="password" autocomplete="off" required></label>
+        <button type="submit" value="list">Xem phiên</button>
+        <button type="submit" value="start">Mở phiên 30 phút</button>
+      </form>
+      <div id="session-list" class="session-list" aria-live="polite"></div>
+    </section>
+  </main>
+</body>
+</html>

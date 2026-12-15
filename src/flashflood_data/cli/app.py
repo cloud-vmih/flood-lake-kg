@@ -9,6 +9,14 @@ from typing import Annotated
 import typer
 
 from flashflood_data.cli.commands.bronze import bronze_app
+from flashflood_data.cli.commands.monitoring import monitor_app
+from flashflood_data.cli.commands.openweather import (
+    evaluate_tomorrow,
+    fetch_tomorrow_forecast,
+    preview_openweather_bronze,
+    preview_openweather_silver,
+    process_tomorrow_silver,
+)
 from flashflood_data.cli.commands.weather_repair import (
     WEATHER_CONFIGS as _WEATHER_CONFIGS,
 )
@@ -25,6 +33,14 @@ from flashflood_data.pipelines.study_area.routing import build_routing_aoi
 
 app = typer.Typer(no_args_is_help=True)
 app.add_typer(bronze_app, name="bronze")
+app.add_typer(monitor_app, name="monitor-tomorrow")
+bronze_app.command("preview-openweather")(preview_openweather_bronze)
+bronze_app.command("preview-point-forecast")(preview_openweather_bronze)
+app.command("preview-openweather-silver")(preview_openweather_silver)
+app.command("process-point-forecast")(preview_openweather_silver)
+app.command("process-tomorrow-silver")(process_tomorrow_silver)
+app.command("fetch-tomorrow-forecast")(fetch_tomorrow_forecast)
+app.command("evaluate-tomorrow")(evaluate_tomorrow)
 app.command(name="start-weather-coverage-repair")(start_weather_coverage_repair)
 
 RootOption = Annotated[Path | None, typer.Option("--root")]

@@ -662,6 +662,7 @@ function selectBasin(id) {
   if (!basinsById.has(id)) return;
   state.selected = id;
   element("basin-select").value = id;
+  element("live-basin").value = id;
   updateMap();
   updateBasin();
   updateImpact();
@@ -1202,6 +1203,10 @@ function initialize(data) {
   const basinSelector = element("basin-select");
   for (const feature of features) addOption(basinSelector, feature.id, feature.id + (feature.properties.event_linked ? " · Sự kiện" : ""));
   basinSelector.value = state.selected;
+  const liveBasin = element("live-basin");
+  for (const feature of features) addOption(liveBasin, feature.id, feature.id);
+  liveBasin.value = state.selected;
+  element("live-basin-control").hidden = false;
   element("dashboard").hidden = false;
   initializeMap();
   initializeRoutes();
@@ -1211,6 +1216,7 @@ function initialize(data) {
   bindTabs();
   bindChart();
   setFrame(state.index);
+  updateDashboardView();
 }
 
 async function loadReplay() {
@@ -1226,4 +1232,29 @@ async function loadReplay() {
   }
 }
 
+function updateDashboardView() {
+  const live = location.hash === "#live";
+  element("replay-view").hidden = live;
+  element("live-view").hidden = !live;
+  element("view-live").setAttribute("aria-current", live ? "page" : "false");
+  element("view-replay").setAttribute("aria-current", live ? "false" : "page");
+  element("view-mode").textContent = live ? "Dự báo trực tiếp" : "Tái dựng lịch sử";
+  const frame = element("live-frame");
+  if (live) {
+    if (state.playing) stopPlayback();
+    const link = element("live-link");
+    const url = new URL(link.href);
+    const basin = element("live-basin").value;
+    if (basin) url.searchParams.set("basin_id", basin);
+    link.href = url.href;
+    url.searchParams.set("embed", "1");
+    if (frame.getAttribute("src") !== url.href) frame.src = url.href;
+  } else {
+    frame.removeAttribute("src");
+  }
+}
+
+window.addEventListener("hashchange", updateDashboardView);
+element("live-basin").addEventListener("change", updateDashboardView);
+updateDashboardView();
 loadReplay();

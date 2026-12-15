@@ -8,7 +8,7 @@ Các thiết kế tham chiếu nằm trong [schema ngoài phương pháp hiện 
 
 Các sơ đồ Mermaid dưới đây biểu diễn quan hệ logic; bảng dữ liệu bên dưới mới là danh sách thuộc tính. `PK`/`FK` là ràng buộc cần pipeline kiểm tra vì Iceberg không tự thực thi khóa ngoại. `!` là không null, `?` là có thể null. Kiểu `timestamp` là UTC; `geometry_wkb` là WKB `binary` kèm `crs`/bbox. `json` nghĩa là chuỗi JSON có schema version cho tới khi có `struct`/`map` vật lý. ID basin luôn là chuỗi `HYBAS_ID` **level 12**; mọi tham chiếu tới basin dùng đủ `(basin_id, basin_version)`. `object_id` là SHA-256 ổn định, còn Iceberg snapshot ID là `long` và phải đi với tên bảng.
 
-Đi nhanh theo tầng: [Raw OpenWeather](#0-raw-openweather) · [Meta](#1-meta--quản-trị-xuyên-tầng) · [Quarantine](#1a-quarantine--bằng-chứng-dữ-liệu-bị-chặn-hoặc-loại) · [Bronze](#2-bronze--dữ-liệu-đã-parse-theo-nguồn) · [Silver](#3-silver--dữ-liệu-chuẩn-hóa-và-quan-hệ-không-gian) · [Gold/Serving](#4-gold-và-serving--mô-hình-đánh-giá-sản-phẩm) · [KG](#5-knowledge-graph) · [QA](#6-kiểm-tra-contract-trước-khi-tạo-bảng).
+Đi nhanh theo tầng: [Raw Tomorrow.io](#0-raw-tomorrow) · [Meta](#1-meta--quản-trị-xuyên-tầng) · [Quarantine](#1a-quarantine--bằng-chứng-dữ-liệu-bị-chặn-hoặc-loại) · [Bronze](#2-bronze--dữ-liệu-đã-parse-theo-nguồn) · [Silver](#3-silver--dữ-liệu-chuẩn-hóa-và-quan-hệ-không-gian) · [Gold/Serving](#4-gold-và-serving--mô-hình-đánh-giá-sản-phẩm) · [KG](#5-knowledge-graph) · [QA](#6-kiểm-tra-contract-trước-khi-tạo-bảng).
 
 ### Khóa định danh và chạy lại an toàn
 
@@ -27,17 +27,17 @@ Thiết kế hiện dùng `(basin_id, basin_version)` làm khóa tự nhiên c�
 
 Iceberg không thực thi unique constraint cho các khóa logic này. Writer phải kiểm tra trùng trong batch, đọc trạng thái hiện có, ghi nguyên tử theo key/partition, retry khi commit conflict và kiểm tra uniqueness sau ghi. Với hai writer đồng thời cùng một key, thao tác đọc rồi append vẫn có thể tạo trùng. Cần tuần tự hóa theo nguồn/bảng hoặc kiểm soát xung đột và kiểm tra lại sau commit. Hiện `static_source_landing` giới hạn một DAG run tại một thời điểm. Writer ngoài DAG ghi cùng lúc vẫn có thể làm `meta.source_objects` trùng khóa. Các writer cho bảng đích cần thực thi các quy tắc tương ứng khi triển khai.
 
-## 0. Raw OpenWeather
+## 0. Raw Tomorrow.io
 
 Thiết kế pilot lưu một JSON bất biến và manifest trong MinIO Raw cho mỗi
 forecast revision tại một điểm. Collector phát receipt Kafka sau khi lưu
 payload. Spark Structured Streaming dùng receipt để đọc và xử lý cho Redis.
 Airflow dùng cùng Raw object để ghi Bronze và Meta theo batch.
-[Plan OpenWeather](../FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
+[Plan Tomorrow.io](../FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
 
 | Nhóm thuộc tính manifest | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
-| `source_id`, `source_version`, `product` | string ! | `openweather_onecall`, phiên bản nguồn đã xác minh và `minutely_precipitation`. |
+| `source_id`, `source_version`, `product` | string ! | `tomorrow_io`, phiên bản nguồn đã xác minh và `precipitation_1min`. |
 | `asset_id`, `object_id`, `forecast_revision_id`, `location_id` | string ! | Asset logic, ID Raw theo contract dùng chung, revision nội dung và mã điểm. |
 | `selection_json` | json ! | Scope, tọa độ EPSG:4326 và lựa chọn sản phẩm dùng khi gọi. |
 | `source_uri`, `object_uri`, `manifest_uri`, `sha256`, `size_bytes` | string !, string !, string !, string !, long ! | URI nguồn đã bỏ thông tin xác thực, hai URI MinIO và bằng chứng kiểm tra file. |
@@ -187,7 +187,7 @@ mang `failed` nên tiếp tục được giữ. GSMaP Standard và ERA5-Land kh�
 | `ended_at` | timestamp ? | Kết thúc thử. |
 | `status` | string ! | `running`, `succeeded`, `failed`, `skipped`. |
 
-### Audit phiên OpenWeather — đề xuất
+### Audit phiên Tomorrow.io — đề xuất
 
 Airflow đồng bộ audit từ SQLite theo batch. `meta.ingest_attempts` tiếp tục
 ghi kết quả tải theo khóa ingest hiện có. Hai bảng dưới ghi diễn biến phiên
@@ -416,7 +416,7 @@ nghiệp vụ; row warning vẫn được publish với `quality_status=warning`
 | Raw/Landing | checksum/size sai, payload hỏng hoặc không đọc được | Không áp dụng vì grain là object | Metadata hỗ trợ thiếu nhưng payload vẫn xác minh được |
 | Bronze static | container/CRS không dùng được, parse rỗng | key/geometry/bbox của feature lỗi | geometry repair, bbox clamp, field tùy chọn thiếu |
 | Bronze weather | mảng lệch, grid thiếu/thừa cell, unit/window sai | một raster slice vi phạm miền vật lý | clamp trong tolerance, null ratio mềm |
-| Bronze OpenWeather | Raw checksum sai, JSON hỏng hoặc không xác định được điểm/revision | một phút có interval sai, mưa âm/vô hạn hoặc cùng khóa với giá trị mâu thuẫn | thiếu giờ phát hành, phút chưa có giá trị hoặc chưa xác minh unit. Giữ giá trị gốc và cờ chất lượng |
+| Bronze Tomorrow.io | Raw checksum sai, JSON hỏng hoặc không xác định được điểm/revision | một interval sai, mưa âm/vô hạn hoặc cùng khóa với giá trị mâu thuẫn | thiếu giờ phát hành, interval chưa có giá trị hoặc chưa xác minh unit. Giữ giá trị gốc và cờ chất lượng |
 | Silver | input snapshot/schema/topology/build invariant lỗi | business row có lỗi cô lập được | coverage, freshness hoặc match confidence dưới ngưỡng mềm |
 | Gold | input chưa đủ/fresh, source priority hoặc mass balance sai | output record cô lập được | output suy giảm chất lượng nhưng còn dùng được |
 
@@ -612,24 +612,38 @@ giữ nguyên khoảng tích lũy SSRUN. Lead tính bằng `valid_time − model
 | `parser_version` | string ! | Phiên bản parser. |
 | `quality_status` | string ! | QA grid, temporal, unit và missing. |
 
-### `bronze.openweather_minutely_forecast` — `(location_id, forecast_revision_id, valid_start)`; đề xuất
+### `bronze.tomorrow_1min_forecast` — `(location_id, forecast_revision_id, valid_start)`; đề xuất
 
-Lưu dự báo từng phút theo điểm từ OpenWeather. JSON nguồn lưu ở Raw
+Lưu dự báo theo khoảng 1 phút theo điểm từ Tomorrow.io. JSON nguồn lưu ở Raw
 MinIO, đăng ký qua `meta.source_objects`. Cùng forecast được thu nhận lại giữ
 cùng revision, còn mỗi lần poll có bằng chứng riêng. Airflow và Spark
 Structured Streaming dùng cùng parser. Airflow sở hữu bảng Bronze và audit
+<<<<<<< HEAD
 theo batch. [Plan OpenWeather](../FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
+=======
+theo batch. [Plan Tomorrow.io](../FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
+>>>>>>> origin/feature/adaptive-streaming
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
 | `location_id` | string ! PK | Điểm lấy forecast. |
 | `forecast_revision_id` | string ! PK | ID revision từ nguồn hoặc từ payload chuẩn hóa. |
+<<<<<<< HEAD
 | `valid_start`, `valid_end` | timestamp ! | Khoảng hiệu lực một phút, khóa dùng `valid_start`. |
 | `rain_raw`, `raw_unit` | double ?, string ! | Giá trị và đơn vị nguồn. |
 | `rain_rate_mm_h`, `rainfall_mm` | double ?, double ? | Cường độ đã chuẩn hóa và lượng mưa trong interval một phút. Ghi null khi thiếu giá trị hoặc chưa xác minh đơn vị và ý nghĩa. |
 | `issued_at`, `retrieved_at` | timestamp ?, timestamp ! | Thời điểm nguồn phát hành, nếu có, và thời điểm đầu tiên thu nhận revision. |
 | `object_id`, `pipeline_run_id`, `parser_version` | string ! FK, string ! FK, string ! | Bằng chứng Raw, run archive và phiên bản parser. |
 | `quality_status` | string ! | Kết quả DQ của phút dự báo. |
+=======
+| `valid_start`, `valid_end` | timestamp ! | Khoảng hiệu lực 1 phút, khóa dùng `valid_start`. |
+| `rain_raw`, `raw_unit` | double ?, string ! | Giá trị `rainIntensity` và đơn vị nguồn mm/h. |
+| `precipitation_probability_pct` | double ? | Xác suất mưa từ `precipitationProbability`. |
+| `rain_rate_mm_h`, `rainfall_mm` | double ?, double ? | Cường độ đã chuẩn hóa và lượng mưa ước tính trong interval 1 phút. Ghi null khi thiếu đầu vào hoặc chưa xác minh cách sử dụng cường độ cho khoảng thời gian. |
+| `issued_at`, `retrieved_at` | timestamp ?, timestamp ! | Thời điểm nguồn phát hành, nếu có, và thời điểm đầu tiên thu nhận revision. |
+| `object_id`, `pipeline_run_id`, `parser_version` | string ! FK, string ! FK, string ! | Bằng chứng Raw, run archive và phiên bản parser. |
+| `quality_status` | string ! | Kết quả DQ của khoảng dự báo. |
+>>>>>>> origin/feature/adaptive-streaming
 
 ## 3. Silver — dữ liệu chuẩn hóa và quan hệ không gian
 
@@ -642,6 +656,9 @@ flowchart LR
   G["source_grid"] --> GB["grid_basin_weight"] --> B
   GB --> GV["basin_weather_value"]
   G --> PG["population_grid"]
+  PG --> PA["population_by_admin"]
+  PG --> PB["population_by_basin"]
+  B --> PB
   B -.-> MP["basin_monitoring_point"]
   MP -.-> MF["basin_minutely_forecast"]
   GV -.-> ST["basin_storm_state"] -.-> EI["basin_excess_interval"]
@@ -679,7 +696,7 @@ ghi thứ tự bàn giao và trạng thái hiện tại.
 | Weather ingest + `silver_population` (writer phải serialize) | `source_grid`, mỗi pipeline chỉ quản lý phần grid nguồn của mình và giữ membership cũ |
 | `silver_river_network` (đã có code/fixture; chưa publish production) | `dim_river_reach`, `river_reach_edge`, `river_basin` |
 | `silver_facilities` (kế hoạch) | `dim_facility`, `facility_basin` |
-| `silver_population` (kế hoạch) | `population_grid` |
+| `silver_population` (có luồng ghi trong code) | `population_grid`, `population_by_admin`, `population_by_basin` |
 | `silver_road_network` | `dim_road_node`, `dim_road_edge`, `road_basin` |
 | `silver_river_crossings` | `river_crossing` |
 | `silver_road_routing_profile` | `road_edge_terrain`, `road_edge_travel_profile` |
@@ -687,7 +704,7 @@ ghi thứ tự bàn giao và trạng thái hiện tại.
 | `flood_event_mentions` (kế hoạch) | `source_document`, `flood_event_mention` |
 | `silver_flood_events` (kế hoạch) | `observed_flood_event`, `event_evidence`, `event_basin` |
 | Tính trạng thái đợt SCS–CN (đề xuất) | `basin_storm_state`, `basin_excess_interval` |
-| OpenWeather adaptive streaming (đề xuất) | `basin_monitoring_point`, `basin_minutely_forecast` |
+| Tomorrow.io adaptive streaming (đề xuất) | `basin_monitoring_point`, `basin_1min_forecast` |
 
 ### `silver.dim_basin` — `(basin_id, basin_version)`
 
@@ -963,27 +980,27 @@ Danh mục điểm lấy mẫu và trọng số để đưa forecast từ điể
 | `sampling_coverage_fraction` | double ! | Độ phủ của cấu hình lấy mẫu. Tách riêng khỏi tổng trọng số. |
 | `pipeline_run_id`, `quality_status` | string ! FK, string ! | Run, lineage và QA của mapping. |
 
-### `silver.basin_minutely_forecast` — `(basin_id, basin_version, forecast_set_id, valid_start, sampling_version)`; sau pilot
+### `silver.basin_1min_forecast` — `(basin_id, basin_version, forecast_set_id, valid_start, sampling_version)`; sau pilot
 
-Chuỗi mưa dự báo từng phút theo basin từ các điểm OpenWeather đã qua DQ.
-`forecast_set_id` định danh tổ hợp revision tại các điểm được chọn. Cùng phút
+Chuỗi mưa dự báo theo khoảng 1 phút theo basin từ các điểm Tomorrow.io đã qua DQ.
+`forecast_set_id` định danh tổ hợp revision tại các điểm được chọn. Cùng khoảng
 hiệu lực có thể có nhiều bộ forecast, phục vụ so sánh và chọn theo as-of.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
 | `basin_id`, `basin_version` | string ! PK/FK | Basin được tổng hợp. |
 | `forecast_set_id`, `sampling_version` | string ! PK | Tập revision thành phần và phiên bản lấy mẫu. |
-| `valid_start`, `valid_end` | timestamp ! | Khoảng dự báo một phút. Khóa dùng `valid_start`. |
+| `valid_start`, `valid_end` | timestamp ! | Khoảng dự báo 1 phút. Khóa dùng `valid_start`. |
 | `forecast_revision_refs` | json ! | Điểm và revision Bronze được dùng tại interval. |
-| `rain_rate_mm_h`, `rainfall_mm` | double ? | Cường độ tổng hợp và lượng mưa quy đổi cho một phút. Null khi không đủ coverage hoặc chưa xác minh đơn vị. |
+| `rain_rate_mm_h`, `rainfall_mm` | double ? | Cường độ tổng hợp và lượng mưa ước tính cho khoảng 1 phút. Null khi không đủ coverage hoặc chưa xác minh đơn vị. |
 | `point_coverage_fraction` | double ! | Phần trọng số kế hoạch có giá trị hợp lệ. |
 | `retrieved_at`, `published_at`, `expires_at` | timestamp ! | Mốc thu nhận muộn nhất của đầu vào, mốc công bố và hạn dùng. |
 | `quality_status`, `pipeline_run_id` | string !, string ! FK | DQ và run công bố. |
 
-Pilot phục vụ forecast tại điểm từ Redis. Hai bảng OpenWeather trong schema
+Pilot phục vụ forecast tại điểm từ Redis. Hai bảng Tomorrow.io trong schema
 `silver` được tạo sau khi kiểm chứng sampling và độ phủ. Mapping và chuỗi
 forecast giữ phiên bản riêng để tái lập kết quả đúng revision.
-[Plan OpenWeather](../FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
+[Plan Tomorrow.io](../FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
 
 ### `silver.dim_river_reach` — `(river_reach_id, river_version)`
 
@@ -1083,8 +1100,7 @@ còn chiều dài bên trong từng basin nằm ở `silver.river_basin`.
 
 Pipeline `silver_population` sở hữu bảng này. `source_grid_version` chỉ mô tả
 alignment/hình học; `population_version` nhận diện revision giá trị cùng năm.
-Count thuộc toàn cell gốc; crop AOI không tự nhân tỷ lệ diện tích. Gold mới tổng
-hợp cell vào basin theo phương pháp có version. Nodata không tự đổi thành 0.
+Count thuộc toàn ô gốc và giữ dạng số thực. Hai bảng tổng hợp Silver dùng tỷ lệ diện tích ô giao vùng trong AOI. Nodata được giữ null.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
@@ -1103,24 +1119,51 @@ hợp cell vào basin theo phương pháp có version. Nodata không tự đổi
 | `source_checksum` | string ! | Checksum payload raster dùng cho revision dân số. |
 | `quality_status` | string ! | Trạng thái DQ; nodata được giữ null. |
 
-### `silver.population_by_admin` và `silver.population_by_basin`
+### `silver.population_by_admin` — `(boundary_set, boundary_version, admin_level, admin_id, build_signature)`
 
-Hai bảng lưu dân số WorldPop đã tổng hợp trong exposure AOI. Mỗi dòng lưu một vùng
-trong một `build_signature`, cùng với `source_id`, `source_grid_version`,
-`population_version` và `reference_year`.
+**Vai trò:** Lưu tổng dân số WorldPop và độ phủ theo đơn vị hành chính trong exposure AOI. Đầu vào gồm pixel WorldPop đã qua kiểm tra chất lượng và bộ ranh giới hành chính dùng cho build. `sonla_2025` có cấp xã và tỉnh. `gadm_4_1` có cấp xã, huyện và tỉnh theo ranh giới lịch sử.
 
-| Bảng | Định danh vùng |
-| --- | --- |
-| `silver.population_by_admin` | `boundary_set`, `boundary_version`, `admin_level`, `admin_id`. Có thêm `admin_name` và `parent_admin_id` để hiển thị và điều hướng. |
-| `silver.population_by_basin` | `basin_id`, `basin_version` của lưu vực L12. |
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `boundary_set` | string ! LK | Tên bộ ranh giới hành chính. |
+| `boundary_version` | string ! LK | Phiên bản bộ ranh giới. |
+| `admin_level` | string ! LK | Cấp hành chính trong bộ ranh giới. |
+| `admin_id` | string ! LK | ID đơn vị hành chính. |
+| `admin_name` | string ! | Tên đơn vị hành chính. |
+| `parent_admin_id` | string ? | ID đơn vị hành chính cha nếu có. |
+| `build_signature` | string ! LK | Chữ ký lần tổng hợp, phân biệt các build của cùng vùng. |
+| `source_id` | string ! | ID nguồn dân số WorldPop. |
+| `source_grid_version` | string ! | Phiên bản định nghĩa lưới nguồn. |
+| `population_version` | string ! | Phiên bản dữ liệu dân số. |
+| `reference_year` | int ! | Năm tham chiếu của dữ liệu dân số. |
+| `population_count` | bigint ? | Tổng số người ước tính theo diện tích pixel giao vùng trong AOI, làm tròn sau khi cộng. Null khi không có giá trị dân số hợp lệ. |
+| `region_area_m2` | double ! | Diện tích toàn vùng trước khi cắt theo AOI, tính bằng m². |
+| `grid_covered_area_m2` | double ! | Diện tích trong AOI được các ô lưới đã qua DQ phủ, tính bằng m². |
+| `valid_population_area_m2` | double ! | Phần diện tích phủ có giá trị dân số hợp lệ, tính bằng m². |
+| `coverage_fraction` | double ! | Tỷ lệ diện tích có giá trị hợp lệ trên diện tích toàn vùng, chặn trên ở 1. |
 
-`sonla_2025` có cấp xã và tỉnh. `gadm_4_1` có cấp xã, huyện và tỉnh theo ranh giới
-lịch sử. Pipeline cộng dân số theo tỷ lệ diện tích pixel giao với vùng trong AOI,
-sau đó làm tròn một lần và lưu `population_count` dưới dạng `BIGINT`.
-Giá trị vẫn null nếu vùng không có pixel dân số hợp lệ.
-`region_area_m2` là diện tích toàn vùng, `grid_covered_area_m2` là diện tích có ô
-lưới đã qua kiểm tra, và `valid_population_area_m2` chỉ tính phần có giá trị dân số.
-`coverage_fraction` là diện tích có giá trị dân số chia cho diện tích toàn vùng.
+### `silver.population_by_basin` — `(basin_id, basin_version, build_signature)`
+
+**Vai trò:** Lưu tổng dân số WorldPop và độ phủ theo lưu vực trong exposure AOI. Đầu vào gồm pixel WorldPop đã qua kiểm tra chất lượng và phiên bản lưu vực HydroBASINS L12 còn hiệu lực từ `silver.dim_basin`.
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `basin_id` | string ! LK | ID lưu vực L12 lấy từ `silver.dim_basin`. |
+| `basin_version` | string ! LK | Phiên bản hình học của lưu vực dùng khi tổng hợp. |
+| `build_signature` | string ! LK | Chữ ký lần tổng hợp, phân biệt các build của cùng vùng. |
+| `source_id` | string ! | ID nguồn dân số WorldPop. |
+| `source_grid_version` | string ! | Phiên bản định nghĩa lưới nguồn. |
+| `population_version` | string ! | Phiên bản dữ liệu dân số. |
+| `reference_year` | int ! | Năm tham chiếu của dữ liệu dân số. |
+| `population_count` | bigint ? | Tổng số người ước tính theo diện tích pixel giao vùng trong AOI, làm tròn sau khi cộng. Null khi không có giá trị dân số hợp lệ. |
+| `region_area_m2` | double ! | Diện tích toàn vùng trước khi cắt theo AOI, tính bằng m². |
+| `grid_covered_area_m2` | double ! | Diện tích trong AOI được các ô lưới đã qua DQ phủ, tính bằng m². |
+| `valid_population_area_m2` | double ! | Phần diện tích phủ có giá trị dân số hợp lệ, tính bằng m². |
+| `coverage_fraction` | double ! | Tỷ lệ diện tích có giá trị hợp lệ trên diện tích toàn vùng, chặn trên ở 1. |
+
+Trong hai bảng, `LK` đánh dấu thành phần của khóa logic dùng khi ghi Iceberg. Code không khai báo PK/FK vật lý cho các bảng này. Cả hai dùng tổng có trọng số theo tỷ lệ diện tích pixel giao vùng. Bảng ghi kết quả tổng hợp dưới dạng `BIGINT`.
+
+Nguồn: [schema Iceberg](../../src/flashflood_data/storage/iceberg_schemas.py#L622), [tổng hợp theo vùng và khóa ghi](../../src/flashflood_data/pipelines/silver_population/rollup.py#L32).
 
 ### `silver.dim_road_node` — `(road_node_id, road_version)`
 
@@ -1398,7 +1441,8 @@ Nếu nguồn chỉ cho biết một điểm hoặc địa danh hành chính, v�
 
 Một sự kiện có thể được xác nhận hoặc bác bỏ bởi nhiều mention. Mention giữ span/hash
 về phiên bản tài liệu nguồn. Bảng bridge này ghi provenance của nhãn sự kiện
-trước khi đưa sang Gold và Knowledge Graph.
+trước khi đưa sang Gold và Knowledge Graph. Phần tìm kiếm ngữ nghĩa được
+mô tả trong [thiết kế tham chiếu](outside_current_method.md#2-tìm-kiếm-ngữ-nghĩa-tài-liệu).
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
@@ -1418,7 +1462,7 @@ tính tác động và khả năng tiếp cận rồi công bố qua `meta.risk_
 Bằng chứng đường cập nhật hoặc phiên bản KG tương thích mới sẵn sàng có thể
 kích hoạt tính lại. Live và Historical Replay dùng chung contract. Các trường
 khí tượng và lớp nền tiếp tục đọc từ Silver theo phiên bản tương ứng.
-[Phương pháp đánh giá đa cửa sổ](../FloodLakeKG_Multi_Window_Flood_Assessment_Plan.md) · [Kế hoạch Gold Impact](../superpowers/plans/2026-12-07-gold-kg-impact-evacuation-routing.vi.md)
+[Phương pháp đánh giá đa cửa sổ](../FloodLakeKG_Multi_Window_Flood_Assessment_Plan%20%281%29.md) · [Kế hoạch Gold Impact](../superpowers/plans/2026-12-07-gold-kg-impact-evacuation-routing.vi.md)
 
 ```mermaid
 flowchart LR
@@ -1525,7 +1569,7 @@ Cấu hình hỗ trợ các cửa sổ 1, 3 và 6 giờ, mặc định 3 giờ. 
 trong đợt. Cộng ΔE và runoff trên cùng cửa sổ hợp lệ. Chỉ dùng input đã khả dụng,
 được thu nhận và công bố tại as-of khi chạy operational replay. Phân biệt
 `PRIORITY_REVIEW`, `MONITOR`, `NOT_FLAGGED`, `NO_DATA` với độ đầy đủ
-(`PARTIAL`) và độ mới (`STALE`). [Quy tắc đánh giá đa cửa sổ](../FloodLakeKG_Multi_Window_Flood_Assessment_Plan.md)
+(`PARTIAL`) và độ mới (`STALE`). [Quy tắc đánh giá đa cửa sổ](../FloodLakeKG_Multi_Window_Flood_Assessment_Plan%20%281%29.md)
 
 `forecast_lead_minutes` chỉ có ý nghĩa với dự báo. `observation_cutoff`
 trống khi chuỗi đánh giá chỉ dùng mưa tái phân tích. Giá trị P99 và tỷ lệ
@@ -1644,18 +1688,18 @@ dân số, cơ sở và hồ sơ lũ. Gold cung cấp kết quả đánh giá v�
 Cache ở Serving có thể dựng lại từ release và các phiên bản đã ghim.
 [Plan dashboard v2](../FloodLakeKG_Web_Dashboard_Implementation_Plan_v2%20%281%29.md)
 
-Forecast OpenWeather tại điểm có đường đọc Live riêng. Spark Structured
+Forecast Tomorrow.io tại điểm có đường đọc Live riêng. Spark Structured
 Streaming ghi bản `PROVISIONAL` vào Redis có TTL. Bản lưu theo
 `provisional_id`, con trỏ mới nhất theo `(scope_id, product, location_id)`.
 Payload có `source_id`, `forecast_revision_id`, `object_id`, khoảng hiệu lực,
-chuỗi phút đã qua DQ, `issued_at` nếu có, `retrieved_at`, `generated_at` và
+chuỗi khoảng 1 phút đã qua DQ, `issued_at` nếu có, `retrieved_at`, `generated_at` và
 `expires_at`. Airflow audit vào Iceberg theo batch. Release Gold tiếp tục cấp
 ngữ cảnh cho nguy cơ, tác động, KG và định tuyến.
-[Plan OpenWeather](../FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
+[Plan Tomorrow.io](../FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
 
 | Giao diện đích | Đầu vào và đầu ra |
 | --- | --- |
-| `GET /api/v1/live/provisional`, `GET /api/v1/live/events` | Đọc forecast OpenWeather còn hạn theo scope, product và điểm. SSE `provisional.updated` gửi ID và context sau khi Redis ghi xong. Web dùng chúng để tải lớp forecast hiện hành. |
+| `GET /api/v1/live/provisional`, `GET /api/v1/live/events` | Đọc forecast Tomorrow.io còn hạn theo scope, product và điểm. SSE `provisional.updated` gửi ID và context sau khi Redis ghi xong. Web dùng chúng để tải lớp forecast hiện hành. |
 | `GET /api/v1/impact/releases/latest` | Nhận `scope_id`, `run_mode` và `product_view`. Trả manifest `PUBLISHED` mới nhất đủ điều kiện. Trả `NO_DATA` khi thiếu release, gắn cờ `STALE` khi đã qua hạn độ mới. |
 | `GET /api/v1/impact/basins/{basin_id}?release_id=...` | Trả kết quả đánh giá, tác động và tiếp cận liên quan đến basin. Nếu release có nhiều target, client chỉ rõ `target_time`. |
 | `GET /api/v1/impact/explain?release_id=...&entity_id=...` | Trả các bước quan hệ KG đã ghim, basin nguồn và căn cứ đường. Với suy giảm tiếp cận, đối chiếu đích trước/sau. Khi thiếu graph version, trả refs đã lưu cùng trạng thái thiếu chi tiết. |
