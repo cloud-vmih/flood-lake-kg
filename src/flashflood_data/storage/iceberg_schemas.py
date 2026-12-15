@@ -23,6 +23,7 @@ _TYPES = {
     "double": pa.float64(),
     "boolean": pa.bool_(),
     "timestamp": pa.timestamp("us", tz="UTC"),
+    "date": pa.date32(),
     "binary": pa.binary(),
     "bbox": pa.list_(pa.float64()),
     "list_long": pa.list_(pa.int64()),
@@ -76,6 +77,41 @@ def _schema(definition: str) -> pa.Schema:
 
 
 _DEFINITIONS = {
+    ("bronze", "openweather_minutely_forecast"): """
+        location_id string !
+        forecast_revision_id string !
+        valid_start timestamp !
+        valid_end timestamp !
+        rain_raw double !
+        raw_unit string !
+        rain_rate_mm_h double !
+        issued_at timestamp ?
+        retrieved_at timestamp !
+        object_id string !
+        quality_status string !
+    """,
+    ("silver", "basin_monitoring_point"): """
+        basin_id string !
+        basin_version string !
+        sampling_version string !
+        location_id string !
+        latitude double !
+        longitude double !
+        weight double !
+    """,
+    ("silver", "basin_minutely_forecast"): """
+        basin_id string !
+        basin_version string !
+        sampling_version string !
+        forecast_set_id string !
+        valid_start timestamp !
+        valid_end timestamp !
+        rain_rate_mm_h double ?
+        rainfall_mm double ?
+        point_coverage_fraction double !
+        forecast_revision_refs json !
+        quality_status string !
+    """,
     **GOLD_ASSESSMENT_SCHEMAS,
     **GOLD_IMPACT_SCHEMAS,
     **GOLD_REPLAY_SCHEMAS,
@@ -106,6 +142,22 @@ _DEFINITIONS = {
         started_at timestamp !
         ended_at timestamp ?
         status string !
+    """,
+    ("meta", "api_usage"): """
+        request_id string !
+        budget_day date !
+        source_id string !
+        product string !
+        location_id string !
+        session_ids list_string !
+        retry_of string ?
+        request_fingerprint string !
+        forecast_revision_id string ?
+        reserved_at timestamp !
+        sent_at timestamp ?
+        finished_at timestamp ?
+        http_status int ?
+        usage_status string !
     """,
     ("meta", "pipeline_runs"): """
         pipeline_run_id string !
@@ -817,6 +869,27 @@ _DEFINITIONS = {
         quality_flags_json json !
     """,
 }
+
+
+# Separate tables preserve the resolution and the original 1-minute contract.
+_DEFINITIONS["bronze", "openweather_15min_forecast"] = (
+    _DEFINITIONS["bronze", "openweather_minutely_forecast"]
+    .replace("rain_raw double !", "rain_raw double ?")
+    .replace("rain_rate_mm_h double !", "rain_rate_mm_h double ?")
+    + "        pop double ?\n"
+)
+_DEFINITIONS["silver", "basin_15min_forecast"] = _DEFINITIONS[
+    "silver", "basin_minutely_forecast"
+]
+
+_DEFINITIONS["bronze", "tomorrow_1min_forecast"] = (
+    _DEFINITIONS["bronze", "openweather_15min_forecast"]
+    .replace("pop double ?", "precipitation_probability_pct double ?")
+    + "        rainfall_mm double ?\n"
+)
+_DEFINITIONS["silver", "basin_1min_forecast"] = _DEFINITIONS[
+    "silver", "basin_minutely_forecast"
+]
 
 
 def table_schema(identifier: tuple[str, str]) -> pa.Schema:

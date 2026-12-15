@@ -10,7 +10,6 @@ import pandas as pd
 
 from flashflood_data.catalog.models import AssetKind, AssetRecord, AssetStatus, RunRecord
 from flashflood_data.core.paths import ProjectPaths
-from flashflood_data.storage.atomic import atomic_target
 
 LEGAL_TRANSITIONS: dict[AssetStatus, set[AssetStatus]] = {
     AssetStatus.DISCOVERED: {AssetStatus.FETCHING, AssetStatus.VALIDATED, AssetStatus.FAILED},
@@ -96,6 +95,9 @@ class AssetCatalog:
 
     @staticmethod
     def _write_rows(path: Path, rows: list[dict[str, object]], columns: Sequence[str]) -> None:
+        # Storage loads Iceberg contracts that use the catalog models.
+        from flashflood_data.storage.atomic import atomic_target
+
         frame = pd.DataFrame(rows, columns=columns)
         with atomic_target(path) as partial:
             frame.to_parquet(partial, engine="pyarrow", index=False)

@@ -1,0 +1,20 @@
+[
+  {
+    "basin_id": "4120068000",
+    "basin_version": "fixture",
+    "sampling_version": "fixture",
+    "location_id": "point-a",
+    "latitude": 21.56318,
+    "longitude": 103.602509,
+    "weight": 0.5
+  },
+  {
+    "basin_id": "4120068000",
+    "basin_version": "fixture",
+    "sampling_version": "fixture",
+    "location_id": "point-b",
+    "latitude": 21.57,
+    "longitude": 103.60,
+    "weight": 0.5
+  }
+]

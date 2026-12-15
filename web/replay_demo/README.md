@@ -18,6 +18,12 @@ Mở <http://127.0.0.1:8098/>. Nếu cổng bận, thêm `--port 8099` vào lệ
 server. Trình duyệt chạy giao diện và API từ cùng một server localhost.
 Sau khi đã có file bundle, lệnh server chỉ cần Python và file local.
 
+Để xem dự báo phút trong cùng dashboard, bật
+`docker compose --profile live up -d --wait live-api` rồi chọn **Live**
+ở thanh trên. Tab nhúng biểu đồ Sơn La từ Live API cổng 8092. Quay về
+**Phát lại** sẽ giữ lưu vực và mốc lịch sử đã chọn. Việc mở tab Live chỉ
+đọc forecast đã có và không mở phiên theo dõi.
+
 Lệnh build dùng `docker compose exec -T trino` để đọc snapshot Iceberg.
 Nó xuất `dataset/replay_demo/replay.json`, được gitignore theo thư mục
 `dataset/`. Có thể chạy trong lúc backfill Silver. Build lại sẽ lấy snapshot

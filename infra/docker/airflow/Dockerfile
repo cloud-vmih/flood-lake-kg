@@ -28,3 +28,6 @@ RUN python -m pip install --no-deps \
       --force-reinstall /opt/flashflood-build \
     && python -m pip check \
     && python -c 'import flashflood_data, geopandas, pyarrow, pyiceberg, rasterio'
+
+RUN python -m pip install --no-cache-dir --no-deps kafka-python==3.0.13 \
+    && python -m pip check

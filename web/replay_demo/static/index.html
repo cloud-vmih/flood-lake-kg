@@ -19,13 +19,17 @@
       FloodLakeKG
     </a>
     <div class="topbar-context">
-      <span class="mode"><span aria-hidden="true">◴</span> Tái dựng lịch sử</span>
+      <nav class="dashboard-views" aria-label="Chế độ dashboard">
+        <a id="view-replay" href="#replay" aria-current="page">Phát lại</a>
+        <a id="view-live" href="#live">Live</a>
+      </nav>
+      <span class="mode"><span aria-hidden="true">◴</span> <span id="view-mode">Tái dựng lịch sử</span></span>
       <span class="topbar-divider"></span>
       <span>Giờ địa phương <strong>UTC+7</strong></span>
     </div>
   </header>
 
-  <main class="workspace">
+  <main class="workspace" id="replay-view">
     <header class="event-header">
       <div>
         <p class="eyebrow">Sơn La <span aria-hidden="true">/</span> Sự kiện lịch sử</p>
@@ -292,6 +296,14 @@
         <dl id="snapshot-list" class="snapshots"></dl>
       </details>
     </footer>
+  </main>
+  <main class="workspace" id="live-view" hidden>
+    <header class="event-header">
+      <h1>Dự báo mưa trực tiếp</h1>
+      <label id="live-basin-control" hidden>Lưu vực <select id="live-basin"></select></label>
+      <a id="live-link" href="http://127.0.0.1:8092/live/">Mở Live trực tiếp</a>
+    </header>
+    <iframe id="live-frame" class="live-frame" title="Dự báo mưa từng phút theo điểm"></iframe>
   </main>
 </body>
 </html>

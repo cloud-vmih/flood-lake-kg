@@ -331,8 +331,14 @@ mưa đạt điều kiện. [Quy trình hiệu chỉnh GFS](docs/calibration/gfs
 ### Dashboard Live và Historical Replay
 
 [Kế hoạch hoàn thiện web ngày 12/12/2026](docs/superpowers/plans/2026-12-12-dashboard-live-replay.vi.md)
-tổng hợp cách nối API, bản đồ, KG, tác động và định tuyến theo release. Luồng
-streaming Kafka, Redis và SSE nằm trong kế hoạch mở rộng Live.
+tổng hợp cách nối API, bản đồ, KG, tác động và định tuyến theo release.
+
+Adaptive Streaming đã có pilot Tomorrow.io. Kafka chuyển sự kiện, Spark
+Structured Streaming chuẩn hóa dự báo từng phút, Redis phục vụ bản tạm qua
+API và SSE. Airflow lưu lịch sử và audit theo batch. Pilot đã thử với dữ liệu
+thật và với phiên mở tự động trong bài phát lại. Lịch tự động mặc định tắt,
+chờ nghiệm thu với Gold Live. [Kết quả pilot](docs/adaptive_streaming_status.vi.md)
+· [Cách chạy](docs/tomorrow_pilot_manual.vi.md).
 
 Service `dashboard-api` hiện đọc release, bản đồ basin và chi tiết basin qua Trino.
 [Cách chạy và kiểm tra trên release hồi cứu](docs/runbooks/dashboard-release-smoke.md).

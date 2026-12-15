@@ -1,0 +1,11 @@
+[
+  {
+    "basin_id": "4120068000",
+    "basin_version": "basin-ab344014e22c8b59",
+    "sampling_version": "sonla-pilot-single-point-v2",
+    "location_id": "sonla-pilot-01",
+    "latitude": 21.563180,
+    "longitude": 103.602509,
+    "weight": 1.0
+  }
+]
