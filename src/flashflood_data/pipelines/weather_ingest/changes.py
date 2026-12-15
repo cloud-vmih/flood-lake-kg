@@ -111,8 +111,10 @@ def make_bronze_changes(result, rows, committed_at) -> tuple[BronzeWeatherChange
 class WeatherChangeStore:
     """Persist manifests, pending pointers and audited receipts in MinIO."""
 
-    def __init__(self, object_store):
+    def __init__(self, object_store, *, direct_backfill: bool = False):
         self.object_store = object_store
+        self.direct_backfill = direct_backfill
+        self.queue_root = f"{_ROOT}/direct-backfill" if direct_backfill else _ROOT
 
     def _write(self, key, document) -> None:
         payload = _json(document)
@@ -126,9 +128,8 @@ class WeatherChangeStore:
             path.write_bytes(payload)
             self.object_store.upload(path, key, {"content-type": "application/json"})
 
-    @staticmethod
-    def _pending_key(change_id):
-        return f"{_ROOT}/pending/{change_id}.json"
+    def _pending_key(self, change_id):
+        return f"{self.queue_root}/pending/{change_id}.json"
 
     @staticmethod
     def _receipt_key(change_id):
@@ -138,7 +139,13 @@ class WeatherChangeStore:
         if self.object_store.exists(self._receipt_key(change.change_id)):
             return None
         document = change.model_dump(mode="json")
-        self._write(change.manifest_key, document)
+        if self.direct_backfill and self.object_store.exists(change.manifest_key):
+            original = BronzeWeatherChange.model_validate_json(self.object_store.read(change.manifest_key))
+            if original.model_copy(update={"bronze_pipeline_run_id": change.bronze_pipeline_run_id}) != change:
+                raise ValueError(f"conflicting weather change evidence: {change.manifest_key}")
+            document = original.model_dump(mode="json")
+        else:
+            self._write(change.manifest_key, document)
         self._write(self._pending_key(change.change_id), {
             "manifest_key": change.manifest_key, "checksum": sha256(_json(document)).hexdigest(),
         })
@@ -165,7 +172,7 @@ class WeatherChangeStore:
     def pending(self, *, preferred=(), limit: int = 8) -> tuple[BronzeWeatherChange, ...]:
         if limit < 1:
             raise ValueError("weather change discovery requires a positive limit")
-        keys = self.object_store.list_files(f"{_ROOT}/pending")
+        keys = self.object_store.list_files(f"{self.queue_root}/pending")
         queued = (Path(key).stem for key in keys)
         changes = []
         for change_id in dict.fromkeys((*preferred, *queued)):

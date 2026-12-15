@@ -5,13 +5,15 @@ HydroBASINS L12. Airflow điều phối các pipeline, MinIO lưu file nguồn, 
 catalog Iceberg, Spark/Sedona xử lý lớp Silver và Trino phục vụ truy vấn.
 
 ```text
-Nguồn → Raw (MinIO) → Bronze (Iceberg) → Silver (Iceberg)
-          └──────────── Meta và Quarantine ────────────┘
+Nguồn → Raw (MinIO) → Bronze (Iceberg) → Silver (Iceberg) → Gold (Iceberg)
+                                              Silver → Neo4j → Gold Impact
+                                 Silver và Gold → Trino → API và dashboard
 ```
 
-Các DAG Landing, Bronze và Silver đã được triển khai. Gold SCS–CN đa cửa sổ,
-dashboard ứng dụng, Knowledge Graph, định tuyến và adaptive streaming OpenWeather
-đang ở giai đoạn thiết kế.
+Pipeline đã triển khai từ Raw đến Gold, gồm đánh giá SCS–CN đa cửa sổ, đồng bộ
+đồ thị Neo4j, đánh giá tác động và định tuyến mô phỏng. Dashboard đã có chế độ
+Trực tiếp và Phát lại lịch sử. Ngưỡng Live theo nguồn đang được hiệu chỉnh.
+Meta lưu audit và lineage. Quarantine lưu dữ liệu bị loại theo quy tắc chất lượng.
 Xem [schema các tầng](docs/schema_contract/data.md) và
 [kiến trúc pipeline](docs/pipeline_architecture_and_roadmap.md).
 
@@ -165,9 +167,9 @@ AOI Sơn La và ghi `bronze.weather_raster_slice`. Một slice giữ hai mảng 
 Raw lâu dài. NOW, PDIR‑Now, IFS và GFS có thể dọn Raw sau **7 ngày** khi đã có bằng chứng
 publish và lineage theo `meta.object_lifecycle`.
 
-PDIR‑Now chạy độc lập và Silver giữ theo nguồn. Gold chọn mưa theo thứ tự
-GSMaP NOW → PDIR‑Now khi chạy operational, hoặc GSMaP Standard → PDIR‑Now →
-ERA5-Land khi hồi cứu. Mỗi lựa chọn khớp đúng cửa sổ giờ tròn. [Chạy thử PDIR](docs/runbooks/pdir_now_fallback.md)
+PDIR‑Now chạy độc lập và Silver giữ theo nguồn. Ở Live, Gold ưu tiên GSMaP NOW
+và dùng PDIR‑Now dự phòng. Historical Replay dùng GSMaP Standard hoặc ERA5-Land.
+Mỗi nguồn phải khớp cửa sổ giờ tròn. [Chạy thử PDIR](docs/runbooks/pdir_now_fallback.md)
 
 DAG ingest tự lập cửa sổ cần bù theo watermark khi Docker bật lại. Ví dụ backfill
 một tháng GSMaP Standard với mốc cuối loại trừ:
@@ -187,6 +189,23 @@ trigger NOW hoặc IFS với conf `{"mode":"live","object_limit":1}`. Sau khi ki
 tra được Raw, Bronze và Silver của lượt thử, bật lịch bằng
 `GSMAP_NOW_LIVE_ENABLED=true` hoặc `IFS_LIVE_ENABLED=true` trong `.env` và cập nhật
 các container Airflow. [Cấu hình, log và cách chạy thử](docs/raw_to_bronze_workflow.md#weather-live).
+
+### Backfill dữ liệu hiệu chỉnh Live
+
+[Job trực tiếp](tools/calibration/direct_weather_backfill.py) nạp runoff GFS
+và mưa PDIR‑Now từ Raw đến Silver, không cần trigger Airflow. Phạm vi mặc định
+là tháng 6–9 của 2022 và 2023 theo giờ Sơn La, kèm 7 ngày mưa PDIR‑Now trước mùa.
+Chạy từ thư mục gốc khi stack và Spark đã bật.
+
+```bash
+docker compose exec -d -w /opt/flashflood airflow-scheduler sh -c \
+  'exec python -u -m tools.calibration.direct_weather_backfill >> dataset/qa/weather_calibration/direct_rainy_fit.log 2>&1'
+tail -f dataset/qa/weather_calibration/direct_rainy_fit.log
+```
+
+Sau khi tắt stack, chạy lại cùng lệnh để tiếp tục từ checkpoint
+`dataset/qa/weather_calibration/direct_rainy_fit.json`. Job đối chiếu dữ liệu
+đã lưu để chỉ bổ sung phần còn thiếu. [Chi tiết phạm vi và kiểm tra](docs/calibration/live-source-readiness.md#backfill-tập-hiệu-chỉnh-gfs-và-pdir-now).
 
 ### Silver
 
@@ -291,13 +310,29 @@ file phụ trợ như metadata lưới và checksum sidecar.
 mưa ERA5-Land tới 31/07/2024 UTC. Mốc cuối và số dòng là thông tin kiểm kê.
 Kiểm tra coverage theo từng basin và khoảng thời gian trước khi dùng để đánh giá.
 
+### Kết quả backfill và hiệu chỉnh Live
+
+Đối soát Silver lúc **16:54 ngày 15/12/2026** theo giờ Việt Nam, trên 179 basin L12.
+
+| Nguồn | Cửa sổ đã có đủ dòng basin | Cửa sổ trong phạm vi backfill |
+| --- | ---: | ---: |
+| GFS `surface_runoff` theo cycle và giờ hiệu lực | 1.104 | 11.760 |
+| Mưa PDIR‑Now theo giờ | 432 | 6.192 |
+
+Job mới đã bổ sung 96 cửa sổ GFS vào Bronze và Silver. Lô GFS đầu đủ
+144/144 cửa sổ và có 25.329 giá trị trong 25.776 dòng basin. Lô PDIR‑Now đầu
+đủ 144/144 cửa sổ từ lượt nạp trước và được bỏ qua. Backfill vẫn đang chạy.
+
+Đợt 26–27/07/2025 được giữ riêng để kiểm thử. Lượt đối chiếu offline có
+7.995/8.592 cặp basin–giờ đủ cả mưa dư PDIR‑Now và runoff GFS cho cửa sổ 3 giờ.
+Bộ ngưỡng Live chưa được công bố vì tập hiệu chỉnh còn thiếu độ phủ và số đợt
+mưa đạt điều kiện. [Quy trình hiệu chỉnh GFS](docs/calibration/gfs-runoff-live.md).
+
 ### Dashboard Live và Historical Replay
 
 [Kế hoạch hoàn thiện web ngày 12/12/2026](docs/superpowers/plans/2026-12-12-dashboard-live-replay.vi.md)
-tổng hợp hiện trạng, số đo PDIR → Silver, thứ tự tối ưu DAG, cách hiệu chỉnh
-ngưỡng Live và các bước nối API, bản đồ, KG, tác động và định tuyến theo release.
-Phần streaming Live dùng Kafka và worker Python để đưa mưa tạm tính lên web
-qua Redis và SSE. Airflow xử lý cùng dữ liệu để công bố bản chính thức.
+tổng hợp cách nối API, bản đồ, KG, tác động và định tuyến theo release. Luồng
+streaming Kafka, Redis và SSE nằm trong kế hoạch mở rộng Live.
 
 Service `dashboard-api` hiện đọc release, bản đồ basin và chi tiết basin qua Trino.
 [Cách chạy và kiểm tra trên release hồi cứu](docs/runbooks/dashboard-release-smoke.md).
@@ -310,24 +345,7 @@ công bố timeline theo giờ vào
 đã ghim và hiển thị riêng những giờ chưa có release.
 [Cách công bố timeline và mở mẫu Sơn La](docs/runbooks/historical-replay.md).
 
-#### Lộ trình demo ban đầu
-
-1. Dựng bản đồ qua FastAPI và Trino. Đọc trực tiếp các bảng Silver cho ranh giới
-   basin, CN nền, biểu đồ mưa–độ ẩm–runoff và các lớp sông, đường, dân số,
-   công trình. Bắt đầu với một lát cắt thời gian đã kiểm tra coverage.
-2. Chuẩn bị **Historical Replay** cho một trận lũ Sơn La. Tính SCS–CN trước
-   theo từng slot với cửa sổ 3 giờ. Hai bảng đề xuất `gold.flood_replay_run`
-   và `gold.flood_replay_slot` ghim thời gian, snapshot và kết quả. Replay dùng
-   cùng bản đồ, tác động và định tuyến với Live. Mở rộng 1 giờ, 6 giờ và dự
-   phóng IFS sau khi chạy được lát cắt đầu tiên.
-3. Pilot OpenWeather sau khi luồng đánh giá chính chạy được. Spark Structured
-   Streaming xử lý forecast tại điểm từ Kafka và ghi Redis để web cập nhật qua SSE.
-   Airflow lưu Bronze và audit theo batch. Silver theo basin cần kiểm chứng sampling.
-   Gold thử nghiệm cần hiệu chỉnh riêng.
-   [Plan OpenWeather](docs/FloodLakeKG_Adaptive_Streaming_Implementation_Plan%20%281%29.md)
-
-[Thiết kế Gold, nguồn dữ liệu dashboard và phạm vi demo](docs/FloodLakeKG_Gold_and_Demo_Design.vi.md).
-[Chạy Historical Replay local](web/replay_demo/README.md).
+[Thiết kế Gold và nguồn dữ liệu dashboard](docs/FloodLakeKG_Gold_and_Demo_Design.vi.md).
 
 ## 5. Xem bảng và log
 

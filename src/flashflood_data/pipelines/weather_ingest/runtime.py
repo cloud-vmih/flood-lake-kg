@@ -1110,7 +1110,9 @@ class WeatherRuntime:
             bounds=_aoi_bounds(self.root, self.config.aoi_path), **resources,
         )
 
-    def publish_bronze_change(self, result: dict[str, object]) -> list[str]:
+    def publish_bronze_change(
+        self, result: dict[str, object], *, store: WeatherChangeStore | None = None,
+    ) -> list[str]:
         """Recover the exact accepted slice keys from the committed Bronze snapshot."""
         from pyiceberg.expressions import In
 
@@ -1134,7 +1136,8 @@ class WeatherRuntime:
             row["available_at"] = observations.get(row["object_id"], row["available_at"])
         committed_at = datetime.fromtimestamp(snapshot.timestamp_ms / 1000, tz=UTC)
         changes = make_bronze_changes(result, rows, committed_at)
-        store = WeatherChangeStore(self.object_store)
+        if store is None:
+            store = WeatherChangeStore(self.object_store)
         pending = []
         for change in changes:
             published = store.publish(change)
@@ -1160,6 +1163,7 @@ class WeatherRuntime:
         repair_plan_uri: str = "",
         grid_registration: GridRegistration | None = None,
         recheck_revisions: bool = False,
+        include_existing_objects: bool = False,
     ) -> dict[str, object]:
         if mode == "coverage_repair":
             if self.config.provider == "gfs_surface":
@@ -1238,7 +1242,7 @@ class WeatherRuntime:
             stream_plans.append((stream, watermark, safe_end, planned))
 
         selection_fields = {"products": tuple(dict.fromkeys(s.product for s in self.config.streams))}
-        if mode == "catchup" or is_pdir_now:
+        if mode == "catchup" or is_pdir_now or include_existing_objects:
             selection_fields["valid_times"] = tuple(sorted({
                 item.window.start.strftime("%Y-%m-%dT%H:%M:%SZ")
                 for _, _, _, planned in stream_plans for item in planned
@@ -1260,6 +1264,7 @@ class WeatherRuntime:
         stream_documents: list[dict[str, object]] = []
         all_missing: list[dict[str, object]] = []
         pdir_object_ids: set[str] = set()
+        existing_object_ids: set[str] = set()
         for stream, watermark, safe_end, planned in stream_plans:
             matching_rows = []
             for item in planned:
@@ -1302,6 +1307,8 @@ class WeatherRuntime:
                     if _matches_planned_object(candidate, item):
                         matching_rows.append((item.asset_id, row))
             existing = {asset_id for asset_id, _ in matching_rows}
+            if include_existing_objects:
+                existing_object_ids.update(str(row.object_id) for _, row in matching_rows)
             if is_pdir_now:
                 expected = planned
                 expected_existing = existing
@@ -1349,6 +1356,7 @@ class WeatherRuntime:
             "spatial_scope_id": spatial_scope_id,
             "streams": stream_documents,
             "missing": all_missing,
+            **({"existing_object_ids": sorted(existing_object_ids)} if include_existing_objects else {}),
             **({"pdir_object_ids": sorted(pdir_object_ids)} if is_pdir_now else {}),
         }
 

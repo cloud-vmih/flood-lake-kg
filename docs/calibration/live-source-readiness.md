@@ -8,6 +8,29 @@ Live cần cùng nhóm kết quả với replay. P99 mưa dùng cho cửa sổ 1
 Policy A dùng P95 mưa dư SCS–CN và P95 runoff bề mặt ở cửa sổ CURRENT 3 giờ.
 Bản replay đã kiểm tra dùng CN II. Q33/Q67 cần thêm khi live chọn CN theo độ ẩm.
 
+## Backfill tập hiệu chỉnh GFS và PDIR-Now
+
+Chạy [job backfill trực tiếp](../../tools/calibration/direct_weather_backfill.py)
+trong container đã có kết nối MinIO, Polaris, Trino và Spark. Lệnh xử lý
+cả hai nguồn cho tháng 6–9 của năm 2022 và 2023 theo giờ Sơn La, gồm
+7 ngày mưa PDIR-Now trước mùa để tính trạng thái trước mưa và các cycle GFS
+sát ranh mùa. Nếu cần chạy một nguồn, thêm `--source gfs_surface` hoặc
+`--source pdir_now`. Dùng `--max-batches 1` để thử một lô trên mỗi nguồn.
+
+```bash
+docker compose exec -T -w /opt/flashflood airflow-scheduler \
+  python -u -m tools.calibration.direct_weather_backfill
+```
+
+Job gọi trực tiếp các service Raw và Bronze, rồi gửi Silver vào Spark Gateway
+và ghi audit. Các lô dùng chung một tiến trình ghi. Trước khi tải, job đối chiếu
+Raw và kiểm số cửa sổ đã có trong Bronze và Silver. Sau mỗi lô, checkpoint
+`dataset/qa/weather_calibration/direct_rainy_fit.json` lưu số cửa sổ và số
+giá trị đo được. Chạy lại cùng lệnh để bỏ qua lô đã đủ và thử lại lô còn thiếu.
+Lô được đánh dấu đủ khi Bronze có cửa sổ và Silver có dòng cho toàn bộ tập
+basin hiện hành. Điều kiện chọn mẫu hiệu chỉnh, như giá trị hợp lệ và độ phủ
+tối thiểu, tiếp tục được kiểm ở bước hiệu chỉnh offline.
+
 ## Phép thử Live ngày 14/12/2026
 
 Chọn giờ đích **10:00 Việt Nam** (`03:00Z`) với cutoff **12:10 Việt Nam**

@@ -63,8 +63,9 @@ def _check_bronze_ancestry(runtime, published: int, pinned: int) -> None:
     raise ValueError("Bronze change is outside the pinned snapshot history")
 
 
-def plan_incremental_change(runtime, *, preferred=()) -> dict[str, object] | None:
-    store = WeatherChangeStore(runtime.object_store)
+def plan_incremental_change(runtime, *, preferred=(), store=None) -> dict[str, object] | None:
+    if store is None:
+        store = WeatherChangeStore(runtime.object_store)
     pending = store.pending(preferred=preferred, limit=1)
     if not pending:
         return None
@@ -82,8 +83,9 @@ def plan_incremental_change(runtime, *, preferred=()) -> dict[str, object] | Non
     }
 
 
-def execute_incremental_change(runtime, plan, *, orchestrator_run_id: str):
-    store = WeatherChangeStore(runtime.object_store)
+def execute_incremental_change(runtime, plan, *, orchestrator_run_id: str, store=None):
+    if store is None:
+        store = WeatherChangeStore(runtime.object_store)
     change = store.read(str(plan["change_id"]))
     if change is None:
         return store.replay_event(str(plan["change_id"]), orchestrator_run_id=orchestrator_run_id)

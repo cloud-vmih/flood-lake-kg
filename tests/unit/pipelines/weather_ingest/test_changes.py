@@ -74,6 +74,42 @@ def test_receipt_replays_the_silver_event_only_for_its_original_run():
     assert store.replay_event(change.change_id, orchestrator_run_id="duplicate-run") is None
 
 
+def test_direct_backfill_queue_does_not_feed_the_airflow_consumer():
+    end = datetime(2026, 12, 2, 3, tzinfo=UTC)
+    objects = MemoryObjects()
+    airflow = WeatherChangeStore(objects)
+    direct = WeatherChangeStore(objects, direct_backfill=True)
+    result = {
+        "snapshot_id": 137, "pipeline_run_id": "bronze-run",
+        "status": "succeeded", "object_ids": ["a"],
+    }
+    (change,) = make_bronze_changes(result, [_row(end)], end)
+    assert direct.publish(change) == change.change_id
+    assert airflow.pending() == ()
+    assert direct.pending() == (change,)
+
+    direct.acknowledge(change, silver_snapshot_id=234)
+    assert direct.pending() == ()
+    assert airflow.publish(change) is None
+
+
+def test_direct_recovery_reuses_original_manifest_provenance():
+    end = datetime(2026, 12, 2, 3, tzinfo=UTC)
+    objects = MemoryObjects()
+    airflow = WeatherChangeStore(objects)
+    direct = WeatherChangeStore(objects, direct_backfill=True)
+    result = {
+        "snapshot_id": 137, "pipeline_run_id": "bronze-run",
+        "status": "succeeded", "object_ids": ["a"],
+    }
+    (original,) = make_bronze_changes(result, [_row(end)], end)
+    airflow.publish(original)
+
+    recovered = original.model_copy(update={"bronze_pipeline_run_id": "direct-recovery"})
+    assert direct.publish(recovered) == original.change_id
+    assert direct.pending() == (original,)
+
+
 def test_blocked_or_empty_batch_does_not_produce_change():
     end = datetime(2026, 12, 2, 3, tzinfo=UTC)
     result = {"snapshot_id": 137, "pipeline_run_id": "bad-run", "object_ids": ["a"]}

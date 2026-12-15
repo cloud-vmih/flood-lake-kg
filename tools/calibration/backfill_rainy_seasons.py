@@ -94,7 +94,7 @@ def timestamp(dt):
     return f"from_iso8601_timestamp({literal(dt.isoformat())})"
 
 
-def slot_counts(batch, version, basin_count):
+def slot_counts(batch, version, basin_count, *, server=TRINO):
     slots = batch.slots()
     start, end = map(timestamp, (min(t for _, t in slots), max(t for _, t in slots)))
     variable = "surface_runoff" if batch.gfs else "precipitation"
@@ -112,7 +112,7 @@ def slot_counts(batch, version, basin_count):
         for cycle, end in slots
     )
     result = query(
-        TRINO,
+        server,
         f"""
         WITH expected(cycle, slot_end) AS (VALUES {expected}),
         bronze AS (

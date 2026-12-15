@@ -124,6 +124,38 @@ def test_backfill_filters_existing_objects_before_applying_run_limit() -> None:
     ]
 
 
+def test_direct_backfill_recovers_existing_raw_from_only_its_requested_windows():
+    root = Path(__file__).resolve().parents[4]
+    config = load_weather_config(root / "config/pipelines/weather/gsmap_standard.yaml")
+    seen = []
+
+    def available_objects(source_id, *, products, valid_times):
+        assert source_id == "gsmap"
+        assert products == ("gauge_standard_v8",)
+        assert valid_times == ("2020-01-01T00:00:00Z", "2020-01-01T01:00:00Z")
+        return tuple(seen)
+
+    runtime = WeatherRuntime(
+        root=root, config=config, settings=SimpleNamespace(),
+        inventory=SimpleNamespace(available_objects=available_objects), table_store=SimpleNamespace(),
+        meta=SimpleNamespace(), object_store=SimpleNamespace(),
+    )
+    safe_ends = {"gauge_standard": "2020-01-02T00:00:00Z"}
+    request = {
+        "mode": "backfill", "requested_start": "2020-01-01T00:00:00Z",
+        "requested_end": "2020-01-01T02:00:00Z", "spatial_scope_id": "sonla-scope-v1",
+        "include_existing_objects": True,
+    }
+    initial = runtime.plan_document({}, safe_ends, **request)
+    planned = PlannedWeatherObject.model_validate(initial["missing"][0])
+    seen.append(_stored(planned, object_id="reused-raw"))
+
+    resumed = runtime.plan_document({}, safe_ends, **request)
+
+    assert resumed["existing_object_ids"] == ["reused-raw"]
+    assert resumed["missing"] == initial["missing"][1:]
+
+
 def test_fetch_does_not_write_shared_iceberg_audit_from_parallel_task(
     tmp_path: Path, monkeypatch
 ) -> None:
