@@ -13,6 +13,7 @@ import { ReplaySeries } from "./features/replay/ReplaySeries";
 import { useReplay } from "./features/replay/useReplay";
 import { RoutingPanel } from "./features/routing/RoutingPanel";
 import { useRouting } from "./features/routing/useRouting";
+import { PointForecast } from "./features/tomorrow/PointForecast";
 import { usePublishedView } from "./state/context";
 
 const params = new URLSearchParams(window.location.search);
@@ -181,6 +182,7 @@ export default function App() {
         {view?.status === "STALE" && <div className="notice" role="status">
           Release này đã qua hạn độ mới. Kiểm tra giờ hiệu lực trước khi đối chiếu.
         </div>}
+        {mode === "operational" && <PointForecast basin={selected} onSelectBasin={select} />}
         {workspace === "overview" && <Overview geometry={geometry} selected={basin} select={select}
           filter={filter} onFilter={setFilter} hours={hours} published={!!layer} />}
 

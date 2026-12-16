@@ -95,6 +95,52 @@ def test_monitoring_points_only_lists_configured_basin():
             unknown = await client.get(route, params={"basin_id": "unconfigured"})
             assert unknown.status_code == 200
             assert unknown.json() == {"points": []}
+            all_points = await client.get(route)
+            assert all_points.json() == {"points": [
+                {"scope_id": "sonla-pilot", "basin_id": "4120068000", "location_id": "sonla-pilot-01"},
+            ]}
+
+    asyncio.run(scenario())
+
+
+def test_open_session_uses_configured_point_and_reuses_open_session(tmp_path, monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+
+    from flashflood_data.live import monitoring
+    from flashflood_data.serving.live import session_api
+    from flashflood_data.serving.live.api import app
+
+    ledger = tmp_path / "pilot.sqlite"
+    monitoring.initialize(ledger)
+    mapping = tmp_path / "points.json"
+    mapping.write_text(json.dumps([{
+        "basin_id": "420001", "location_id": "other-point", "latitude": 21.4, "longitude": 103.5,
+        "basin_version": "v1", "sampling_version": "v1", "weight": 1,
+    }]))
+    monkeypatch.setattr(session_api, "POINT_MAPPING", mapping)
+    monkeypatch.setenv("LIVE_MONITOR_LEDGER", str(ledger))
+    monkeypatch.setenv("LIVE_MONITOR_OPERATOR_TOKEN", "fixture-only")
+
+    async def in_process(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(session_api.asyncio, "to_thread", in_process)
+
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            route = "/api/v1/live/sessions"
+            headers = {"Authorization": "Bearer fixture-only"}
+            data = {"basin_id": "420001", "location_id": "other-point"}
+            missing = await client.post(route, json={**data, "basin_id": "wrong"}, headers=headers)
+            assert missing.status_code == 404
+            first = await client.post(route, json=data, headers=headers)
+            second = await client.post(route, json=data, headers=headers)
+            assert first.status_code == second.status_code == 201
+            assert first.json() == second.json()
+            now = datetime.now(UTC)
+            assert len(monitoring.sessions(ledger, now)) == 1
+            job = monitoring.reserve_due_poll(ledger, now)
+            assert (job["location_id"], job["latitude"], job["longitude"]) == ("other-point", 21.4, 103.5)
 
     asyncio.run(scenario())
 

@@ -72,17 +72,27 @@ def _transaction(path: Path, *, write: bool = True):
 
 def open_session(path: Path, *, basin_id: str, location_id: str, latitude: float,
                  longitude: float, interval_seconds: int | None, duration_seconds: int,
-                 now: datetime) -> str:
+                 now: datetime, reuse_active: bool = False) -> str:
     if not basin_id.strip() or not location_id.strip() or any(c.isspace() for c in location_id):
         raise ValueError("basin and location identifiers are required")
     if (interval_seconds is not None and interval_seconds < 60) or duration_seconds <= 0:
         raise ValueError("poll interval must be at least 60 seconds and duration positive")
     if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
         raise ValueError("coordinates are out of range")
+    current = _timestamp(now)
     with _transaction(path) as db:
+        if reuse_active:
+            existing = db.execute("""
+                SELECT s.session_id FROM session s JOIN point p USING (location_id)
+                WHERE s.basin_id = ? AND s.location_id = ? AND s.closed_at IS NULL AND s.expires_at > ?
+                  AND p.latitude = ? AND p.longitude = ?
+                ORDER BY s.expires_at DESC, s.session_id LIMIT 1
+            """, (basin_id, location_id, current, latitude, longitude)).fetchone()
+            if existing:
+                return existing["session_id"]
         return _insert_session(
             db, basin_id, location_id, latitude, longitude, interval_seconds,
-            _timestamp(now), duration_seconds,
+            current, duration_seconds,
         )
 
 

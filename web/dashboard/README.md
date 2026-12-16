@@ -11,9 +11,17 @@ docker compose --profile query up -d --build --wait dashboard-routing dashboard-
 - **Sự kiện lịch sử** hiển thị hồ sơ, bằng chứng và liên kết tới các phiên **Phát lại lịch sử** tương ứng. Có thể phát, tạm dừng và tua từng giờ. Bản đồ, biểu đồ, tác động và tuyến cùng ghim theo mốc. Giờ thiếu release vẫn giữ ranh giới và hiện trạng thái thiếu đánh giá.
 - **So sánh tuyến** ghim A/B tại điểm nối vào mạng. Đường xanh là tuyến theo mức cảnh báo, tím là tuyến phụ khi có, nét chấm là tuyến ngắn nhất để đối chứng. Có thể bật chính sách bảo thủ và xét trước 1–6 giờ. Khi thiếu mốc xét trước, giao diện báo thiếu căn cứ cho tuyến theo rủi ro. Release thử nghiệm hiện nhãn **Mô phỏng**.
 - **Trực tiếp** theo dõi cập nhật qua SSE và kiểm tra định kỳ. Kết quả thời tiết tạm hoặc Silver có nhãn riêng. Phần CURRENT/PROJECTED hiển thị trạng thái chờ khi chưa có Gold tương ứng.
+- **Dự báo mưa theo phút** trong chế độ Trực tiếp lấy dữ liệu Tomorrow.io tại điểm đã cấu hình. Chọn lưu vực và điểm, nhập mã `LIVE_MONITOR_OPERATOR_TOKEN` rồi bấm **Xem dự báo** để mở phiên 30 phút hoặc dùng lại phiên đang mở. Bản mới cập nhật trên biểu đồ qua SSE. Phần này hiển thị được khi chưa có release Gold.
 - Dùng `/events`, `/impact`, `/routing` hoặc `/basins/<basin_id>` để mở thẳng màn hình. Mở timeline cụ thể qua `?replay=<replay_run_id>`, release hồi cứu qua `?release=<release_id>` và Live qua `?mode=live`. Với release nhiều mốc, thêm `&target=<ISO-8601>`.
 
 Nginx phục vụ UI và chuyển các request `/api/` tới FastAPI qua mạng Compose.
+Các request dự báo tại điểm đi qua `live-api`. Để chạy đủ luồng lấy dữ liệu, bật các worker Tomorrow.io cùng `live-api`.
+
+```bash
+docker compose --profile live --profile live-worker up -d \
+  live-api tomorrow-collector tomorrow-relay tomorrow-stream
+```
+
 FastAPI chuyển hai request định tuyến sang `dashboard-routing`, dịch vụ dùng lại
 graph và thuật toán của panel định tuyến. Cả ba service chạy trong profile `query`.
 [Công bố và kiểm tra timeline Historical Replay](../../docs/runbooks/historical-replay.md) · [Kiểm tra API và release mẫu](../../docs/runbooks/dashboard-release-smoke.md).
