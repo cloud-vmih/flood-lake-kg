@@ -47,6 +47,19 @@ done
 tail -f dataset/qa/weather_calibration/offline_weather/{gfs_surface,pdir_now}.log
 ```
 
+Khi chạy cùng streaming và các DAG Weather, có thể để backfill PDIR trong
+container riêng để tách giới hạn bộ nhớ khỏi scheduler. Dùng cùng thư mục
+đầu ra và giữ một tiến trình cho mỗi nguồn:
+
+```bash
+docker compose run --rm -d --no-deps --name flood-pdir-offline-backfill \
+  -w /opt/flashflood --entrypoint sh airflow-scheduler -ec '
+    exec python -u -m tools.calibration.offline_weather --source pdir_now \
+      --year 2022 --year 2023 --year 2024 --fetch-workers 6 \
+      >> dataset/qa/weather_calibration/offline_weather/pdir_now.log 2>&1
+  '
+```
+
 Mỗi lô dùng chung một HTTP client. Mặc định PDIR-Now có 6 luồng tải, GFS có 3. Có thể đặt `--fetch-workers` từ 1 đến 6 cho từng tiến trình. Nếu `http429` hoặc `retries` tăng liên tục, giảm số luồng ở lần chạy tới. Bộ đếm trong log tính theo lô. `elapsed_s` là thời gian thực từ lúc bắt đầu tải, `aggregate_checkpoint_s` là phần thời gian xử lý tại máy, có thể trùng với lúc các luồng khác đang tải.
 
 File tải xong trước được xử lý trước. Job lưu tạm một phần Parquet cho mỗi giờ PDIR-Now hoặc mỗi cycle GFS đã tổng hợp đủ, kể cả khi một số giá trị bị null do độ phủ. Các phần nằm tại `<nguồn>/<năm>/.parts/<lô>/`. Khi chạy tiếp, job kiểm tra SHA-256 và chỉ tái sử dụng phần khớp yêu cầu tải và cấu hình đã ghim. `restored` là số phần được dùng lại. File còn tải dở hoặc chưa có checkpoint hợp lệ sẽ phải tải lại.

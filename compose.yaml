@@ -255,6 +255,7 @@ services:
     <<: *spark-image
     profiles: [live]
     mem_limit: 2048m
+    restart: unless-stopped
     depends_on:
       kafka-topic-init:
         condition: service_completed_successfully
@@ -526,6 +527,7 @@ services:
         airflow pools set weather_fetch 4 "Limits concurrent dynamic provider requests"
         airflow pools set weather_raw_writer 1 "Serializes dynamic Raw and Meta Iceberg writers"
         airflow pools set weather_bronze_writer 1 "Serializes dynamic Bronze Iceberg writers"
+        airflow pools set weather_maintenance 1 "Limits Iceberg weather maintenance to one operation"
         airflow pools set source_grid_writer 1 "Serializes Silver source grid publication"
         airflow pools set silver_writer 1 "Serializes Silver Spark applications"
         airflow pools set gold_writer 1 "Serializes Gold Iceberg publication"
@@ -565,7 +567,10 @@ services:
 
   airflow-dag-processor:
     <<: *airflow-common
-    mem_limit: 512m
+    mem_limit: 768m
+    environment:
+      <<: *airflow-environment
+      AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
     depends_on:
       airflow-init:
         condition: service_completed_successfully
@@ -842,6 +847,37 @@ services:
       timeout: 5s
       retries: 12
       start_period: 10s
+    restart: unless-stopped
+    networks: [lakehouse]
+
+  spark-maintenance-gateway:
+    <<: *spark-image
+    profiles: [maintenance]
+    mem_limit: 1536m
+    cpus: 1.0
+    entrypoint: [python3, /opt/spark/jobs/submit_gateway.py]
+    environment:
+      POLARIS_URI: http://polaris:8181/api/catalog
+      POLARIS_CATALOG: flood_lakehouse
+      POLARIS_CLIENT_ID: ${POLARIS_CLIENT_ID:?run make lakehouse-init}
+      POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET:?run make lakehouse-init}
+      MINIO_ENDPOINT: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?run make lakehouse-init}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
+      AWS_REGION: us-east-1
+      PYTHONPATH: /opt/flashflood/src:/opt/spark/jobs
+      SPARK_MASTER_URL: local[1]
+      SPARK_ALLOWED_ENTRYPOINT: flashflood_data.pipelines.weather_maintenance.spark_job
+      SPARK_APPLICATION_TIMEOUT_SECONDS: "300"
+    volumes:
+      - ./config:/opt/flashflood/config:ro,z
+      - ./spark/jobs:/opt/spark/jobs:ro,z
+      - ./src:/opt/flashflood/src:ro,z
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8090/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     restart: unless-stopped
     networks: [lakehouse]
 

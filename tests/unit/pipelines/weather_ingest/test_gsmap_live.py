@@ -206,18 +206,24 @@ def _ftp_unavailable(_host):
     raise ConnectionRefusedError("FTP unavailable")
 
 
-def test_https_fallback_lists_live_window_and_downloads_without_ftp_credentials(tmp_path):
+@pytest.mark.parametrize("archive_status", [200, 404])
+def test_https_fallback_lists_live_window_and_downloads_without_ftp_credentials(tmp_path, archive_status):
     latest = MIRROR + "/now/latest/"
     filename = "gsmap_gauge_now.20261213.0600_0659.dat.gz"
+    archive = MIRROR + "/now/half_hour_G/2026/12/13/gsmap_gauge_now.20261213.0600.dat.gz"
+    requested = []
 
     def handler(request):
+        requested.append(str(request.url))
         assert "authorization" not in request.headers
         if str(request.url) == latest:
             return httpx.Response(200, html=(
                 f'<a href="{filename}">Gauge</a>'
                 '<a href="https://other.test/gsmap_gauge_now.20261213.0630.dat.gz">external</a>'
             ))
-        assert str(request.url) == latest + filename
+        if str(request.url) == archive:
+            return httpx.Response(archive_status, content=b"mirror raster")
+        assert str(request.url) == latest + filename and archive_status == 404
         return httpx.Response(200, content=b"mirror raster")
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
@@ -229,7 +235,8 @@ def test_https_fallback_lists_live_window_and_downloads_without_ftp_credentials(
             **planned.options, "provider_asset_url": asset.url,
         }})
         fetched = provider.fetch(live, tmp_path)
-    assert fetched.source_uri == latest + filename
+    assert requested == [latest, archive, *([latest + filename] if archive_status == 404 else [])]
+    assert fetched.source_uri == (archive if archive_status == 200 else latest + filename)
     assert fetched.planned == planned
     assert fetched.path.read_bytes() == b"mirror raster"
 

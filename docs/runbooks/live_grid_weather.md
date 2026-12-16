@@ -20,17 +20,25 @@ cập nguồn đang hoạt động. Unpause các DAG nguồn để nhận receip
 `silver_weather_incremental` để nhận thay đổi từ Bronze.
 Chỉ cấu hình các nguồn muốn chuyển quyền tải cho collector.
 
+Khi FTP của GSMaP NOW không truy cập được, collector có thể đọc danh sách
+`now/latest/` từ máy chủ HTTPS tạm của JAXA và lấy gzip thật ở
+`now/half_hour_G/YYYY/MM/DD/`. Tên file ở thư mục ngày dùng giờ bắt đầu của
+cửa sổ. Các request đến máy chủ tạm dùng quyền truy cập công khai.
+
 ```dotenv
 WEATHER_GRID_STREAM_SOURCES=gfs_surface,pdir_now,gsmap_now
 WEATHER_INCREMENTAL_ENABLED=true
 ```
 
-Đợi các job trong container Airflow hiện tại hoàn tất trước khi recreate.
-Hai profile `live` và `live-grid` dùng chung Kafka và Redis với pilot Tomorrow.io.
+Nếu `WEATHER_INCREMENTAL_ENABLED=true` đã được nạp trong scheduler, chỉ
+cần cập nhật DAG processor để thay đổi lịch của DAG nguồn. Nếu vừa đổi cờ
+incremental, đợi các job trong scheduler hoàn tất hoặc chuyển backfill ngoại
+tuyến sang container riêng rồi mới recreate scheduler. Hai profile `live`
+và `live-grid` dùng chung Kafka và Redis với pilot Tomorrow.io.
 
 ```bash
 make lakehouse-airflow-build
-docker compose up -d airflow-api-server airflow-scheduler airflow-dag-processor
+docker compose up -d --no-deps airflow-dag-processor
 docker compose --profile live --profile live-grid up -d \
   grid-weather-collector grid-weather-worker grid-weather-archive
 docker compose --profile query up -d --build dashboard-api dashboard-web

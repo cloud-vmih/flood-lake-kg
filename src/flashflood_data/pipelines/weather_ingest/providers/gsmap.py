@@ -84,7 +84,11 @@ class GsmapProvider:
         base = self._fallback_base
         if planned.options.get("provider_asset_url"):
             return f"{base}/now/latest/{PurePosixPath(primary.path).name}"
-        start = planned.window.start
+        return self._fallback_archive_url(planned)
+
+    def _fallback_archive_url(self, planned: PlannedWeatherObject) -> str:
+        base = self._fallback_base
+        start = planned.window.start.astimezone(UTC)
         return f"{base}/now/half_hour_G/{start:%Y/%m/%d}/gsmap_gauge_now.{start:%Y%m%d.%H%M}.dat.gz"
 
     @staticmethod
@@ -300,7 +304,15 @@ class GsmapProvider:
         if "*" in urlsplit(url).path:
             raise ValueError("GSMaP revision wildcards require an FTP endpoint")
         path = target_path(target_dir, planned, self.stream.filename_suffix)
+        listed_url = url
+        if anonymous and self._fallback_base and url.startswith(f"{self._fallback_base}/now/latest/"):
+            # The temporary mirror lists named links in latest/, while the dated
+            # archive serves the actual gzip using the start time alone.
+            url = self._fallback_archive_url(planned)
         response = self.client.get(url, auth=self._http_auth(anonymous), follow_redirects=not anonymous)
+        if url != listed_url and response.status_code == 404:
+            url = listed_url
+            response = self.client.get(url, auth=None, follow_redirects=False)
         response.raise_for_status()
         path.write_bytes(response.content)
         return self._fetched(planned, path, url)

@@ -6,7 +6,7 @@ import pytest
 
 from flashflood_data.pipelines.tomorrow_archive import runtime
 
-pytest.importorskip("kafka")
+kafka = pytest.importorskip("kafka")
 
 
 def test_batch_acknowledges_only_after_durable_writes(monkeypatch):
@@ -46,3 +46,25 @@ def test_batch_acknowledges_only_after_durable_writes(monkeypatch):
     assert order == ["quarantine", "quarantine", "bronze_meta", ("commit", 12)]
     assert result == {"archived": 1, "rejected": 1, "ignored": 0, "rows": 60,
                       "next_offsets": {"1": 12}}
+
+
+def test_batch_waits_for_first_receipt_after_consumer_assignment(monkeypatch):
+    partition = kafka.TopicPartition("weather.payload.ready.v1", 1)
+    receipt = SimpleNamespace(offset=4, value=b'{"scope_id":"sonla-pilot","source_id":"tomorrow_io"}')
+    batches = iter(({}, {partition: [receipt]}))
+    calls = []
+
+    class Consumer:
+        def poll(self, *, timeout_ms, max_records):
+            calls.append(("poll", timeout_ms, max_records))
+            return next(batches)
+
+        def commit(self, *, offsets):
+            calls.append(("commit", offsets[partition].offset))
+
+    monkeypatch.setattr(runtime, "archive_receipt", lambda *args, **kwargs: {"rows": 60})
+    result = runtime.archive_batch(Consumer(), runtime.ArchiveBatchRequest(max_receipts=5),
+                                   store=None, raw_store=None, bucket="raw", orchestrator_run_id="test")
+    assert calls == [("poll", 5000, 5), ("poll", 5000, 5), ("commit", 5)]
+    assert result["archived"] == 1
+    assert result["rows"] == 60

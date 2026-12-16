@@ -202,7 +202,13 @@ def archive_batch(consumer, request, *, store, raw_store, bucket, orchestrator_r
 
     counts = {"archived": 0, "rejected": 0, "ignored": 0, "rows": 0}
     offsets = {}
-    for partition, records in consumer.poll(timeout_ms=5000, max_records=request.max_receipts).items():
+    # A fresh scheduled consumer can use its first poll to join the group.
+    # Give it a bounded window to fetch after assignment before reporting no data.
+    for _ in range(3):
+        batch = consumer.poll(timeout_ms=5000, max_records=request.max_receipts)
+        if batch:
+            break
+    for partition, records in batch.items():
         for record in records:
             try:
                 try:
@@ -240,9 +246,14 @@ def run_archive_batch(request: ArchiveBatchRequest, orchestrator_run_id: str) ->
     group_id = f"tomorrow-archive-{sha256(identity.encode()).hexdigest()[:24]}"
     settings = LakehouseSettings()
     store = IcebergTableStore(load_polaris_catalog(settings))
-    ledger = os.getenv("TOMORROW_PILOT_LEDGER")
+    configured_ledger = os.getenv("TOMORROW_PILOT_LEDGER")
+    ledger = Path(configured_ledger) if configured_ledger else None
+    if ledger is None and request.smoke_namespace is None:
+        shared_ledger = settings.staging_root / "tomorrow-pilot" / "controller.sqlite"
+        if shared_ledger.is_file():
+            ledger = shared_ledger
     audit_count = sync_poll_audit(
-        Path(ledger), store, namespace=request.smoke_namespace or "meta", now=datetime.now(UTC),
+        ledger, store, namespace=request.smoke_namespace or "meta", now=datetime.now(UTC),
     ) if ledger else 0
     with KafkaConsumer(
         TOPIC, bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092"),

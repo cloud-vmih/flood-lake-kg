@@ -13,6 +13,7 @@ license_id: chrs-pdirnow
 license_uri: https://chrsdata.eng.uci.edu/
 max_objects_per_run: 24
 task_batch_size: 6
+backfill_task_batch_size: 12
 bronze_task_batch_size: 24
 streams:
   - stream_id: hourly

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import traceback
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -21,6 +20,7 @@ from flashflood_data.shared.spark.models import (
     SparkApplicationResult,
     load_spark_runtime_config,
 )
+from flashflood_data.shared.spark.object_io import put_text_object as _put_manifest
 from flashflood_data.shared.spark.publish import SparkTablePublisher
 from flashflood_data.shared.spark.quality import (
     apply_quality_plan,
@@ -52,26 +52,6 @@ def read_plan(request: SparkApplicationRequest) -> dict:
     if plan["snapshots"] != [asdict(snapshot) for snapshot in request.snapshots]:
         raise ValueError("static snapshot contract mismatch")
     return plan
-
-
-def _put_manifest(spark, uri: str, payload: str) -> None:
-    """Use Iceberg S3FileIO already installed in the Spark JVM, without new SDKs."""
-    io = spark._jvm.org.apache.iceberg.aws.s3.S3FileIO()
-    io.initialize({
-        "s3.endpoint": os.environ["MINIO_ENDPOINT"],
-        "s3.path-style-access": "true",
-        "s3.region": "us-east-1",
-        "s3.access-key-id": os.environ["AWS_ACCESS_KEY_ID"],
-        "s3.secret-access-key": os.environ["AWS_SECRET_ACCESS_KEY"],
-    })
-    try:
-        stream = io.newOutputFile(uri).createOrOverwrite()
-        try:
-            stream.write(bytearray(payload.encode("utf-8")))
-        finally:
-            stream.close()
-    finally:
-        io.close()
 
 
 def _run(request: SparkApplicationRequest) -> SparkApplicationResult:

@@ -128,8 +128,14 @@ class WeatherPipelineConfig(ImmutableModel):
     max_objects_per_run: int = Field(gt=0)
     backfill_max_objects_per_run: int | None = Field(default=None, gt=0)
     task_batch_size: int = Field(default=1, gt=0)
+    backfill_task_batch_size: int | None = Field(default=None, gt=0)
     bronze_task_batch_size: int = Field(default=1, gt=0)
     streams: tuple[WeatherStreamConfig, ...]
+
+    def fetch_batch_size(self, mode: str) -> int:
+        if mode == "backfill" and self.backfill_task_batch_size is not None:
+            return self.backfill_task_batch_size
+        return self.task_batch_size
 
     @model_validator(mode="after")
     def unique_streams(self) -> "WeatherPipelineConfig":

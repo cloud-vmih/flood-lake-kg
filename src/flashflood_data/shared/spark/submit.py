@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import subprocess
 import logging
+import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
@@ -62,8 +62,8 @@ class SparkSubmitter:
     ) -> None:
         if not command_prefix or any(not item for item in command_prefix):
             raise ValueError("spark-submit command prefix cannot be empty")
-        if not master.startswith("spark://"):
-            raise ValueError("Spark master must use a spark:// URL")
+        if not master.startswith("spark://") and master != "local[1]":
+            raise ValueError("Spark master must use a spark:// URL or bounded local[1] mode")
         if timeout_seconds < 1:
             raise ValueError("Spark submit timeout must be positive")
         self.command_prefix = tuple(command_prefix)

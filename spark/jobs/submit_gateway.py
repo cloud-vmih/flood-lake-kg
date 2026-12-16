@@ -99,9 +99,13 @@ def _bounded_run(command, *, text, capture_output, check, timeout):
 
 
 def _submitter() -> SparkSubmitter:
+    master = os.environ.get("SPARK_MASTER_URL", "spark://spark-master:7077")
+    command = ("/opt/spark/bin/spark-submit",)
+    if master == "local[1]":
+        command += ("--driver-memory", "640m", "--conf", "spark.ui.enabled=false")
     return SparkSubmitter(
-        command_prefix=("/opt/spark/bin/spark-submit",),
-        master=os.environ.get("SPARK_MASTER_URL", "spark://spark-master:7077"),
+        command_prefix=command,
+        master=master,
         cli_path="/opt/flashflood/src/flashflood_data/shared/spark/cli.py",
         timeout_seconds=int(os.environ.get("SPARK_APPLICATION_TIMEOUT_SECONDS", "3600")),
         runner=_bounded_run,
@@ -143,6 +147,10 @@ class Handler(BaseHTTPRequestHandler):
             )
         except (TypeError, ValueError, json.JSONDecodeError):
             self._json(400, {"error": "invalid_request"})
+            return
+        allowed_entrypoint = os.environ.get("SPARK_ALLOWED_ENTRYPOINT")
+        if allowed_entrypoint and request.entrypoint != allowed_entrypoint:
+            self._json(403, {"error": "entrypoint_not_allowed"})
             return
         with _SUBMIT_LOCK:
             result = _submitter().submit(request)

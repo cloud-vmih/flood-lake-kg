@@ -226,7 +226,7 @@ def build_weather_dag(dag_id: str, config_path: Path):
                 *batch_documents(latest, config.task_batch_size),
                 *batch_documents(other, config.task_batch_size),
             ]
-        return batch_documents(plan["missing"], config.task_batch_size)
+        return batch_documents(plan["missing"], config.fetch_batch_size(str(plan["mode"])))
 
     @task(
         retries=3,

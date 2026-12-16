@@ -1,0 +1,21 @@
+scheduled_mode: inspect
+manifest_minimum: 128
+writer_quiet_minutes: 2
+minimum_available_mib: 2048
+meta:
+  meta.object_lifecycle:
+    key: object_id
+    timestamp: last_checked_at
+    automatic: true
+  meta.pipeline_runs:
+    key: pipeline_run_id
+    timestamp: started_at
+    automatic: true
+  meta.quality_results:
+    key: pipeline_run_id
+    timestamp: checked_at
+    automatic: false
+  meta.source_objects:
+    key: object_id
+    timestamp: retrieved_at
+    automatic: false

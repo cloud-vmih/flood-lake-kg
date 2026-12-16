@@ -90,6 +90,8 @@ def main() -> None:
             "key.serializer": "org.apache.kafka.common.serialization.StringSerializer",
             "value.serializer": "org.apache.kafka.common.serialization.StringSerializer",
             "max.block.ms": "15000",
+            "request.timeout.ms": "10000",
+            "delivery.timeout.ms": "25000",
         }.items():
             properties.setProperty(key, value)
         producer = jvm.org.apache.kafka.clients.producer.KafkaProducer(properties)
@@ -102,7 +104,9 @@ def main() -> None:
         record = jvm.org.apache.kafka.clients.producer.ProducerRecord(
             PROVISIONAL_TOPIC, key, json.dumps(notification, separators=(",", ":")),
         )
-        producer.send(record).get(15, jvm.java.util.concurrent.TimeUnit.SECONDS)
+        # Let the producer finish its own retries before Spark retries the batch
+        # from its checkpoint. Redis already holds the available forecast.
+        producer.send(record).get(30, jvm.java.util.concurrent.TimeUnit.SECONDS)
         return True
 
     def run_cache_script(script, keys, args):

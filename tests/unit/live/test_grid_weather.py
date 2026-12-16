@@ -72,3 +72,26 @@ def test_archive_uses_original_run_on_duplicate_delivery():
         archive.archive(event)
     assert [method for method, _ in requests] == ["GET", "POST", "GET"]
     assert requests[0][1] == requests[2][1]
+
+
+def test_archive_retries_ambiguous_airflow_post_with_same_run_id(monkeypatch):
+    event = {"event_id": "a" * 64, "source_key": "gsmap_now", "receipt_uri": "fixture"}
+    gets = []
+    posts = []
+    monkeypatch.setattr("flashflood_data.live.grid_services.time.sleep", lambda _seconds: None)
+
+    def transport(request):
+        if request.method == "GET":
+            gets.append(request.url.path)
+            return httpx.Response(404 if len(gets) == 1 else 200, json={"state": "success"})
+        posts.append(json.loads(request.content)["dag_run_id"])
+        if len(posts) == 1:
+            raise httpx.ReadTimeout("reply lost after creation", request=request)
+        if len(posts) == 2:
+            return httpx.Response(503)
+        return httpx.Response(409)
+
+    with httpx.Client(base_url="http://airflow.test", transport=httpx.MockTransport(transport)) as client:
+        AirflowArchive(client, "user", "password").archive(event)
+    assert len(posts) == 3 and len(set(posts)) == 1
+    assert gets[0] == gets[1] and gets[0].endswith(posts[0])

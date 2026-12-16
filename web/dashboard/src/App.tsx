@@ -13,6 +13,7 @@ import { ReplaySeries } from "./features/replay/ReplaySeries";
 import { useReplay } from "./features/replay/useReplay";
 import { RoutingPanel } from "./features/routing/RoutingPanel";
 import { useRouting } from "./features/routing/useRouting";
+import { PointForecast } from "./features/tomorrow/PointForecast";
 import { usePublishedView } from "./state/context";
 
 import {
@@ -591,6 +592,7 @@ export default function App() {
               <div className="workspace-sidebar" key={screen + basin}>
                 {isLive && panel === "basin" && (
                   <>
+                    <PointForecast basin={selected} onSelectBasin={select} />
                     <label className="product">
                       Sản phẩm
                       <select

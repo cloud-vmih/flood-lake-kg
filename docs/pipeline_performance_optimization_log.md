@@ -595,6 +595,9 @@ meta.pipeline_runs` khi hai bảng audit tích lũy nhiều file Parquet nhỏ. 
 này viết lại dữ liệu vật lý của những file được chọn, giữ dòng logic và
 snapshot đọc lịch sử. [Tài liệu Iceberg](https://iceberg.apache.org/docs/latest/spark-procedures/#rewrite_data_files)
 
+Lịch kiểm tra tự động, cách chạy thử có giới hạn và cách đo file mới từ
+backfill được mô tả trong [runbook bảo trì Iceberg](runbooks/iceberg_weather_maintenance.md).
+
 ## Mẫu bổ sung cho DAG tiếp theo
 
 Sao chép mục này khi có tối ưu mới; ghi rõ baseline và thay đổi nào thực sự được đo.

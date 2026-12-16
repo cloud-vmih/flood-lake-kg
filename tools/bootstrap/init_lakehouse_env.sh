@@ -86,6 +86,7 @@ mkdir -p \
     "$LAKEHOUSE_DATA_ROOT/airflow/logs" \
     "$LAKEHOUSE_DATA_ROOT/staging" \
     "$LAKEHOUSE_DATA_ROOT/staging/spark-checkpoints" \
+    "$LAKEHOUSE_DATA_ROOT/staging/tomorrow-pilot/raw" \
     "$LAKEHOUSE_DATA_ROOT/minio" \
     "$LAKEHOUSE_DATA_ROOT/postgres"
 chmod 1777 "$LAKEHOUSE_DATA_ROOT/staging/spark-checkpoints"

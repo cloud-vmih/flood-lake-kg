@@ -18,7 +18,7 @@ from redis.exceptions import RedisError
 
 from flashflood_data.serving.live.notifications import ForecastNotifications, consume_notifications
 from flashflood_data.serving.live.repository import PRODUCT, SOURCE_ID, read_forecast
-from flashflood_data.serving.live.session_api import SCOPE
+from flashflood_data.serving.live.session_api import SCOPE, configured_points
 from flashflood_data.serving.live.session_api import router as session_router
 
 Identifier = Annotated[str, Query(min_length=1, max_length=128)]
@@ -52,7 +52,6 @@ async def lifespan(application: FastAPI):
 app = FastAPI(title="FloodLakeKG Live Pilot", lifespan=lifespan)
 app.include_router(session_router)
 dashboard = Path(__file__).resolve().parents[4] / "web" / "live_pilot"
-pilot_mapping = dashboard.parents[1] / "config/pipelines/weather/tomorrow_sonla_pilot_points.json"
 if dashboard.is_dir():
     app.mount("/live", StaticFiles(directory=dashboard, html=True), name="live-pilot")
 
@@ -85,14 +84,16 @@ async def provisional(
 
 
 @app.get("/api/v1/live/points")
-async def monitoring_points(basin_id: Identifier):
-    try:
-        points = json.loads(pilot_mapping.read_text())
-    except (OSError, ValueError) as exc:
-        raise HTTPException(503, "Monitoring points unavailable") from exc
+async def monitoring_points(basin_id: Identifier | None = None):
+    points = configured_points()
+    if basin_id is not None:
+        return {"points": [
+            {"scope_id": SCOPE, "location_id": location}
+            for location in sorted({point.location_id for point in points if point.basin_id == basin_id})
+        ]}
     return {"points": [
-        {"scope_id": SCOPE, "location_id": point["location_id"]}
-        for point in points if point["basin_id"] == basin_id
+        {"scope_id": SCOPE, "basin_id": basin, "location_id": location}
+        for basin, location in sorted({(point.basin_id, point.location_id) for point in points})
     ]}
 
 

@@ -25,14 +25,29 @@ class AirflowArchive:
         self.client = client
         self.credentials = {"username": username, "password": password}
 
+    def _request(self, method, route, **kwargs):
+        for attempt in range(3):
+            try:
+                response = self.client.request(method, route, **kwargs)
+            except httpx.TransportError as error:
+                if attempt == 2:
+                    raise
+                reason = type(error).__name__
+            else:
+                if attempt == 2 or response.status_code not in {502, 503, 504}:
+                    return response
+                reason = str(response.status_code)
+            _LOG.warning("grid archive Airflow request retry method=%s reason=%s", method, reason)
+            time.sleep(2 ** attempt)
+
     def request(self, method, path, **kwargs):
         route = f"/api/v2/{path}"
-        response = self.client.request(method, route, **kwargs)
+        response = self._request(method, route, **kwargs)
         if response.status_code != 401:
             return response
-        token = self.client.post("/auth/token", json=self.credentials).raise_for_status().json()["access_token"]
+        token = self._request("POST", "/auth/token", json=self.credentials).raise_for_status().json()["access_token"]
         self.client.headers["Authorization"] = f"Bearer {token}"
-        return self.client.request(method, route, **kwargs)
+        return self._request(method, route, **kwargs)
 
     def archive(self, event, *, timeout_seconds=2700):
         key = event["source_key"]

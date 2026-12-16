@@ -1,4 +1,47 @@
-# Chạy pilot Tomorrow.io thủ công
+# Chạy streaming Tomorrow.io
+
+## Chạy trên dashboard chính
+
+Từ gốc repo, đặt hai giá trị trong `.env`:
+
+```dotenv
+TOMORROW_API_KEY=<API key Tomorrow.io>
+LIVE_MONITOR_OPERATOR_TOKEN=<mã điều khiển do bạn đặt>
+```
+
+Nếu máy chưa có image Airflow của project, chạy `make lakehouse-airflow-build`.
+Tạo thư mục Raw và ledger trên volume chung. Lệnh giữ ledger hiện có để
+giữ lịch sử quota và phiên theo dõi.
+
+```bash
+docker compose --profile live --profile live-worker run --rm --no-deps \
+  --entrypoint sh tomorrow-collector -ec '
+    mkdir -p /opt/flashflood/pilot/raw
+    if [ ! -e /opt/flashflood/pilot/controller.sqlite ]; then
+      flashflood-data monitor-tomorrow init --ledger /opt/flashflood/pilot/controller.sqlite
+    fi'
+
+docker compose --profile live --profile live-worker up -d --wait \
+  live-api tomorrow-collector tomorrow-relay tomorrow-stream
+docker compose --profile query up -d --build --wait dashboard-routing dashboard-api dashboard-web
+```
+
+Mở [dashboard Trực tiếp](http://127.0.0.1:8097/?mode=live), vào **Tổng quan**
+hoặc **Bản đồ** và tìm **Dự báo mưa theo phút** ở khung bên phải. Chọn lưu
+vực `4120068000`, điểm `sonla-pilot-01`, nhập mã điều khiển và bấm **Xem dự
+báo**. Collector bắt đầu gọi API khi có phiên còn hiệu lực. Phiên từ web
+kéo dài 30 phút. Biểu đồ tự nhận bản mới qua SSE khi Spark đã cập nhật Redis.
+
+```bash
+docker compose --profile live --profile live-worker logs -f --tail=50 \
+  tomorrow-collector tomorrow-relay tomorrow-stream live-api
+```
+
+Để dừng phiên sớm, dùng phần điều khiển trên [trang pilot](http://127.0.0.1:8092/live/?scope_id=sonla-pilot&location_id=sonla-pilot-01).
+Luồng hiển thị chạy với các service Compose. Xem các mục dưới đây nếu muốn
+ghi lịch sử vào Iceberg bằng Airflow hoặc tự mở phiên theo release Gold.
+
+## Chạy từng bước để kiểm tra
 
 Chạy các lệnh từ thư mục gốc `flood-lake-kg` trong Bash, có
 `.venv` và `TOMORROW_API_KEY` trong `.env`. Dùng cùng một ledger cho
@@ -186,15 +229,18 @@ quarantine. Nếu MinIO hoặc Iceberg chưa sẵn sàng, lô được đọc l�
 cũ. Consumer mới đọc từ đầu phần topic còn được Kafka lưu.
 
 Để lên lịch mỗi 5 phút, đặt `TOMORROW_ARCHIVE_ENABLED=true` trong `.env`,
-tải lại scheduler và dag processor, rồi unpause riêng DAG này trong Airflow.
+tải lại DAG processor, rồi unpause riêng DAG này trong Airflow. Lịch được
+đọc khi DAG processor nạp DAG. Nếu đổi đường dẫn ledger hoặc namespace
+smoke qua biến môi trường, tải lại scheduler khi các task đang chạy đã xong.
 Khi thử lịch tự động, đặt thêm
 `TOMORROW_ARCHIVE_SMOKE_NAMESPACE=smoke_tomorrow_schedule` để lượt tự chạy
 dùng bảng và nhóm đọc Kafka riêng. Giữ nguyên tên này giữa các lần chạy
 để DAG tiếp tục từ offset đã xác nhận. Khi chuyển sang ghi chính thức,
 xóa giá trị cấu hình này rồi tải lại các dịch vụ Airflow.
-Đặt `TOMORROW_PILOT_LEDGER=/opt/airflow/staging/tomorrow-pilot/controller.sqlite`
-nếu dùng đường dẫn ledger ở bước 2. DAG sẽ đồng bộ audit của các lượt gọi
-trong bảy ngày gần nhất. Những ledger cũ giữ các trường thời điểm gửi và
+Archive chính thức tự tìm `tomorrow-pilot/controller.sqlite` trong staging
+chung và đồng bộ audit của các lượt gọi trong bảy ngày gần nhất. Dùng
+`TOMORROW_PILOT_LEDGER` nếu ledger nằm ở đường dẫn tùy chỉnh hoặc muốn đồng
+bộ audit trong namespace smoke. Những ledger cũ giữ các trường thời điểm gửi và
 HTTP status là null cho lượt gọi đã xảy ra trước khi bổ sung audit.
 
 Lượt do scheduler tự tạo lúc 09:50 UTC ngày 14/12/2026 trong Airflow

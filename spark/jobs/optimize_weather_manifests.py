@@ -6,6 +6,10 @@ import os
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 
+from flashflood_data.pipelines.weather_maintenance.spark_job import (
+    rewrite_keyed_meta,
+    rewrite_manifests,
+)
 from flashflood_data.shared.iceberg_maintenance import (
     MANIFEST_MERGE_PROPERTY,
     WEATHER_MANIFEST_TABLES,
@@ -48,15 +52,10 @@ def main():
                 files_before = spark.table(f"{qualified}.files").count()
                 if files_before >= MINIMUM_KEYED_META_FILES:
                     order, time_field = KEYED_META[name]
-                    spark.sql(
-                        f"CALL {catalog}.system.rewrite_data_files(table => '{name}', "
-                        f"strategy => 'sort', sort_order => '{order} ASC', "
-                        f'''where => "{time_field} < TIMESTAMP '{cutoff}'", '''
-                        "options => map('target-file-size-bytes', '1048576', 'min-input-files', '5'))"
-                    ).collect()
+                    rewrite_keyed_meta(spark, catalog, name, order, time_field, cutoff)
                 files_after = spark.table(f"{qualified}.files").count()
             if before >= args.minimum_manifests:
-                spark.sql(f"CALL {catalog}.system.rewrite_manifests(table => '{name}')").collect()
+                rewrite_manifests(spark, catalog, name)
             after = spark.table(f"{qualified}.manifests").count()
             print(json.dumps({
                 "table": name, "manifests_before": before, "manifests_after": after,
