@@ -4,15 +4,16 @@ import argparse
 import fcntl
 import json
 import logging
+import shutil
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
-from uuid import uuid4
 
+import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -22,6 +23,8 @@ from flashflood_data.live.grid_worker import GridWorker
 from flashflood_data.pipelines.weather_ingest.landing import weather_object_selection
 from flashflood_data.pipelines.weather_ingest.parsers import parse_weather_object
 from flashflood_data.pipelines.weather_ingest.planner import plan_expected_objects
+from flashflood_data.pipelines.weather_ingest.providers.gfs_surface import GfsSurfaceProvider
+from flashflood_data.pipelines.weather_ingest.providers.pdir_now import PdirNowProvider
 from flashflood_data.pipelines.weather_ingest.quality import evaluate_weather_slices
 from flashflood_data.pipelines.weather_ingest.runtime import _aoi_bounds, build_weather_runtime
 from flashflood_data.pipelines.weather_ingest.subset import validate_scoped_payload
@@ -161,7 +164,31 @@ def _aggregate(runtime, grid, policy, fetched, run_id, basin_version, weights, t
     return rows
 
 
-def _backfill(runtime, grid, batch, missing, policy, basin_version, weights, threshold, workers):
+def _worker_count(source, requested):
+    return requested if requested is not None else (6 if source == "pdir_now" else 3)
+
+
+def _part_path(folder, item, pins):
+    # Bound to the exact request, grid, basin weights, parser and campaign snapshot.
+    identity = json.dumps([item.asset_id, item.request_fingerprint, pins], sort_keys=True)
+    return folder / (sha256(identity.encode()).hexdigest() + ".parquet")
+
+
+def _read_part(path):
+    digest = path.with_suffix(".sha256")
+    if not path.is_file() or not digest.is_file() or sha256_file(path) != digest.read_text():
+        return None
+    return pq.ParquetFile(path).read().to_pylist()
+
+
+def _write_part(path, rows):
+    with atomic_target(path) as tmp:
+        pq.write_table(pa.Table.from_pylist(rows, schema=_SCHEMA), tmp, compression="zstd")
+    with atomic_target(path.with_suffix(".sha256")) as tmp:
+        tmp.write_text(sha256_file(path))
+
+
+def _backfill(runtime, grid, batch, missing, policy, pins, weights, threshold, workers, parts):
     if not missing:
         return [], []
     stream, = runtime.config.streams
@@ -173,25 +200,64 @@ def _backfill(runtime, grid, batch, missing, policy, basin_version, weights, thr
     )
     starts = {cycle if batch.gfs else end - HOUR for cycle, end in missing}
     planned = [item for item in plan if item.window.start in starts]
-    run_id = f"offline-{batch.key}-{uuid4().hex[:8]}"
-    rows, errors = [], []
-    _LOG.info("%s fetching %s archive objects for %s missing slots", batch.key, len(planned), len(missing))
+    # The per-source campaign lock makes this staging namespace safe to reuse on restart.
+    run_id = f"offline-{batch.key}-{sha256(str(parts.resolve()).encode()).hexdigest()[:16]}"
+    rows, errors, pending = [], [], []
+    for item in planned:
+        cached = _read_part(_part_path(parts, item, pins))
+        if cached is None:
+            pending.append(item)
+        else:
+            rows.extend(cached)
+    _LOG.info("%s fetching %s archive objects for %s missing slots workers=%d restored=%d",
+              batch.key, len(pending), len(missing), workers, len(planned) - len(pending))
+    if not pending:
+        runtime.cleanup_run_staging(run_id)
+        return rows, errors
+
+    limits = httpx.Limits(max_connections=workers, max_keepalive_connections=workers, keepalive_expiry=60)
+    started = perf_counter()
+    retries = throttled = size = 0
+    local_seconds = 0.0
     try:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(fetch_archive_item, runtime, grid, item, run_id) for item in planned]
-            for count, (item, future) in enumerate(zip(planned, futures, strict=True), 1):
+        # httpx.Client supports concurrent requests. Close it only after all workers exit.
+        with (
+            httpx.Client(timeout=45 if batch.gfs else 60, follow_redirects=not batch.gfs, limits=limits) as client,
+            ThreadPoolExecutor(max_workers=workers) as pool,
+        ):
+            provider = (GfsSurfaceProvider if batch.gfs else PdirNowProvider)(stream, client=client)
+            futures = {
+                pool.submit(fetch_archive_item, runtime, grid, item, run_id, provider=provider): item
+                for item in pending
+            }
+            for count, future in enumerate(as_completed(futures), 1):
+                item = futures[future]
                 fetched, attempts = future.result()
+                retries += len(attempts) - int(fetched is None)
+                throttled += sum(a["http_status"] == 429 for a in attempts)
                 if fetched is None:
                     errors.append({"asset_id": item.asset_id, "error": attempts[-1]["error_code"],
                                    "http_status": attempts[-1]["http_status"]})
                 else:
+                    local_start = perf_counter()
+                    size += fetched.path.stat().st_size
                     try:
-                        rows.extend(_aggregate(runtime, grid, policy, fetched, run_id, basin_version, weights, threshold))
+                        values = _aggregate(runtime, grid, policy, fetched, run_id,
+                                            pins["basin_version"], weights, threshold)
                     except (EOFError, KeyError, OSError, TypeError, ValueError) as error:
                         errors.append({"asset_id": item.asset_id, "error": type(error).__name__, "detail": str(error)})
-                if count % 24 == 0 or count == len(planned):
-                    _LOG.info("%s processed=%d/%d archive_rows=%d errors=%d",
-                              batch.key, count, len(planned), len(rows), len(errors))
+                    else:
+                        # Do not cache partial cycles as complete. Their gaps must remain retryable.
+                        expected = (int(item.options["forecast_hours"]) if batch.gfs else 1) * len(weights)
+                        if len(values) == expected:
+                            _write_part(_part_path(parts, item, pins), values)
+                        rows.extend(values)
+                    local_seconds += perf_counter() - local_start
+                if count % 12 == 0 or count == len(pending):
+                    _LOG.info("%s processed=%d/%d archive_rows=%d errors=%d retries=%d http429=%d "
+                              "MB=%.1f elapsed_s=%.1f aggregate_checkpoint_s=%.1f",
+                              batch.key, count, len(pending), len(rows), len(errors), retries, throttled,
+                              size / 1e6, perf_counter() - started, local_seconds)
     finally:
         runtime.cleanup_run_staging(run_id)
     return rows, errors
@@ -218,8 +284,11 @@ def _prepare_batch(args, batch, runtime, grid, weights, policy, pins, threshold)
     folder = args.output / batch.source / f"{batch.start:%Y}"
     folder.mkdir(parents=True, exist_ok=True)
     path, receipt_path = (folder / f"{batch.key}.{extension}" for extension in ("parquet", "json"))
+    parts = folder / ".parts" / batch.key
     current, complete = _resume(path, receipt_path, pins)
     if complete:
+        if parts.exists():
+            shutil.rmtree(parts)
         return True, False
     domain = set(weights)
     expected = set(batch.slots())
@@ -237,8 +306,8 @@ def _prepare_batch(args, batch, runtime, grid, weights, policy, pins, threshold)
             current[slot] = silver
     remaining = {slot for slot in expected if domain != current.get(slot, {}).keys()}
     archive_started = perf_counter()
-    rows, errors = _backfill(runtime, grid, batch, remaining, policy, pins["basin_version"], weights,
-                             threshold, args.fetch_workers)
+    rows, errors = _backfill(runtime, grid, batch, remaining, policy, pins, weights,
+                             threshold, _worker_count(batch.source, args.fetch_workers), parts)
     archive_seconds = round(perf_counter() - archive_started, 3)
     for row in rows:
         slot = _slot(row)
@@ -262,6 +331,9 @@ def _prepare_batch(args, batch, runtime, grid, weights, policy, pins, threshold)
         "total_seconds": round(perf_counter() - started, 3), "errors": errors,
     }
     _json_write(receipt_path, report)
+    # The reader sees only batch receipts, never pending per-object checkpoints.
+    if not missing and parts.exists():
+        shutil.rmtree(parts)
     _LOG.info("%s status=%s slots=%s/%s silver_rows=%s archive_rows=%s errors=%s seconds=%.1f",
               batch.key, status, report["complete_slots"], len(expected), report["silver_rows"],
               report["archive_rows"], len(errors), report["total_seconds"])
@@ -333,7 +405,8 @@ def main():
     parser.add_argument("--year", type=int, choices=(2022, 2023, 2024), action="append")
     parser.add_argument("--batch-start", type=datetime.fromisoformat)
     parser.add_argument("--max-batches", type=int, help="Process at most this many pending batches per source")
-    parser.add_argument("--fetch-workers", type=int, default=3, choices=range(1, 5))
+    parser.add_argument("--fetch-workers", type=int, choices=range(1, 7),
+                        help="Concurrent archive requests per source (default: 6 PDIR-Now, 3 GFS)")
     args = parser.parse_args()
     if args.max_batches is not None and args.max_batches < 1:
         parser.error("--max-batches must be positive")

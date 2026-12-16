@@ -1,11 +1,29 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
-  compareReleaseRoute, loadRoutingPoints, type ReleaseTarget, type RoutingPoint, type RoutingResult,
+  compareReleaseRoute,
+  loadRoutingPoints,
+  type ReleaseTarget,
+  type RoutingPoint,
+  type RouteEndpoint,
+  type RoutingResult,
 } from "../../api/client";
 
 function message(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
+}
+
+function pin(endpoint: RouteEndpoint, label?: string): RoutingPoint | undefined {
+  if (typeof endpoint === "string") return;
+  const { longitude, latitude } = endpoint;
+  return {
+    access_point_id: `pin/${longitude}/${latitude}`,
+    name: label ? "Ghim · " + label : `Ghim · ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`,
+    point_type: "pin",
+    coordinates: [longitude, latitude],
+    is_verified_evacuation_site: false,
+    is_simulation_destination: true,
+  };
 }
 
 export function useRouting(target: ReleaseTarget | null, active: boolean) {
@@ -13,16 +31,24 @@ export function useRouting(target: ReleaseTarget | null, active: boolean) {
   const timestamp = target?.target_time;
   const key = JSON.stringify([releaseId, timestamp]);
   const [available, setAvailable] = useState<{
-    key: string; points: RoutingPoint[]; error?: string;
+    key: string;
+    points: RoutingPoint[];
+    error?: string;
   } | null>(null);
-  const [originId, setOriginId] = useState("");
-  const [destinationId, setDestinationId] = useState("");
+  const [originId, setOriginId] = useState<RouteEndpoint>("");
+  const [destinationId, setDestinationId] = useState<RouteEndpoint>("");
+  const [labels, setLabels] = useState<{ origin?: string; destination?: string }>({});
   const [strict, setStrict] = useState(false);
   const [lookahead, setLookahead] = useState(0);
   const [search, setSearch] = useState<{
-    key: string; result?: RoutingResult; error?: string; loading?: boolean;
+    key: string;
+    result?: RoutingResult;
+    error?: string;
+    loading?: boolean;
   } | null>(null);
-  const running = useRef<AbortController | null>(null);
+  const [pickSide, setPickSide] = useState<"origin" | "destination" | null>(null);
+  const [submission, setSubmission] = useState(0);
+  const [visible, setVisible] = useState({ main: true, alternative: true, baseline: true });
 
   useEffect(() => {
     if (!active || !releaseId || !timestamp) return;
@@ -41,54 +67,111 @@ export function useRouting(target: ReleaseTarget | null, active: boolean) {
     return () => controller.abort();
   }, [active, key, releaseId, timestamp]);
 
-  useEffect(() => () => running.current?.abort(), [active, key]);
+  useEffect(() => setPickSide(null), [active, key]);
 
   const options = active && available?.key === key ? available : null;
   const points = options?.points ?? [];
   const origins = points.filter((point) => point.point_type === "settlement");
-  const destinations = points.filter((point) => point.is_verified_evacuation_site || point.is_simulation_destination);
-  const origin = origins.find((point) => point.access_point_id === originId);
-  const destination = destinations.find((point) => point.access_point_id === destinationId);
-  const searchKey = JSON.stringify([key, strict, lookahead]);
+  const destinations = points.filter(
+    (point) => point.is_verified_evacuation_site || point.is_simulation_destination,
+  );
+  const originPin = useMemo(() => pin(originId, labels.origin), [originId, labels.origin]);
+  const destinationPin = useMemo(
+    () => pin(destinationId, labels.destination),
+    [destinationId, labels.destination],
+  );
+  const origin =
+    options && !options.error
+      ? (originPin ?? origins.find((point) => point.access_point_id === originId))
+      : undefined;
+  const destination =
+    options && !options.error
+      ? (destinationPin ?? destinations.find((point) => point.access_point_id === destinationId))
+      : undefined;
+  const ready = Boolean(origin && destination && origin.access_point_id !== destination.access_point_id);
+  const searchKey = JSON.stringify([key, originId, destinationId, strict, lookahead, submission]);
   const current = active && search?.key === searchKey ? search : null;
 
   function changePolicy(nextStrict: boolean, nextLookahead: number) {
-    running.current?.abort();
+    setSubmission(0);
+    setPickSide(null);
     setStrict(nextStrict);
     setLookahead(nextLookahead);
     setSearch(null);
   }
 
-  function changePoint(side: "origin" | "destination", id: string) {
-    running.current?.abort();
+  function changePoint(side: "origin" | "destination", id: RouteEndpoint, label?: string) {
+    setLabels((old) => ({ ...old, [side]: label }));
+    setSubmission(0);
+    setPickSide(null);
     setSearch(null);
     if (side === "origin") setOriginId(id);
     else setDestinationId(id);
   }
 
-  async function calculate() {
-    if (!active || !target || !origin || !destination || originId === destinationId) return;
-    running.current?.abort();
-    const controller = new AbortController();
-    running.current = controller;
-    setSearch({ key: searchKey, loading: true });
-    try {
-      const result = await compareReleaseRoute(target, originId, destinationId, controller.signal, strict, lookahead);
-      if (!controller.signal.aborted) setSearch({ key: searchKey, result });
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        setSearch({ key: searchKey, error: message(error, "Chưa tính được tuyến từ lakehouse.") });
-      }
-    }
+  function calculate() {
+    if (!ready) return;
+    setPickSide(null);
+    setSubmission((value) => value + 1);
+    setVisible({ main: true, alternative: true, baseline: true });
   }
 
+  // Keep a submitted pair across replay hours, but wait for both access points in each release.
+  useEffect(() => {
+    if (!ready || !submission || !releaseId || !timestamp) return;
+    const controller = new AbortController();
+    setSearch({ key: searchKey, loading: true });
+    compareReleaseRoute(
+      { release_id: releaseId, target_time: timestamp },
+      originId,
+      destinationId,
+      controller.signal,
+      strict,
+      lookahead,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) setSearch({ key: searchKey, result });
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setSearch({ key: searchKey, error: message(error, "Chưa tính được tuyến từ lakehouse.") });
+        }
+      });
+    return () => controller.abort();
+  }, [ready, submission, searchKey, releaseId, timestamp, originId, destinationId, strict, lookahead]);
+
+  const result = ready ? current?.result : undefined;
+  const mapResult = useMemo(
+    () =>
+      result && {
+        ...result,
+        risk_aware: visible.main ? result.risk_aware : null,
+        baseline: visible.baseline ? result.baseline : null,
+        alternative: visible.alternative ? result.alternative : null,
+        detour: visible.alternative ? result.detour : null,
+      },
+    [result, visible],
+  );
+
   return {
-    origins, destinations, origin, destination, changePoint, calculate,
-    strict, lookahead, changePolicy,
-    simulation: points.some((point) => point.is_simulation_destination),
+    origins,
+    destinations,
+    origin,
+    destination,
+    changePoint,
+    calculate,
+    strict,
+    lookahead,
+    changePolicy,
+    simulation: Boolean(originPin || destinationPin) || points.some((point) => point.is_simulation_destination),
     loadingPoints: active && !!target && !options,
     loadingRoute: current?.loading ?? false,
     error: current?.error ?? options?.error,
-    result: current?.result,
+    result,
+    mapResult,
+    visible,
+    setVisible,
+    pickSide: options ? pickSide : null,
+    setPickSide,
   };
 }

@@ -41,6 +41,7 @@ EXPECTED_SOURCE_IDS = (
     "hydrorivers_v10",
     "worldpop_vnm_2025",
     "geofabrik_vietnam_snapshot",
+    "geonames_vnm",
     "cop_dem_glo30_2024_1",
     "soilgrids_2_0",
     "esa_worldcover_2021_v200",

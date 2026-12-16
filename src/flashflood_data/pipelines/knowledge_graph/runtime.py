@@ -5,7 +5,7 @@ import os
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
-from pyiceberg.expressions import EqualTo
+from pyiceberg.expressions import And, EqualTo
 from pyiceberg.io.pyarrow import ArrowScan
 
 from flashflood_data.core.lakehouse import LakehouseSettings
@@ -65,7 +65,7 @@ class GraphRuntime:
             raise ValueError("KG requires an audited road network with a routing AOI")
         _, basin_meta = audited("silver_basin_topology", "dim_basin", "basin_edge")
         _, crossing = audited("silver_river_crossings", "river_crossing", road_version=road_version)
-        _, access = audited("silver_road_access_points", "road_access_point", road_version=road_version)
+        access_run, access = audited("silver_road_access_points", "road_access_point", road_version=road_version)
         profile_refs = {(TRAVEL, "output"), (TERRAIN, "input")}
         _, profile, references = latest_audited_build(
             self.catalog, PROFILE_JOB, profile_refs, road_version=road_version,
@@ -78,7 +78,21 @@ class GraphRuntime:
         ):
             raise ValueError("crossings and access points must match the audited routing scope")
         audited("silver_river_network", "dim_river_reach", "river_reach_edge", "river_basin")
-        audited("silver_facilities", "dim_facility", "facility_basin")
+        if access.get("settlement_version"):
+            wanted = {"silver.dim_settlement", "silver.dim_facility", "silver.facility_basin"}
+            for ref in table(self.catalog, "meta.table_snapshot_ref").scan(row_filter=And(
+                EqualTo("pipeline_run_id", access_run["pipeline_run_id"]), EqualTo("role", "input"),
+            )).to_arrow().to_pylist():
+                name = ref["table_name"]
+                if name in wanted:
+                    snapshot = ref["iceberg_snapshot_id"]
+                    if table(self.catalog, name).snapshot_by_id(snapshot) is None:
+                        raise ValueError(f"road access catalog snapshot expired for {name}")
+                    pins[name] = snapshot
+            if not wanted.issubset(pins):
+                raise ValueError("road access audit does not reference all settlement and facility snapshots")
+        else:
+            audited("silver_facilities", "dim_facility", "facility_basin")
         audited("silver_flood_events", "observed_flood_event", "event_basin", "event_evidence")
         audited("flood_event_mentions", "flood_event_mention", "source_document")
 
@@ -103,6 +117,7 @@ class GraphRuntime:
             "routing_aoi_version": routing_aoi,
             "routing_profile_version": profile["routing_profile_version"],
             "access_build_version": access["access_build_version"],
+            **({"settlement_version": access["settlement_version"]} if access.get("settlement_version") else {}),
             "mapping_version": MAPPING_VERSION,
         }
         version = "kg-" + identifier(context, pins)
@@ -117,8 +132,6 @@ class GraphRuntime:
         }
 
     def _scan(self, pins, name, *, fields=None, **filters):
-        from pyiceberg.expressions import And
-
         clauses = [EqualTo(field, value) for field, value in filters.items()]
         condition = And(*clauses) if len(clauses) > 1 else next(iter(clauses), None)
         key = f"silver.{name}"
@@ -172,6 +185,8 @@ class GraphRuntime:
                 "document_id", "document_version", "object_id", "title", "source_url",
             )),
         }
+        if plan.get("settlement_version"):
+            rows["dim_settlement"] = self._read(pins, "dim_settlement", settlement_version=plan["settlement_version"])
         if any(not rows[name] for name in ("dim_basin", "dim_river_reach")):
             raise ValueError("KG requires nonempty basin and river networks")
         return project(rows, pins, datetime.fromisoformat(plan["created_at"]),

@@ -49,3 +49,15 @@ def test_controlled_highway_requires_an_explicit_entry_edge():
 
     assert index.snap(Point(10, 1)).snap_status == "insufficient_access_evidence"
     assert index.snap(Point(10, 1), road_edge_id="through-highway").snap_status == "snapped"
+
+
+def test_only_resolve_tie_at_same_graph_node():
+    first = snap.RoadCandidate("a", LineString([(0,0),(10,0)]), end_node="joint")
+    point = Point(11, -1)
+    for node, expected in (("joint", "snapped"), ("other", "ambiguous"), (None, "ambiguous")):
+        second = snap.RoadCandidate("b", LineString([(10,0),(10,10)]), start_node=node)
+        result = snap.SnapIndex([first, second]).snap(point)
+        assert result.snap_status == expected
+        if expected == "snapped":
+            assert result.road_edge_id == "a" and result.edge_fraction == 1
+    assert snap.SnapIndex([first, second]).snap(Point(9, 1)).snap_status == "ambiguous"

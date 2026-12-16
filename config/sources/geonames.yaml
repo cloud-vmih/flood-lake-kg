@@ -1,0 +1,7 @@
+sources:
+  - source_id: geonames_vnm
+    adapter: geonames
+    version: "2026-12"
+    license_id: CC-BY-4.0
+    settings:
+      archive_url: https://download.geonames.org/export/dump/VN.zip

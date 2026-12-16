@@ -36,8 +36,28 @@ sử. Với assessment operational, mặc định là `as_of_time`. Có thể gh
 
 Task chuyển tham chiếu có checksum qua Airflow. Dữ liệu trung gian nằm trong
 MinIO. Worker nội bộ thực hiện tính toán, ghi và kiểm snapshot, với một tác vụ đang
-xử lý và mặc định tối đa 3 GiB RAM (`GOLD_IMPACT_WORKER_MEMORY`). Log chi tiết xem bằng
-`docker compose logs gold-impact-worker`. Báo cáo `OPEN` cập nhật trạng thái hiện trường theo chiều; căn cứ né đường
+xử lý và mặc định tối đa 4 GiB RAM (`GOLD_IMPACT_WORKER_MEMORY`).
+`docker compose logs gold-impact-worker` hiển thị các dòng `impact_compute_phase`
+với thời gian và đỉnh RSS của tiến trình tính toán. Mã thoát `-9` kèm bộ đếm
+`oom_kill` tăng trong container cho thấy worker bị hệ điều hành dừng vì thiếu RAM.
+
+Kết quả tính được nén và lưu checkpoint trong worker trước khi ghi MinIO. Khi
+lỗi kết nối tạm thời xảy ra, thao tác truyền file được retry từ chính file đó.
+Nếu Airflow retry cùng `release_id` và checksum của plan, worker dùng lại
+checkpoint hợp lệ. File MinIO vẫn được kiểm SHA-256 trước bước commit.
+
+Quan hệ đường và lưu vực được lấy từ Neo4j khi cache trống. Cache được chốt theo
+`graph_version`, `road_version`, snapshot đường và checksum tập cạnh. Các giờ
+dùng cùng đầu vào này có thể dùng lại kết quả, đồng thời vẫn tính tác động riêng
+theo assessment và bằng chứng hiện trường của từng giờ. Trong log, dòng
+`impact_checkpoint_hit` cho biết lần dùng lại một checkpoint.
+
+Worker giữ tối đa bốn kết quả tính và hai tập quan hệ trong
+`/tmp/flashflood-gold-impact` hoặc thư mục `FLASHFLOOD_IMPACT_CACHE_DIR`.
+Khi recreate container, cache mặc định được dựng lại theo nhu cầu. Kết quả
+đã ghi Iceberg và các artifact đã công bố nằm trong lakehouse.
+
+Báo cáo `OPEN` cập nhật trạng thái hiện trường theo chiều. Căn cứ né đường
 do các basin đóng góp vẫn giữ riêng. Adapter `assessment.py` đưa các dòng
 CURRENT 3h về contract quyết định để Impact đọc. KG kiểm tra phơi nhiễm trực
 tiếp cho `MONITOR` và `PRIORITY_REVIEW`. Chỉ `PRIORITY_REVIEW` mở rộng thêm

@@ -25,6 +25,9 @@ rules:
   - rule_id: geometry_valid
     rule_version: v1
     severity: reject
+  - rule_id: geonames_record_valid
+    rule_version: v1
+    severity: reject
   - rule_id: geometry_repaired
     rule_version: v1
     severity: warning

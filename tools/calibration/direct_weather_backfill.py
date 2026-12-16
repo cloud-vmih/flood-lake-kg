@@ -47,13 +47,16 @@ def season_batches(source, year):
         start += step
 
 
-def fetch_archive_item(runtime, grid, planned, run_id):
+def fetch_archive_item(runtime, grid, planned, run_id, *, provider=None):
     """Retry transient transport failures and retain every attempt for audit."""
     attempts = []
     for attempt in range(1, 4):
         started = datetime.now(UTC)
         try:
-            fetched = runtime.fetch(planned, run_id, grid=grid)
+            if provider is None:
+                fetched = runtime.fetch(planned, run_id, grid=grid)
+            else:
+                fetched = provider.fetch(planned, runtime.run_staging_dir(run_id) / "provider")
             return fetched, attempts
         except (httpx.HTTPError, ValueError) as error:
             status = getattr(getattr(error, "response", None), "status_code", None)

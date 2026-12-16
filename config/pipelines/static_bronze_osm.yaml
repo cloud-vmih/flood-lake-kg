@@ -1,4 +1,4 @@
-version: v3-routing-inputs
+version: v4-facility-education
 groups:
   hydrology:
     waterway: ["*"]
@@ -22,7 +22,7 @@ groups:
   settlement:
     place: [hamlet, village, town, city]
   critical_facility:
-    amenity: [hospital, clinic, doctors, fire_station, police, rescue_station, shelter, school, community_centre, townhall]
+    amenity: [hospital, clinic, doctors, fire_station, police, rescue_station, shelter, school, college, university, community_centre, townhall]
     healthcare: [hospital, clinic, doctor, centre]
     emergency: [ambulance_station, disaster_response, assembly_point, landing_site]
     social_facility: [shelter]

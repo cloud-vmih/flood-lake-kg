@@ -124,6 +124,10 @@ ACCESS_SCHEMAS = {
         entry_reference string ?
         is_verified_evacuation_site boolean !
         pipeline_run_id string !
+        settlement_id string ?
+        settlement_version string ?
+        facility_id string ?
+        facility_version string ?
     """,
 }
 

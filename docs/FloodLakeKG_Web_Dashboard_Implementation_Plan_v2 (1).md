@@ -13,14 +13,17 @@
 
 | Phạm vi | Trạng thái hiện tại |
 |---|---|
-| P0 Tổng quan, bản đồ và lưu vực | Đọc 179 ranh giới, lớp chỉ số và bảng thứ hạng theo cửa sổ 1/3/6 giờ mà release đã công bố. Xem ngưỡng, nguồn, độ phủ và lý do của đánh giá có dữ liệu. |
-| P0 Phơi nhiễm và KG | Đọc tác động từ Gold, truy vấn Neo4j theo graph version của release, giới hạn tối đa hai bước. Các lớp sông, công trình và đường mở trong màn hình giải thích. |
-| P0 Định tuyến | Tuyến đối chứng theo chiều dài. Chế độ mặc định ưu tiên giảm chiều dài đi qua lưu vực cảnh báo. Chế độ bảo thủ loại cạnh theo cờ cảnh báo. Nếu thiếu mốc được yêu cầu để xét trước, giao diện báo thiếu căn cứ cho tuyến theo rủi ro. |
-| P0 Danh mục sự kiện và Replay | Hiển thị bằng chứng Silver và các lưu vực liên quan. Biểu đồ ECharts và các màn hình nghiệp vụ dùng release ghim của từng mốc. Các giờ thiếu dữ liệu có trạng thái riêng. |
-| Live | Giao diện hiển thị các cửa sổ thời tiết tạm và Silver tách khỏi đánh giá. Cần bộ ngưỡng Live đủ điều kiện và release operational/projected để điền phần đánh giá Gold. |
+| Bố cục | React, CSS, Inter và Lucide. Thanh chế độ và giờ hiệu lực, menu thu gọn, bản đồ trung tâm, khung phải cuộn riêng và thanh thời gian. Màn hình hẹp xếp bản đồ, thời gian rồi đến chi tiết. |
+| P0 Tổng quan, bản đồ và lưu vực | Lọc bản đồ và bảng thứ hạng bằng KPI, tìm địa danh hoặc mã, bật địa hình, sông, đường chính và xã/phường. Xem chỉ số 1/3/6 giờ, nguồn, độ phủ, CN, ngưỡng và lý do. Địa danh là mốc tham khảo trong vùng. |
+| P0 Phơi nhiễm và KG | Đọc tác động từ Gold, truy vấn Neo4j theo phiên bản của release, tối đa hai bước. Phóng to, lọc đối tượng, xem bằng chứng và định vị hình học có trong lớp tác động. |
+| P0 Định tuyến | Chọn điểm nối A/B trên bản đồ hoặc danh sách. So sánh tuyến đối chứng, chính và phụ nếu có. Mặc định ưu tiên giảm chiều dài qua vùng cảnh báo, tùy chọn bảo thủ loại cạnh theo cờ. Khi đổi mốc, tính lại nếu cả hai điểm đã gửi còn hợp lệ. Báo thiếu căn cứ khi thiếu giờ cần xét trước. |
+| P0 Danh mục sự kiện và Replay | Lọc theo năm, loại và phiên phát lại trong tối đa 50 hồ sơ gần nhất. Đọc bằng chứng Silver, lưu vực liên quan và mở phiên tương ứng. Biểu đồ ECharts, tác động và tuyến dùng release ghim từng mốc. Khoảng thiếu số liệu để trống. |
+| Live | Phân biệt thời tiết tạm, Silver và đánh giá Gold. Ẩn số đo tạm hết hạn, hiển thị giờ khả dụng, kỳ dự báo và độ phủ nếu có. Cần ngưỡng Live đủ điều kiện và release operational/projected để điền phần đánh giá Gold. |
 | P1/P2 | Replay as-of cần archive đủ thời điểm khả dụng. Theo dõi tại điểm đang có pilot Tomorrow.io riêng. Reconciliation vào Gold Live, console DataOps và kiểm thử tải theo SLO thuộc phần nghiệm thu sau. |
 
 [Cách mở và kiểm tra dashboard](../web/dashboard/README.md).
+
+Trong bản hiện hành, các cửa sổ 1 và 6 giờ phục vụ đối chiếu. Tác động và định tuyến dùng đánh giá chính 3 giờ. Với một tín hiệu hợp lệ dưới ngưỡng, giao diện giữ nhóm **Thiếu dữ liệu** và trình bày trạng thái PARTIAL trong chi tiết. Các mục dưới đây mô tả thiết kế đích, bao gồm cả phần chưa nghiệm thu.
 
 **Đề tài:** Phân tích, đánh giá ảnh hưởng lũ quét tại Sơn La và hỗ trợ định tuyến, kết hợp Lakehouse và Knowledge Graph.
 

@@ -2,39 +2,81 @@ import { useEffect, useState } from "react";
 import { listEvents, loadEvent, type EventDetail, type HistoricalEvent } from "../../api/client";
 
 const names: Record<string, string> = {
-  flash_flood: "Lũ quét", flood: "Lũ", inundation: "Ngập", landslide: "Sạt lở",
-  debris_flow: "Lũ bùn đá", river_flood: "Lũ sông",
+  flash_flood: "Lũ quét",
+  flood: "Lũ",
+  inundation: "Ngập",
+  landslide: "Sạt lở",
+  debris_flow: "Lũ bùn đá",
+  river_flood: "Lũ sông",
 };
 
 export function eventName(event: HistoricalEvent) {
   return names[event.event_type] ?? event.event_type;
 }
 
-export function Events({ scope, initial, localTime, onReplay, onChoose }: {
-  scope: string; initial: string; localTime: (value: string) => string;
-  onReplay: (id: string) => void; onChoose: (eventId: string) => void;
+export function Events({
+  scope,
+  initial,
+  localTime,
+  onReplay,
+  onChoose,
+}: {
+  scope: string;
+  initial: string;
+  localTime: (value: string) => string;
+  onReplay: (id: string) => void;
+  onChoose: (eventId: string) => void;
 }) {
   const [catalog, setCatalog] = useState<HistoricalEvent[] | null>(null);
-  const [selected, setSelected] = useState(initial);
+  const [year, setYear] = useState("");
+  const [kind, setKind] = useState("");
+  const [onlyReplay, toggleReplay] = useState(false);
+  const [truncated, setTruncated] = useState(false);
+  const yearOf = (row: HistoricalEvent) => (row.start_time ? localTime(row.start_time).slice(-4) : "");
+  const filtered = (catalog ?? []).filter(
+    (row) =>
+      (!year || yearOf(row) === year) &&
+      (!kind || row.event_type === kind) &&
+      (!onlyReplay || row.replay_runs?.length),
+  );
+  const [chosen, setSelected] = useState(initial);
+  const selected =
+    year || kind || onlyReplay
+      ? (filtered.find((row) => row.flood_event_id === chosen)?.flood_event_id ??
+        filtered[0]?.flood_event_id ??
+        "")
+      : chosen;
+  function when(event: HistoricalEvent) {
+    if (!event.start_time || event.time_precision === "unknown") return "Chưa rõ ngày";
+    const start = localTime(event.start_time);
+    if (event.time_precision === "month") return start.slice(-7);
+    if (event.time_precision === "day") return start.slice(6);
+    return event.time_precision === "range" && event.end_time ? start + " – " + localTime(event.end_time) : start;
+  }
   const [state, setState] = useState<{ id: string; event?: EventDetail; error?: string } | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     listEvents(scope, controller.signal)
-      .then(({ events }) => {
+      .then(({ events, truncated }) => {
         if (!controller.signal.aborted) {
           setCatalog(events);
+          setTruncated(truncated);
           setSelected((current) => current || events[0]?.flood_event_id || "");
         }
       })
-      .catch(() => { if (!controller.signal.aborted) setError("Chưa đọc được danh mục sự kiện."); });
+      .catch(() => {
+        if (!controller.signal.aborted) setError("Chưa đọc được danh mục sự kiện.");
+      });
     return () => controller.abort();
   }, [scope]);
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
     loadEvent(scope, selected, "", controller.signal)
-      .then((event) => { if (!controller.signal.aborted) setState({ id: selected, event }); })
+      .then((event) => {
+        if (!controller.signal.aborted) setState({ id: selected, event });
+      })
       .catch(() => {
         if (!controller.signal.aborted) setState({ id: selected, error: "Chưa đọc được bằng chứng của sự kiện." });
       });
@@ -42,48 +84,115 @@ export function Events({ scope, initial, localTime, onReplay, onChoose }: {
   }, [scope, selected]);
   const detail = state?.id === selected ? state.event : null;
   const record = catalog?.find((event) => event.flood_event_id === selected);
-  return <section className="events-page" aria-label="Sự kiện lũ lịch sử">
-    <div className="overview-panel">
-      <h2>Sự kiện lũ lịch sử</h2>
-      {catalog == null && !error && <p role="status">Đang tải danh mục…</p>}
-      {error && <p role="alert">{error}</p>}
-      {catalog?.length === 0 && <p>Chưa có sự kiện đã duyệt.</p>}
-      <ul className="event-list">{catalog?.map((event) => <li key={event.flood_event_id}>
-        <button type="button" aria-pressed={selected === event.flood_event_id} onClick={() => {
-          setSelected(event.flood_event_id);
-          onChoose(event.flood_event_id);
-        }}>
-          <strong>{eventName(event)}</strong> · {event.start_time ? localTime(event.start_time) : "Chưa rõ ngày"}
-          {event.replay_runs?.length ? " · Có phát lại" : ""}
-        </button>
-      </li>)}</ul>
-    </div>
-    <div className="overview-panel">
-      <h2>{detail ? eventName(detail.event) : "Chi tiết sự kiện"}</h2>
-      {selected && state?.id !== selected && <p role="status">Đang đọc bằng chứng…</p>}
-      {state?.id === selected && state.error && <p role="alert">{state.error}</p>}
-      {detail && <>
-        <p>{detail.event.start_time ? localTime(detail.event.start_time) : "Thiếu giờ bắt đầu"}{" · "}
-          {detail.event.end_time ? localTime(detail.event.end_time) : "Thiếu giờ kết thúc"}</p>
-        <p className="muted">Độ chính xác thời gian: {detail.event.time_precision} · {
-          detail.event.footprint_verified ? "Có footprint xác minh" : "Có thể chỉ xác định được địa danh"
-        }</p>
-        {!!record?.replay_runs?.length && <button type="button" onClick={() => onReplay(record.replay_runs![0])}>
-          Mở phát lại trận này
-        </button>}
-        <h3>Bằng chứng</h3>
-        {detail.evidence.map((source, index) => <article className="event-evidence" key={index}>
-          <strong>{source.title || source.place_text || "Ghi nhận sự kiện"}</strong>
-          {source.published_at && <p className="muted">Đăng lúc {localTime(source.published_at)}</p>}
-          <p>{source.excerpt}</p>
-          {source.source_url && <a href={source.source_url} target="_blank" rel="noreferrer">Đọc nguồn</a>}
-        </article>)}
-        <h3>Lưu vực liên quan ({detail.basins.length})</h3>
-        <ul>{detail.basins.map((row) => <li key={row.basin_id + row.relation_type}>
-          {row.basin_id} · {row.footprint_verified ? "Footprint xác minh" : "Đối chiếu vị trí"}
-          {row.affected_area_km2 != null ? " · " + row.affected_area_km2.toLocaleString("vi-VN") + " km²" : ""}
-        </li>)}</ul>
-      </>}
-    </div>
-  </section>;
+  return (
+    <section className="events-page" aria-label="Sự kiện lũ lịch sử">
+      <div className="overview-panel">
+        <h2>Sự kiện lũ lịch sử</h2>
+        <div className="event-filters">
+          <select aria-label="Năm xảy ra" value={year} onChange={(e) => setYear(e.target.value)}>
+            <option value="">Mọi năm</option>
+            {Array.from(new Set(catalog?.map(yearOf).filter(Boolean))).map((y) => (
+              <option key={y}>{y}</option>
+            ))}
+          </select>
+          <select aria-label="Loại sự kiện" value={kind} onChange={(e) => setKind(e.target.value)}>
+            <option value="">Mọi loại sự kiện</option>
+            {Array.from(new Set(catalog?.map((row) => row.event_type))).map((k) => (
+              <option key={k} value={k}>
+                {names[k] ?? k}
+              </option>
+            ))}
+          </select>
+          <label>
+            <input type="checkbox" checked={onlyReplay} onChange={(e) => toggleReplay(e.target.checked)} /> Có bản
+            phát lại
+          </label>
+        </div>
+        {catalog && (
+          <p className="muted">
+            {filtered.length} kết quả{truncated ? " trong 50 hồ sơ gần nhất" : ""}
+          </p>
+        )}
+        {catalog == null && !error && <p role="status">Đang tải danh mục…</p>}
+        {error && <p role="alert">{error}</p>}
+        {catalog?.length === 0 && <p>Chưa có sự kiện đã duyệt.</p>}
+        <ul className="event-list">
+          {filtered.map((event) => (
+            <li key={event.flood_event_id}>
+              <button
+                type="button"
+                aria-pressed={selected === event.flood_event_id}
+                onClick={() => {
+                  setSelected(event.flood_event_id);
+                  onChoose(event.flood_event_id);
+                }}
+              >
+                <strong>{eventName(event)}</strong>
+                <span>{when(event)}</span>
+                <small>{event.basins} lưu vực liên quan</small>
+                {event.replay_runs?.length ? " · Có phát lại" : ""}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div key={selected} className="overview-panel event-detail">
+        <h2>{detail ? eventName(detail.event) : "Chi tiết sự kiện"}</h2>
+        {selected && state?.id !== selected && <p role="status">Đang đọc bằng chứng…</p>}
+        {state?.id === selected && state.error && <p role="alert">{state.error}</p>}
+        {!selected && catalog && <p>Không có hồ sơ phù hợp. Hãy thay đổi bộ lọc.</p>}
+        {detail && (
+          <>
+            <p className="event-date">{when(detail.event)}</p>
+            <p className="muted">
+              {detail.event.footprint_verified
+                ? "Đã xác minh phạm vi ảnh hưởng"
+                : "Chưa xác minh ranh giới vùng ảnh hưởng"}
+              {" · "}
+              {(
+                {
+                  day: "Ghi nhận theo ngày",
+                  range: "Ghi nhận theo khoảng thời gian",
+                  exact: "Có giờ ghi nhận",
+                  month: "Ghi nhận theo tháng",
+                } as Record<string, string>
+              )[detail.event.time_precision] ?? "Chưa rõ thời điểm"}
+            </p>
+            {!!record?.replay_runs?.length && (
+              <button type="button" onClick={() => onReplay(record.replay_runs![0])}>
+                Mở phát lại trận này
+              </button>
+            )}
+            <h3>Bằng chứng</h3>
+            {detail.evidence.map((source, index) => (
+              <article className="event-evidence" key={index}>
+                <strong>{source.title || source.place_text || "Ghi nhận sự kiện"}</strong>
+                {source.place_text && <p className="event-place">{source.place_text}</p>}
+                {source.published_at && <p className="muted">Đăng lúc {localTime(source.published_at)}</p>}
+                <p>{source.excerpt}</p>
+                {source.source_url && (
+                  <a href={source.source_url} target="_blank" rel="noreferrer">
+                    Đọc nguồn
+                  </a>
+                )}
+              </article>
+            ))}
+            <h3>Lưu vực liên quan ({detail.basins.length})</h3>
+            <ul>
+              {detail.basins.map((row) => (
+                <li key={row.basin_id + row.relation_type}>
+                  {row.basin_id} · {row.footprint_verified ? "Đã xác minh phạm vi" : "Đối chiếu vị trí"}
+                  {row.confidence != null &&
+                    " · Độ tin cậy " + row.confidence.toLocaleString("vi-VN", { maximumFractionDigits: 2 })}
+                  {row.affected_area_km2 != null
+                    ? " · " + row.affected_area_km2.toLocaleString("vi-VN") + " km²"
+                    : ""}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    </section>
+  );
 }

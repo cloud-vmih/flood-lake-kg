@@ -67,3 +67,16 @@ class TrinoReader:
                     self.client.delete(pending, timeout=1)
                 except httpx.HTTPError:
                     pass
+
+
+def weather_snapshot(trino: TrinoReader) -> int | None:
+    audited = trino.query("""
+        SELECT ref.iceberg_snapshot_id
+        FROM lakehouse.meta.table_snapshot_ref ref
+        JOIN lakehouse.meta.pipeline_runs run ON run.pipeline_run_id = ref.pipeline_run_id
+        WHERE ref.table_name IN ('silver.basin_weather_value', 'flood_lakehouse.silver.basin_weather_value')
+          AND ref.role = 'output' AND run.status IN ('succeeded', 'succeeded_with_warning')
+        ORDER BY run.finished_at DESC, ref.iceberg_snapshot_id DESC
+        LIMIT 1
+    """, max_rows=1)
+    return int(audited[0]["iceberg_snapshot_id"]) if audited else None

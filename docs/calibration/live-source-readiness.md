@@ -32,6 +32,27 @@ thiếu. Mỗi biên nhận giữ phiên bản basin, trọng số, AOI, số d�
 và checksum. Dữ liệu Bronze và Silver đang dùng cho dashboard vẫn đi theo
 các pipeline hiện tại.
 
+### Tiếp tục backfill cả ba mùa 2022–2024
+
+Chạy từ thư mục gốc sau khi bật Airflow, Trino và dịch vụ lưu trữ. Hai tiến trình chạy nền độc lập bên trong `airflow-scheduler`. Lệnh có thể dùng lại sau khi bật lại container. Nếu tiến trình nguồn đó đang giữ khóa, lần gọi thứ hai sẽ thoát.
+
+```bash
+for source in gfs_surface pdir_now; do
+  docker compose exec -d -w /opt/flashflood airflow-scheduler sh -c '
+    exec python -u -m tools.calibration.offline_weather --source "$1" \
+      --year 2022 --year 2023 --year 2024 \
+      >> "dataset/qa/weather_calibration/offline_weather/$1.log" 2>&1
+  ' sh "$source"
+done
+tail -f dataset/qa/weather_calibration/offline_weather/{gfs_surface,pdir_now}.log
+```
+
+Mỗi lô dùng chung một HTTP client. Mặc định PDIR-Now có 6 luồng tải, GFS có 3. Có thể đặt `--fetch-workers` từ 1 đến 6 cho từng tiến trình. Nếu `http429` hoặc `retries` tăng liên tục, giảm số luồng ở lần chạy tới. Bộ đếm trong log tính theo lô. `elapsed_s` là thời gian thực từ lúc bắt đầu tải, `aggregate_checkpoint_s` là phần thời gian xử lý tại máy, có thể trùng với lúc các luồng khác đang tải.
+
+File tải xong trước được xử lý trước. Job lưu tạm một phần Parquet cho mỗi giờ PDIR-Now hoặc mỗi cycle GFS đã tổng hợp đủ, kể cả khi một số giá trị bị null do độ phủ. Các phần nằm tại `<nguồn>/<năm>/.parts/<lô>/`. Khi chạy tiếp, job kiểm tra SHA-256 và chỉ tái sử dụng phần khớp yêu cầu tải và cấu hình đã ghim. `restored` là số phần được dùng lại. File còn tải dở hoặc chưa có checkpoint hợp lệ sẽ phải tải lại.
+
+Job sắp kết quả theo thời gian và mã lưu vực trước khi ghi Parquet và biên nhận JSON của lô. Chỉ lô `complete` đã đối chiếu checksum mới được dùng để hiệu chỉnh. Các phần tạm được dọn sau khi lô đã lưu đầy đủ. Cơ chế này chỉ dùng cho job ngoại tuyến, không thay đổi số luồng của DAG ingest.
+
 Một cửa sổ GFS thiếu sẽ làm job tải lại cycle tương ứng để lấy được giá trị
 tích lũy của các lead trước đó. Mỗi nguồn có khóa riêng theo thư mục chiến
 dịch, nên hai lệnh `--source gfs_surface` và `--source pdir_now` có thể

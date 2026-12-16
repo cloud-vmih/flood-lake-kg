@@ -51,8 +51,18 @@ docker compose --profile live --profile live-grid logs -f \
 Trong chế độ Trực tiếp, chọn basin để xem lượng mưa, runoff, giờ hiệu lực
 và độ phủ. Mốc `grid_receipt_ready` ghi thời điểm tải xong, còn
 `grid_receipt_sent` ghi lúc Kafka xác nhận. API trả mốc `generated_at`,
-`expires_at` và ID của bản tạm. Khi cache hụt, API thử đọc snapshot Silver
-gắn với release đã công bố. Bản tạm chỉ cập nhật thời tiết. Mức cảnh báo,
+`expires_at` và ID của bản tạm. Khi Redis thiếu nguồn hoặc thiếu lưu vực
+đang chọn, API tra snapshot Silver gần nhất có audit thành công, kể cả khi
+chưa có release Gold. API đọc theo toàn phạm vi, xếp hạng từng nguồn, lượt
+dự báo và phiên bản riêng cho từng lưu vực. Mỗi tiến trình API tái sử dụng
+kết quả tối đa 30 giây và chỉ trả số liệu của lưu vực được chọn.
+
+Silver giới hạn giờ hiệu lực trong 24 giờ qua và thêm tối đa 12 giờ tới
+cho dự báo. Khi không còn dự báo cho giờ chọn, kiểm tra giờ cuối trong
+thẻ GFS hoặc IFS. Nếu mưa đã cũ, kiểm tra thời điểm kết thúc cửa sổ, tình
+trạng collector, worker và lịch DAG nguồn cùng `silver_weather_incremental`.
+Khi đổi lưu vực, trạng thái đang tải, lỗi truy vấn và không có số liệu là
+ba trường hợp riêng. Bản tạm chỉ cập nhật thời tiết. Mức cảnh báo,
 tác động và tuyến đường vẫn theo cùng release Gold. Historical Replay
 dùng timeline đã ghim.
 

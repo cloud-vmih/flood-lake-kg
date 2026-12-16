@@ -15,9 +15,7 @@ export interface Release {
   basin_version: string;
 }
 
-export type Discovery =
-  | { status: "NO_DATA"; release: null }
-  | { status: ReleaseStatus; release: Release };
+export type Discovery = { status: "NO_DATA"; release: null } | { status: ReleaseStatus; release: Release };
 
 export interface BasinProperties {
   basin_id: string;
@@ -38,6 +36,7 @@ export interface BasinProperties {
   rainfall_mm?: number | null;
   excess_rainfall_mm?: number | null;
   runoff_mm?: number | null;
+  soil_moisture?: number | null;
   soil_moisture_at_event_start?: number | null;
   rain_ratio?: number | null;
   population_estimate?: number | null;
@@ -81,12 +80,16 @@ export interface Assessment {
   thresholds_mm?: { excess_rainfall_mm: number | null; runoff_mm: number | null };
   threshold_version: string | null;
   reason_codes: string[];
+  soil_moisture?: number | null;
   soil_moisture_at_event_start?: number | null;
-  coverage_by_signal?: Record<string, {
-    basin_area_time_fraction: number | null;
-    expected_hours: number;
-    valid_hours: number;
-  }>;
+  coverage_by_signal?: Record<
+    string,
+    {
+      basin_area_time_fraction: number | null;
+      expected_hours: number;
+      valid_hours: number;
+    }
+  >;
   weather_sources?: { rainfall: string[]; runoff: string[] };
 }
 
@@ -113,7 +116,12 @@ export interface ReleaseTarget {
   target_time: string;
 }
 
+export type RouteEndpoint = string | { longitude: number; latitude: number };
+
 export interface RoutingPoint {
+  facility_type?: string | null;
+  catalog_id?: string | null;
+  from_settlement_catalog?: boolean;
   access_point_id: string;
   name: string;
   point_type: string;
@@ -140,8 +148,9 @@ export interface RoutePath {
 }
 
 export interface RoutingResult extends ReleaseTarget {
-  origin: string;
-  destination: string;
+  origin: RouteEndpoint;
+  destination: RouteEndpoint;
+  pins?: Partial<Record<"origin" | "destination", { coordinates: [number, number]; distance_m: number }>>;
   status: "OK" | "NO_VERIFIED_ROUTE" | "NO_RELIABLE_ROUTE";
   routing_basis: "experimental" | "validated";
   risk_aware: RoutePath | null;
@@ -182,8 +191,21 @@ export interface ReplayBasinSeries {
     slot_time: string;
     data_status: ReplaySlot["data_status"];
     release_id: string | null;
-    windows: Array<Pick<Assessment, "window_hours" | "rainfall_mm" | "excess_rainfall_mm"
-      | "runoff_mm" | "cn_selected" | "data_status" | "priority_level">>;
+    windows: Array<
+      Pick<
+        Assessment,
+        | "window_hours"
+        | "rainfall_mm"
+        | "excess_rainfall_mm"
+        | "runoff_mm"
+        | "cn_selected"
+        | "cn_base"
+        | "soil_moisture_at_event_start"
+        | "thresholds_mm"
+        | "data_status"
+        | "priority_level"
+      >
+    >;
   }>;
 }
 
@@ -202,31 +224,51 @@ export interface HistoricalEvent {
 
 export interface EventDetail {
   event: HistoricalEvent;
-  evidence: { evidence_role: string; place_text: string | null; time_text: string | null;
-    excerpt: string; title: string | null; source_url: string | null; published_at: string | null }[];
-  basins: { basin_id: string; relation_type: string; confidence: number; footprint_verified: boolean;
-    affected_area_km2: number | null }[];
+  evidence: {
+    evidence_role: string;
+    place_text: string | null;
+    time_text: string | null;
+    excerpt: string;
+    title: string | null;
+    source_url: string | null;
+    published_at: string | null;
+  }[];
+  basins: {
+    basin_id: string;
+    relation_type: string;
+    confidence: number;
+    footprint_verified: boolean;
+    affected_area_km2: number | null;
+  }[];
 }
 
 export type GraphMode = "nearby" | "upstream" | "downstream";
 export interface BasinExplanation extends ReleaseTarget {
   basin_id: string;
   impact: BasinDetail["impact"];
-  graph: { status: "OK" | "UNAVAILABLE"; graph_version: string; rows: Array<{
-    root: { id: string; key: string };
-    node: { id: string; key: string; label: string; kind: string };
-    depth: number;
-    edges: Array<{ id: string; evidence_id: string; label: string; source: string; target: string }>;
-  }> };
+  graph: {
+    status: "OK" | "UNAVAILABLE";
+    graph_version: string;
+    rows: Array<{
+      root: { id: string; key: string };
+      node: { id: string; key: string; label: string; kind: string };
+      depth: number;
+      edges: Array<{ id: string; evidence_id: string; label: string; source: string; target: string }>;
+    }>;
+  };
   overlay: FeatureCollection;
   warnings: string[];
-  roads: Array<{ road_edge_id: string; direction: string; field_status: string | null;
-    highway_class: string | null; hazard_flags: string[]; coverage_ratio: number | null }>;
+  roads: Array<{
+    road_edge_id: string;
+    direction: string;
+    field_status: string | null;
+    highway_class: string | null;
+    hazard_flags: string[];
+    coverage_ratio: number | null;
+  }>;
 }
 
-async function get<T>(
-  path: string, params: Record<string, string>, signal: AbortSignal,
-): Promise<T> {
+export async function get<T>(path: string, params: Record<string, string>, signal: AbortSignal): Promise<T> {
   const search = new URLSearchParams(params).toString();
   const response = await fetch("/api/v1/" + path + (search ? "?" + search : ""), { signal });
   if (!response.ok) {
@@ -236,10 +278,21 @@ async function get<T>(
   return response.json() as Promise<T>;
 }
 
-export function discover(scope: string, mode: RunMode, signal: AbortSignal, product = "CURRENT"): Promise<Discovery> {
-  return get("impact/releases/latest", {
-    scope_id: scope, run_mode: mode, product_view: product,
-  }, signal);
+export function discover(
+  scope: string,
+  mode: RunMode,
+  signal: AbortSignal,
+  product = "CURRENT",
+): Promise<Discovery> {
+  return get(
+    "impact/releases/latest",
+    {
+      scope_id: scope,
+      run_mode: mode,
+      product_view: product,
+    },
+    signal,
+  );
 }
 
 export function getRelease(release: string, signal: AbortSignal): Promise<Discovery> {
@@ -264,7 +317,9 @@ export async function loadBasinBase(scope: string, releaseId: string, signal: Ab
 
 export async function loadReplayBasin(replayId: string, basin: string, signal: AbortSignal) {
   const result = await get<ReplayBasinSeries>(
-    "replays/" + encodeURIComponent(replayId) + "/basins/" + encodeURIComponent(basin), {}, signal,
+    "replays/" + encodeURIComponent(replayId) + "/basins/" + encodeURIComponent(basin),
+    {},
+    signal,
   );
   if (result.replay_run_id !== replayId || result.basin_id !== basin) {
     throw new Error("Lakehouse trả chuỗi dữ liệu khác phiên hồi cứu hoặc lưu vực.");
@@ -274,8 +329,8 @@ export async function loadReplayBasin(replayId: string, basin: string, signal: A
 
 function assertTarget(expected: ReleaseTarget, received: ReleaseTarget) {
   if (
-    expected.release_id !== received.release_id
-    || Date.parse(expected.target_time) !== Date.parse(received.target_time)
+    expected.release_id !== received.release_id ||
+    Date.parse(expected.target_time) !== Date.parse(received.target_time)
   ) {
     throw new Error("Lakehouse trả dữ liệu khác giờ hoặc phiên bản đang xem.");
   }
@@ -298,21 +353,29 @@ export function loadEvent(scope: string, id: string, replayId: string, signal: A
   return get<EventDetail>("events/" + encodeURIComponent(id), inputs, signal);
 }
 
-export async function explainBasin(target: ReleaseTarget, basin: string, mode: GraphMode, hops: number, signal: AbortSignal) {
-  const result = await get<BasinExplanation>("impact/basins/" + encodeURIComponent(basin) + "/explain", {
-    ...target, mode, hops: String(hops),
-  }, signal);
+export async function explainBasin(
+  target: ReleaseTarget,
+  basin: string,
+  mode: GraphMode,
+  hops: number,
+  signal: AbortSignal,
+) {
+  const result = await get<BasinExplanation>(
+    "impact/basins/" + encodeURIComponent(basin) + "/explain",
+    {
+      ...target,
+      mode,
+      hops: String(hops),
+    },
+    signal,
+  );
   assertTarget(target, result);
   if (result.basin_id !== basin) throw new Error("Lakehouse trả nhầm quan hệ lưu vực.");
   return result;
 }
 
-export async function loadBasin(
-  target: ReleaseTarget, basin: string, signal: AbortSignal,
-): Promise<BasinDetail> {
-  const result = await get<BasinDetail>(
-    "impact/basins/" + encodeURIComponent(basin), { ...target }, signal,
-  );
+export async function loadBasin(target: ReleaseTarget, basin: string, signal: AbortSignal): Promise<BasinDetail> {
+  const result = await get<BasinDetail>("impact/basins/" + encodeURIComponent(basin), { ...target }, signal);
   assertTarget(target, result);
   if (result.impact.basin_id !== basin) throw new Error("Lakehouse trả nhầm lưu vực.");
   return result;
@@ -320,35 +383,66 @@ export async function loadBasin(
 
 export async function loadRoutingPoints(target: ReleaseTarget, signal: AbortSignal): Promise<RoutingPoint[]> {
   const result = await get<ReleaseTarget & { points: RoutingPoint[] }>(
-    "routing/release-points", { ...target }, signal,
+    "routing/release-points",
+    { ...target },
+    signal,
   );
   assertTarget(target, result);
   return result.points;
 }
 
 export async function compareReleaseRoute(
-  target: ReleaseTarget, origin: string, destination: string, signal: AbortSignal,
-  strict = false, lookahead = 0,
+  target: ReleaseTarget,
+  origin: RouteEndpoint,
+  destination: RouteEndpoint,
+  signal: AbortSignal,
+  strict = false,
+  lookahead = 0,
 ): Promise<RoutingResult> {
   const response = await fetch("/api/v1/routing/release-compare", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      ...target, origin, destination,
+      ...target,
+      origin,
+      destination,
       ...(strict ? { policy_mode: "strict" } : {}),
       ...(lookahead ? { lookahead_hours: lookahead } : {}),
     }),
     signal,
   });
   if (!response.ok) {
-    throw new Error(response.status === 400
-      ? "Kiểm tra điểm đi và điểm đến ở mốc đang xem."
-      : "Chưa tính được tuyến từ lakehouse.");
+    throw new Error(
+      response.status === 400
+        ? "Kiểm tra điểm đi và điểm đến ở mốc đang xem."
+        : "Chưa tính được tuyến từ lakehouse.",
+    );
   }
-  const result: RoutingResult = await response.json();
+  const result:
+    | RoutingResult
+    | (ReleaseTarget & {
+        origin: RouteEndpoint;
+        destination: RouteEndpoint;
+        status: "PIN_UNAVAILABLE";
+        side: "origin" | "destination";
+        reason: string;
+        max_distance_m: number;
+      }) = await response.json();
   assertTarget(target, result);
-  if (origin !== result.origin || destination !== result.destination) {
+  const same = (a: RouteEndpoint, b: RouteEndpoint) =>
+    typeof a === "string" || typeof b === "string"
+      ? a === b
+      : a.longitude === b.longitude && a.latitude === b.latitude;
+  if (!same(origin, result.origin) || !same(destination, result.destination)) {
     throw new Error("API trả tuyến của cặp điểm khác.");
+  }
+  if (result.status === "PIN_UNAVAILABLE") {
+    const side = result.side === "origin" ? "Điểm đi" : "Điểm đến";
+    throw new Error(
+      result.reason === "ambiguous"
+        ? side + " nằm gần nhiều đoạn đường. Phóng to và ghim lại trên một đoạn cách xa giao lộ."
+        : side + " chưa nối được vào đường ô tô trong " + result.max_distance_m + " m. Ghim lại gần đường hơn.",
+    );
   }
   return result;
 }

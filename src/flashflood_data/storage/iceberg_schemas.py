@@ -50,6 +50,7 @@ BRONZE_KEYS: dict[str, tuple[str, ...]] = {
     "river_reach_raw": ("source_feature_id",),
     "admin_boundary_raw": ("source_feature_id",),
     "osm_feature_raw": ("osm_type", "osm_id"),
+    "geonames_place_raw": ("geoname_id",),
     "raster_coverage": ("band_or_layer",),
     "historical_event_raw": ("source_record_id",),
     "news_article_raw": ("article_key",),
@@ -350,6 +351,43 @@ _DEFINITIONS = {
         parser_version string !
         quality_status string !
         osm_node_refs list_long ?
+    """,
+    ("bronze", "geonames_place_raw"): """
+        object_id string !
+        geoname_id string !
+        name string !
+        ascii_name string ?
+        feature_class string !
+        feature_code string !
+        country_code string !
+        admin1_code string ?
+        admin2_code string ?
+        longitude double !
+        latitude double !
+        crs string !
+        bbox_wgs84 bbox !
+        source_modified_date date ?
+        parser_version string !
+        ingest_run_id string !
+        quality_status string !
+    """,
+    ("silver", "dim_settlement"): """
+        settlement_id string !
+        settlement_version string !
+        name string ?
+        settlement_type string !
+        geometry_wkb binary !
+        crs string !
+        commune_code string ?
+        boundary_version string !
+        basin_id string ?
+        basin_version string ?
+        source_id string !
+        source_feature_id string !
+        source_object_id string !
+        source_refs json !
+        quality_status string !
+        pipeline_run_id string !
     """,
     ("bronze", "raster_coverage"): """
         object_id string !

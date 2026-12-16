@@ -228,12 +228,15 @@ tra chất lượng và ghi lại snapshot đầu ra, audit và lineage.
 | [`silver_river_network`](airflow/dags/silver_river_network.py) | HydroRIVERS Bronze, basin và dữ liệu tham chiếu theo config | `dim_river_reach`, `river_reach_edge`, `river_basin` |
 | [`silver_road_network`](airflow/dags/silver_road_network.py) | OSM Bronze và basin | `dim_road_node`, `dim_road_edge`, `road_basin` |
 | [`silver_river_crossings`](airflow/dags/silver_river_crossings.py) | Kết quả Road và River Silver, OSM waterway | `river_crossing` |
+| [`silver_settlements`](src/flashflood_data/pipelines/silver_settlements/README.md) | OSM và GeoNames Bronze, ranh xã Sơn La và basin | `dim_settlement` |
 | [`silver_facilities`](airflow/dags/silver_facilities.py) | OSM Bronze, Exposure AOI và basin | `dim_facility`, `facility_basin` |
 | [`silver_population`](airflow/dags/silver_population.py) | WorldPop, basin và hai bộ ranh xã đã harmonize | `source_grid`, `population_grid`, `population_by_admin`, `population_by_basin` |
 | [`silver_road_routing_profile`](src/flashflood_data/pipelines/silver_road_routing_profile/README.md) | Road đã audit, tile DEM và lớp phân loại núi | `road_edge_terrain`, `road_edge_travel_profile` |
 | [`silver_road_access_points`](src/flashflood_data/pipelines/silver_road_access_points/README.md) | Road, OSM place và Facilities | `road_access_point` |
 
 ### Định tuyến và khả năng tiếp cận
+
+[Thiết kế danh mục địa điểm dùng chung](docs/pipeline_architecture_and_roadmap.md#26-danh-mục-dân-cư-và-công-trình-dùng-chung-cho-kg-và-định-tuyến) mô tả luồng đưa GeoNames qua Raw và Bronze vào `silver.dim_settlement`. Các công trình bổ sung đi qua `silver_facilities` để cả KG và định tuyến đọc cùng danh mục. Các release mô phỏng cũ vẫn dùng được danh mục ghim. [Cách công bố danh mục mới](src/flashflood_data/pipelines/silver_settlements/README.md#chạy-lần-đầu).
 
 [Runbook định tuyến](docs/runbooks/road_routing_accessibility.md) hướng dẫn chuẩn
 bị AOI routing bằng `make lakehouse-routing-aoi`, chạy Road/Crossings và hai DAG

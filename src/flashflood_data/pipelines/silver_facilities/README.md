@@ -4,6 +4,8 @@ Pipeline này chuẩn hóa các cơ sở thiết yếu từ OSM Bronze và tạo
 facility với basin L12. DAG chỉ điều phối; Spark/Sedona đọc snapshot đã pin,
 xử lý hình học, kiểm tra chất lượng và ghi hai bảng Silver.
 
+Để nạp thêm cao đẳng và đại học từ PBF đã lưu, trigger `static_source_to_bronze` với `{"source_id":"geofabrik_vietnam_snapshot"}`. Phiên bản policy OSM mới khiến Bronze parse lại đối tượng nguồn đã có ở Raw. Chờ Bronze thành công rồi trigger `silver_facilities` với `{}` để đưa `amenity=college` và `amenity=university` vào nhóm `education` và gán basin. Đối chiếu kết quả trong `silver.dim_facility` và `silver.facility_basin`.
+
 ## Luồng xử lý
 
 ```text

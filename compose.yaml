@@ -320,7 +320,7 @@ services:
   gold-impact-worker:
     <<: *airflow-common
     profiles: [kg]
-    mem_limit: ${GOLD_IMPACT_WORKER_MEMORY:-3g}
+    mem_limit: ${GOLD_IMPACT_WORKER_MEMORY:-4g}
     entrypoint: [python, -m, flashflood_data.pipelines.gold_impact.worker]
     environment:
       POLARIS_URI: http://polaris:8181/api/catalog
@@ -550,7 +550,7 @@ services:
 
   airflow-scheduler:
     <<: *airflow-common
-    mem_limit: 1280m
+    mem_limit: ${AIRFLOW_SCHEDULER_MEMORY:-2g}
     depends_on:
       airflow-init:
         condition: service_completed_successfully

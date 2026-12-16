@@ -2,9 +2,12 @@
 
 import asyncio
 import json
+import logging
 from datetime import UTC, datetime
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Literal
+
+from pydantic import AwareDatetime
 
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -13,8 +16,9 @@ from starlette.concurrency import run_in_threadpool
 
 from flashflood_data.live.grid_cache import SOURCES, latest_key
 from flashflood_data.serving.impact.repository import UnknownRelease
-from flashflood_data.serving.trino import ServingUnavailable, sql_text
+from flashflood_data.serving.trino import ServingUnavailable, sql_text, weather_snapshot
 
+_LOG = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/live/grid")
 Scope = Annotated[str, Query(pattern=r"^basins-[0-9a-f]{24}$")]
 Basin = Annotated[str, Query(min_length=1, max_length=64)]
@@ -32,7 +36,7 @@ async def snapshots(redis, scope):
     try:
         documents = await redis.mget([latest_key(scope, source) for source in SOURCES])
     except RedisError:
-        return {}
+        return None
     return {
         source: json.loads(document)
         for source, document in zip(SOURCES, documents, strict=True) if document
@@ -56,58 +60,66 @@ def project_snapshot(snapshot, basin_id):
     return result
 
 
-def _silver(repository, scope, basin, sources):
+async def _current(state, scope):
+    # In a Silver-only deployment Redis DNS can be unavailable. Avoid blocking every click.
+    if monotonic() < getattr(state, "grid_redis_retry_at", 0):
+        return {}
+    try:
+        current = await asyncio.wait_for(snapshots(getattr(state, "grid_redis", None), scope), timeout=1)
+    except TimeoutError:
+        current = None
+    if current is None:
+        state.grid_redis_retry_at = monotonic() + 5
+        return {}
+    now = datetime.now(UTC)
+    return {key: item for key, item in current.items()
+            if not item.get("expires_at") or datetime.fromisoformat(item["expires_at"]) > now}
+
+
+def _silver(repository, scope):
+    """Load the bounded window once, keeping ranks and measurements independent per basin."""
     context = repository.basin_scope(scope)
-    if basin not in {row["basin_id"] for row in context["rows"]}:
-        return {}
+    by_basin = {row["basin_id"]: {} for row in context["rows"]}
     basin_version = context["basin_version"]
-    audited = repository.trino.query("""
-        SELECT ref.iceberg_snapshot_id
-        FROM lakehouse.meta.table_snapshot_ref ref
-        JOIN lakehouse.meta.pipeline_runs run ON run.pipeline_run_id = ref.pipeline_run_id
-        WHERE ref.table_name IN ('silver.basin_weather_value', 'flood_lakehouse.silver.basin_weather_value')
-          AND ref.role = 'output' AND run.status IN ('succeeded', 'succeeded_with_warning')
-        ORDER BY run.finished_at DESC, ref.iceberg_snapshot_id DESC
-        LIMIT 1
-    """, max_rows=1)
-    if not audited:
-        return {}
-    snapshot = int(audited[0]["iceberg_snapshot_id"])
+    snapshot = weather_snapshot(repository.trino)
+    if snapshot is None:
+        return by_basin
     conditions = " OR ".join(
         "(source_id, source_product, variable) = (" + ", ".join(map(sql_text, _SERIES[source])) + ")"
-        for source in sources
+        for source in _SERIES
     )
     rows = repository.trino.query(f"""
         WITH candidates AS (
             SELECT *, dense_rank() OVER (
-                PARTITION BY source_id, source_product ORDER BY model_run_time DESC NULLS LAST
+                PARTITION BY basin_id, source_id, source_product ORDER BY model_run_time DESC NULLS LAST
             ) AS cycle_rank,
             row_number() OVER (
-                PARTITION BY source_id, source_product, model_run_time, window_end
+                PARTITION BY basin_id, source_id, source_product, model_run_time, window_end
                 ORDER BY available_at DESC, source_revision DESC, source_slice_id DESC
             ) AS revision_rank
             FROM lakehouse.silver.basin_weather_value FOR VERSION AS OF {snapshot}
-            WHERE basin_id = {sql_text(basin)}
-              AND basin_version = {sql_text(basin_version)}
+            WHERE basin_version = {sql_text(basin_version)}
               AND valid_time BETWEEN current_timestamp - INTERVAL '24' HOUR
                   AND IF(source_id IN ('gfs_surface', 'ifs_openmeteo'), current_timestamp + INTERVAL '12' HOUR, current_timestamp)
               AND available_at <= current_timestamp
               AND ({conditions})
         ), readings AS (
             SELECT *, row_number() OVER (
-                PARTITION BY source_id, source_product ORDER BY window_end DESC
+                PARTITION BY basin_id, source_id, source_product ORDER BY window_end DESC
             ) AS slot_rank
             FROM candidates WHERE revision_rank = 1 AND cycle_rank = 1
         )
-        SELECT source_id, source_product, variable, value, valid_coverage_fraction, source_slice_id,
+        SELECT basin_id, source_id, source_product, variable, value, valid_coverage_fraction, source_slice_id,
                to_iso8601(window_start) AS window_start, to_iso8601(window_end) AS window_end,
                to_iso8601(available_at) AS available_at, to_iso8601(model_run_time) AS model_run_time
         FROM readings WHERE slot_rank <= IF(source_id IN ('gfs_surface', 'ifs_openmeteo'), 12, 1)
-        ORDER BY source_id, window_end
-    """, max_rows=26)
+        ORDER BY basin_id, source_id, window_end
+    """, max_rows=26 * len(by_basin))
     source_keys = {identity: key for key, identity in _SERIES.items()}
-    result = {}
     for row in rows:
+        if row["basin_id"] not in by_basin:
+            continue
+        result = by_basin[row["basin_id"]]
         source = source_keys[row["source_id"], row["source_product"], row["variable"]]
         weather = result.setdefault(source, {
             "status": "SILVER", "source": source,
@@ -120,22 +132,50 @@ def _silver(repository, scope, basin, sources):
             "variable": row["variable"], "value_mm": row["value"],
             "coverage": row["valid_coverage_fraction"],
         })
-    return result
+    return by_basin
+
+
+async def _silver_readings(state, scope):
+    # Only one refresh per API process. Concurrent readers share the same audited snapshot.
+    if not hasattr(state, "grid_silver_lock"):
+        state.grid_silver_lock = asyncio.Lock()
+    async with state.grid_silver_lock:
+        cached = getattr(state, "grid_silver_cache", None)
+        if cached and cached[0] == scope and monotonic() < cached[1]:
+            return cached[2]
+        readings = await run_in_threadpool(_silver, state.repository, scope)
+        state.grid_silver_cache = (scope, monotonic() + 30, readings)
+        return readings
 
 
 @router.get("")
 async def grid_latest(request: Request, response: Response, scope_id: Scope, basin_id: Basin | None = None):
     response.headers["Cache-Control"] = "no-store"
-    current = await snapshots(getattr(request.app.state, "grid_redis", None), scope_id)
-    basin_ids = sorted({basin for snap in current.values() for window in snap["windows"] for basin in window["basins"]})
-    projected = {source: project_snapshot(snap, basin_id) for source, snap in current.items()}
+    state = request.app.state
+    current = await _current(state, scope_id)
+    basin_ids = {basin for snap in current.values() for window in snap["windows"] for basin in window["basins"]}
+    projected = {
+        source: project_snapshot(snap, basin_id)
+        for source, snap in current.items()
+        if basin_id is None or any(basin_id in w["basins"] for w in snap["windows"])
+    }
     missing = set(_SERIES).difference(projected)
+    partial = False
     if basin_id and missing:
         try:
-            projected.update(await run_in_threadpool(_silver, request.app.state.repository, scope_id, basin_id, missing))
+            readings = await _silver_readings(state, scope_id)
         except (ServingUnavailable, UnknownRelease, ValueError):
-            pass
-    return {"scope_id": scope_id, "basin_ids": basin_ids, "sources": list(projected.values())}
+            if not projected:
+                raise
+            _LOG.warning("Silver weather unavailable for %s, returning provisional readings", scope_id)
+            partial = True
+        else:
+            basin_ids.update(readings)
+            for source, item in readings.get(basin_id, {}).items():
+                if source in missing:
+                    projected[source] = item
+    return {"scope_id": scope_id, "basin_ids": sorted(basin_ids), "sources": list(projected.values()),
+            "silver_unavailable": partial}
 
 
 def _sse(name, payload):
@@ -148,7 +188,7 @@ async def _watch(request, scope):
     checked_release = -5.0
     heartbeat = monotonic()
     while not await request.is_disconnected():
-        current = await snapshots(getattr(request.app.state, "grid_redis", None), scope)
+        current = await _current(request.app.state, scope)
         revisions = {source: snapshot["event_id"] for source, snapshot in current.items()}
         if revisions != seen:
             seen = revisions
@@ -179,3 +219,52 @@ async def grid_events(request: Request, scope_id: Scope):
         _watch(request, scope_id), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+def map_window(readings, source, target, *, now=None):
+    """Use one product, interval, forecast cycle and publication tier for the whole map."""
+    now = now or datetime.now(UTC)
+    candidates = {}
+    for basin, products in readings.items():
+        for key, product in products.items():
+            if key not in (("gsmap_now", "pdir_now") if source == "rain" else (source,)):
+                continue
+            for window in product["windows"]:
+                end = datetime.fromisoformat(window["window_end"])
+                if target is not None and end != target:
+                    continue
+                # Forecast default is the first upcoming hour, then the most recent expired one.
+                upcoming = key in ("gfs_surface", "ifs_precip") and end > now
+                group = (
+                    upcoming, -end.timestamp() if upcoming else end.timestamp(),
+                    key == "gsmap_now", product["model_run_time"] or "",
+                    product["status"], key, product["basin_version"], window["window_start"],
+                )
+                entry = candidates.setdefault(group, {
+                    "source": key, "status": product["status"], "model_run_time": product["model_run_time"],
+                    "window_start": window["window_start"], "window_end": window["window_end"],
+                    "basin_version": product["basin_version"], "values": {},
+                    "expires_at": product.get("expires_at"),
+                })
+                if window["value_mm"] is not None:
+                    entry["values"][basin] = window["value_mm"]
+    return candidates[max(candidates)] if candidates else {"values": {}}
+
+
+@router.get("/map")
+async def grid_map(
+    request: Request, response: Response, scope_id: Scope,
+    source: Literal["rain", "gsmap_now", "pdir_now", "gfs_surface", "ifs_precip"],
+    target_time: AwareDatetime | None = None,
+):
+    response.headers["Cache-Control"] = "no-store"
+    state = request.app.state
+    current = await _current(state, scope_id)
+    provisional = {}
+    for key, snapshot in current.items():
+        for basin in {bid for w in snapshot["windows"] for bid in w["basins"]}:
+            provisional.setdefault(basin, {})[key] = project_snapshot(snapshot, basin)
+    live = map_window(provisional, source, target_time)
+    if live["values"]:
+        return live
+    return map_window(await _silver_readings(state, scope_id), source, target_time)

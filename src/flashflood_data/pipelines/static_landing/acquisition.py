@@ -256,7 +256,7 @@ def acquire_validated_assets(
             ):
                 adoption_options = (
                     {"recover_failed": True}
-                    if spec.source_id in {"hysogs250m", MOUNTAIN_SOURCE_ID} else {}
+                    if spec.source_id in {"hysogs250m", MOUNTAIN_SOURCE_ID, "geonames_vnm"} else {}
                 )
                 adopted = adopt_local(
                     remote,

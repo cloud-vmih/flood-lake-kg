@@ -3,6 +3,8 @@
 Luồng routing có hồ sơ địa hình, tốc độ ước tính theo loại đường, điểm tiếp cận
 và kịch bản gián đoạn. [Kế hoạch và sơ đồ DAG](../superpowers/plans/2026-12-03-road-routing-terrain-accessibility.vi.md)
 
+[Kiểm tra độ phủ Sơn La, ghim A/B và so sánh theo xã](road_coverage_son_la.md)
+
 ## 1. Chuẩn bị đầu vào và chạy Silver
 
 1. Dựng riêng AOI routing bằng `make lakehouse-routing-aoi`. Phạm vi mặc định
@@ -38,7 +40,10 @@ Hồ sơ ô tô dùng bộ giả định `son_la_surface_assumed_v1`. Tốc đ�
 với mặt đầm chặt hoặc sỏi mịn, `0,85` với `unpaved`, `0,80` với sỏi và
 `0,65` với đường đất. Đường nhựa, bê tông và các tag chưa có hệ số giữ tốc độ
 cơ sở. Hồ sơ giữ ETA trước và sau hiệu chỉnh cùng `adjustment_sources` để
-đối chiếu. `smoothness` vẫn dùng làm dữ liệu tham khảo. Các hệ số phục vụ
+đối chiếu. Với `smoothness` là `intermediate`, `bad`, `very_bad`, tốc độ
+nhân lần lượt 0,95, 0,80 và 0,60. Nếu DEM phủ ít nhất 80%, mỗi điểm phần trăm
+dốc lên P95 theo chiều đi tăng 2% thời gian, tối đa 30%.
+[Xem độ phủ, ghim bổ sung và kiểm tra kết nối](road_access_study/README.md). Các hệ số phục vụ
 phép so sánh trong khóa luận và đang chờ số liệu ô tô thực địa.
 
 Để dùng hồ sơ ETA mới trong risk release, đồng bộ `kg_graph_sync` sau khi

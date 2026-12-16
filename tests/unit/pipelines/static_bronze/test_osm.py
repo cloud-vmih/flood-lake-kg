@@ -296,6 +296,8 @@ def test_production_osm_policy_selects_required_facilities_and_flood_features() 
     assert selection.matching_groups({"waterway": "river"}) == ("hydrology",)
     assert selection.matching_groups({"bridge": "yes"}) == ("critical_transport",)
     assert selection.matching_groups({"amenity": "hospital"}) == ("critical_facility",)
+    assert selection.matching_groups({"amenity": "college"}) == ("critical_facility",)
+    assert selection.matching_groups({"amenity": "university"}) == ("critical_facility",)
     assert selection.matching_groups({"power": "substation"}) == ("critical_facility",)
     assert selection.matching_groups({"amenity": "cafe"}) == ()
 

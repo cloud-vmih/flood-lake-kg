@@ -11,14 +11,14 @@ from pyproj import Transformer
 from shapely import STRtree, from_wkb, union_all
 from shapely.ops import transform
 
-MAPPING_VERSION = "sonla-kg-v1"
+MAPPING_VERSION = "sonla-kg-v3"
 _METRIC_CRS = "EPSG:32648"
 _COVERAGE_TOLERANCE_M = 0.001
 RELATION_TYPES = {
     "FLOWS_TO": {("BasinNode", "BasinNode")},
     "RIVER_FLOWS_TO": {("RiverReachNode", "RiverReachNode")},
     "INTERSECTS": {("RoadEdgeNode", "BasinNode"), ("RiverReachNode", "BasinNode")},
-    "LOCATED_IN": {("FacilityNode", "BasinNode")},
+    "LOCATED_IN": {("FacilityNode", "BasinNode"), ("SettlementNode", "BasinNode")},
     "ON_ROAD": {("CrossingNode", "RoadEdgeNode")},
     "CROSSES": {("CrossingNode", "RiverReachNode")},
     "HAS_ACCESS_POINT": {("FacilityNode", "AccessPointNode"), ("SettlementNode", "AccessPointNode")},
@@ -50,6 +50,7 @@ _NODES = {
     "dim_river_reach": ("RiverReachNode", "river_reach_id", "river_version", "river_name stream_order length_km osm_way_id"),
     "dim_road_edge": ("RoadEdgeNode", "road_edge_id", "road_version", "length_m from_node_id to_node_id osm_way_id highway_class oneway bridge tunnel ford osm_layer"),
     "dim_facility": ("FacilityNode", "facility_id", "facility_version", "facility_type name capacity criticality_level"),
+    "dim_settlement": ("SettlementNode", "settlement_id", "settlement_version", "settlement_type commune_code name"),
     "river_crossing": ("CrossingNode", "crossing_id", "geometry_processing_version", "crossing_type road_version river_version waterway_osm_id"),
     "road_access_point": ("AccessPointNode", "access_point_id", "access_build_version", "road_version point_type name destination_group snap_status edge_fraction is_verified_evacuation_site source_feature_id source_version"),
     "observed_flood_event": ("FloodEventNode", "flood_event_id", "event_revision", "event_type start_time end_time time_precision geometry_kind footprint_verified review_status quality_status"),
@@ -233,6 +234,11 @@ def project(rows, pins, created_at, *, topology_version=None, road_rows=None,
     basin, river = lookup["dim_basin"], lookup["dim_river_reach"]
     road, facility = lookup["dim_road_edge"], lookup["dim_facility"]
     crossings, access = lookup["river_crossing"], lookup["road_access_point"]
+    settlements = lookup["dim_settlement"]
+    for row in rows.get("dim_settlement", ()):
+        if row.get("basin_id"):
+            graph.link("LOCATED_IN", settlements[row["settlement_id"]], basin.get(row["basin_id"]),
+                       "dim_settlement", "settlement_id settlement_version", row, {})
     if road_rows is not None:
         if not road_version:
             raise ValueError("streamed KG roads require a pinned road version")
@@ -295,11 +301,22 @@ def project(rows, pins, created_at, *, topology_version=None, road_rows=None,
         node, feature = access[point_id], row["source_feature_id"]
         keys = "access_point_id access_build_version"
         if row["point_type"] == "settlement":
-            settlement = graph.add_node(table, "SettlementNode", feature, row["source_version"], row,
-                                        _properties(row, "source_feature_id source_version name"))
+            if "dim_settlement" in rows:
+                settlement = settlements.get(row.get("settlement_id"))
+                if settlement is None or graph.nodes[settlement]["settlement_version"] != row.get("settlement_version"):
+                    raise ValueError("road access point references an incompatible settlement catalog")
+            else:
+                settlement = graph.add_node(table, "SettlementNode", feature, row["source_version"], row,
+                                            _properties(row, "source_feature_id source_version name"))
             graph.link("HAS_ACCESS_POINT", settlement, node, table, keys, row, {})
         elif row["point_type"] == "facility":
-            graph.link("HAS_ACCESS_POINT", facility.get(feature), node, table, keys, row, {})
+            if "dim_settlement" in rows and row.get("facility_id"):
+                target = facility.get(row["facility_id"])
+                if target is None or graph.nodes[target]["facility_version"] != row["facility_version"]:
+                    raise ValueError("road access point references an incompatible facility catalog")
+                graph.link("HAS_ACCESS_POINT", target, node, table, keys, row, {})
+            elif "dim_settlement" not in rows and (not str(feature).startswith("osm/") or feature in facility):
+                graph.link("HAS_ACCESS_POINT", facility.get(feature), node, table, keys, row, {})
         if row["snap_status"] == "snapped" and row.get("edge_fraction") is not None:
             fraction = row["edge_fraction"]
             if not 0 <= fraction <= 1:

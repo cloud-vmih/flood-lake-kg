@@ -607,3 +607,51 @@ Sao chép mục này khi có tối ưu mới; ghi rõ baseline và thay đổi n
 - **Kết quả:** thời gian trước/sau, thống kê dùng (ví dụ trung vị), số mẫu và nguồn log.
 - **Kiểm chứng:** test, lint, smoke hoặc chạy DAG thực tế; nêu rõ phần chưa kiểm chứng.
 - **Còn lại:** nút thắt mới hoặc rủi ro cần theo dõi.
+
+### `silver_road_access_points` — giảm RAM khi ghép điểm vào mạng đường ngày 16/12/2026
+
+Hai attempt đầu của `snap_to_graph` bị SIGKILL. Task ban đầu chuyển toàn bộ bảng
+node và edge thành danh sách Python, giữ tag OSM và dựng chỉ mục cho toàn mạng.
+Scheduler dùng chung cgroup 1,25 GiB với tiến trình backfill PDIR. Lần thử
+chuyển sang quét theo file vẫn chạm trần khi hai tiến trình chạy đồng thời.
+
+Task giờ chỉ đọc các cột cần thiết theo từng file Iceberg và lô Arrow, giới hạn
+luồng Arrow và giữ cạnh trong bán kính ghép của các điểm. Cạnh nối điểm biên
+vẫn được chọn trên toàn mạng. Giới hạn scheduler được nâng lên 2 GiB và áp
+dụng trực tiếp trong lần kiểm thử, giữ nguyên container.
+
+Lần retry thành công quét 201.339 cạnh, giữ 6.315 cạnh gần điểm và lập chỉ mục
+6.310 cạnh sau khi xét quyền đi. Chỉ mục sẵn sàng sau 5,38 giây. Bảng Silver
+công bố 2.794 điểm tại snapshot `4676403055844888689`. PDIR bị gián đoạn ở
+lần retry trước và được chạy lại từ 72 checkpoint giờ đã ghi của lô đang xử lý.
+
+### `gold_impact_and_publish` — lần replay 03:00 bị OOM ngày 16/12/2026
+
+Mốc 03:00 ngày 27/07/2025 theo giờ Sơn La có hai lần `query_kg_and_compute`
+thoát `-9`. Cgroup của `gold-impact-worker` ghi nhận hai lần OOM kill ở giới hạn
+3 GiB. Giới hạn worker được tăng lên 4 GiB mà giữ nguyên thời điểm khởi động
+container. Tiến trình con giới hạn pool PyIceberg và hai pool Arrow ở 2 luồng.
+Khi release chỉ có một giờ và một hồ sơ xe, runtime giải phóng dữ liệu quan hệ
+đường và bảng đầu vào đã dùng trước khi dựng đồ thị để đánh giá tiếp cận.
+
+Lần retry đo được 33,81 giây đọc quan hệ đường từ KG, 5,00 giây chạy chính sách
+đường, 9,12 giây tính khả năng tiếp cận và 33,80 giây ghi staging. Đỉnh RSS của
+tiến trình là 2.754,9 MiB. Các số đo trên chỉ bao gồm các pha đã gắn log. Mốc
+01:00 trước đó từng lỗi timeout MinIO khi kiểm tra artifact sau khi tính xong.
+Đó là một lỗi khác với OOM của mốc 03:00.
+
+### Gold Impact — dùng lại quan hệ Neo4j và retry riêng thao tác MinIO
+
+Một run replay đã tính xong tác động rồi lỗi `HeadObject` ở bước staging.
+Airflow phải tính lại toàn bộ vì lần thử trước chưa có receipt. Worker hiện
+ghi checkpoint cục bộ theo checksum của plan trước khi gửi kết quả lên MinIO.
+Các lỗi mạng tạm thời được retry ở bước gửi hoặc đọc. Khi chạy lại cùng plan,
+worker xác minh checksum và gửi lại chính file kết quả đã tính. Lỗi dữ liệu
+và lỗi quyền truy cập vẫn trả lỗi. File gzip dùng mức nén 3.
+
+Cache quan hệ Neo4j được khóa theo graph, phiên bản đường, snapshot Iceberg và
+checksum danh sách cạnh. Đo trực tiếp trên graph READY của replay Sơn La cho
+201.339 cạnh. Lượt đầu cần 403 truy vấn và 56,92 giây, gồm cả ghi cache.
+Lượt thứ hai cần 1,67 giây và 0 truy vấn Neo4j. Checksum kết quả của hai lượt
+trùng khớp. Đây là số đo riêng pha lấy quan hệ đường, chưa tính truy vấn phơi
+nhiễm, định tuyến, ghi Iceberg và công bố release.

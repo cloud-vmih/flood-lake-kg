@@ -5,24 +5,38 @@ test("shows provisional weather before Gold and keeps it out of Replay", async (
   const now = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000);
   const later = new Date(now.getTime() + 3_600_000);
   await page.route("**/api/v1/impact/releases/latest?*", (route) =>
-    route.fulfill({ json: { status: "NO_DATA", release: null } }));
+    route.fulfill({ json: { status: "NO_DATA", release: null } }),
+  );
   await page.route("**/api/v1/replays?*", (route) => route.fulfill({ json: { runs: [] } }));
-  await page.route("**/api/v1/live/grid/events?*", (route) => route.fulfill({
-    contentType: "text/event-stream",
-    body: "event: provisional.updated\ndata: {}\n\n",
-  }));
+  await page.route("**/api/v1/live/grid/events?*", (route) =>
+    route.fulfill({
+      contentType: "text/event-stream",
+      body: "event: provisional.updated\ndata: {}\n\n",
+    }),
+  );
   await page.route("**/api/v1/live/grid?*", (route) => {
     const selected = new URL(route.request().url()).searchParams.get("basin_id");
-    return route.fulfill({ json: {
-      basin_ids: [basin],
-      sources: [{
-        source: "gfs_surface", status: "PROVISIONAL", event_id: "fixture", model_run_time: now.toISOString(),
-        windows: [{
-          window_start: now.toISOString(), window_end: later.toISOString(),
-          value_mm: selected === basin ? 1.25 : null, coverage: 0.95,
-        }],
-      }],
-    } });
+    return route.fulfill({
+      json: {
+        basin_ids: [basin],
+        sources: [
+          {
+            source: "gfs_surface",
+            status: "PROVISIONAL",
+            event_id: "fixture",
+            model_run_time: now.toISOString(),
+            windows: [
+              {
+                window_start: now.toISOString(),
+                window_end: later.toISOString(),
+                value_mm: selected === basin ? 1.25 : null,
+                coverage: 0.95,
+              },
+            ],
+          },
+        ],
+      },
+    });
   });
   await page.goto("/?mode=live");
   await expect(page.getByText("Chưa có release Live cho Sơn La.")).toBeVisible();
@@ -36,4 +50,107 @@ test("shows provisional weather before Gold and keeps it out of Replay", async (
   await expect(weather).not.toContainText("1,25 mm");
   await page.getByRole("button", { name: "Phát lại lịch sử" }).click();
   await expect(weather).toHaveCount(0);
+});
+
+test("expired weather never appears as a current reading, even after an SSE update", async ({ page }) => {
+  const basin = "4121024750";
+  const time = new Date();
+  await page.route("**/api/v1/impact/releases/latest?*", (r) =>
+    r.fulfill({ json: { status: "NO_DATA", release: null } }),
+  );
+  await page.route("**/api/v1/live/grid/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: "event: provisional.updated\ndata: {}\n\n" }),
+  );
+  await page.route("**/api/v1/live/grid?*", (r) =>
+    r.fulfill({
+      json: {
+        basin_ids: [basin],
+        sources: [
+          {
+            source: "gsmap_now",
+            status: "PROVISIONAL",
+            expires_at: new Date(time.getTime() - 60000).toISOString(),
+            model_run_time: null,
+            event_id: "old",
+            windows: [
+              {
+                window_start: new Date(time.getTime() - 3600000).toISOString(),
+                window_end: time.toISOString(),
+                value_mm: 18.5,
+                coverage: 1,
+              },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto("/?mode=live");
+  await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin);
+  const weather = page.getByRole("region", { name: "Thời tiết theo lưu vực" });
+  await expect(weather).toContainText("Bản tạm đã hết hạn");
+  await expect(weather).not.toContainText("18,5 mm");
+  await expect(page.getByText("Chỉ thời tiết", { exact: true })).toHaveCount(0);
+});
+
+test("shows a Vietnam clock and waits for the new basin before reporting no readings", async ({ page }) => {
+  const ids = ["4121028660", "4121028770", "4121551780"];
+  await page.clock.install({ time: new Date("2026-12-16T05:45:00Z") });
+  await page.route("**/api/v1/impact/releases/latest?*", (r) =>
+    r.fulfill({ json: { status: "NO_DATA", release: null } }),
+  );
+  await page.route("**/api/v1/live/grid/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: "event: provisional.updated\ndata: {}\n\n" }),
+  );
+  let unlock!: () => void;
+  const blocked = new Promise<void>((resolve) => (unlock = resolve));
+  await page.route("**/api/v1/live/grid?*", async (r) => {
+    const basin = new URL(r.request().url()).searchParams.get("basin_id");
+    if (basin === ids[1]) await blocked;
+    await r.fulfill({
+      json: {
+        basin_ids: ids,
+        sources:
+          basin && basin !== ids[2]
+            ? [
+                {
+                  status: "SILVER",
+                  source: "pdir_now",
+                  model_run_time: null,
+                  event_id: "reading",
+                  windows: [
+                    {
+                      window_start: "2026-12-15T10:00:00Z",
+                      window_end: "2026-12-15T11:00:00Z",
+                      value_mm: basin === ids[0] ? 1 : 2,
+                      coverage: 1,
+                    },
+                  ],
+                },
+              ]
+            : [],
+      },
+    });
+  });
+  await page.goto("/?mode=live");
+  const select = page.getByRole("combobox", { name: "Chọn lưu vực" });
+  const weather = page.getByRole("region", { name: "Thời tiết theo lưu vực" });
+  await select.selectOption(ids[0]);
+  await expect(weather).toContainText("1 mm");
+  await select.selectOption(ids[1]);
+  try {
+    await expect(weather).toContainText("Đang tải thời tiết");
+    await expect(weather).not.toContainText("Chưa có số liệu");
+    await expect(weather).not.toContainText("1 mm");
+  } finally {
+    unlock();
+  }
+  await expect(weather).toContainText("2 mm");
+  await expect(weather).toContainText("18 giờ 45 phút trước");
+  await expect(page.getByTestId("current-time")).toHaveText("12:45 16/12/2026");
+  await expect(page.getByTestId("target-time")).toHaveText("18:00 15/12/2026");
+  await page.clock.fastForward(60000);
+  await expect(page.getByTestId("current-time")).toHaveText("12:46 16/12/2026");
+  await select.selectOption(ids[2]);
+  await expect(weather).toContainText("Chưa có số liệu");
 });

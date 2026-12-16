@@ -12,6 +12,7 @@ from pyiceberg.expressions import EqualTo, In
 
 from flashflood_data.catalog import sha256_file
 from flashflood_data.core.disk_index import DiskUniqueIndex
+from flashflood_data.pipelines.static_bronze.geonames import GeoNamesArchiveError, parse_geonames
 from flashflood_data.pipelines.static_bronze.osm import (
     OsmAoi,
     OsmSelection,
@@ -85,6 +86,7 @@ _SOURCE_TO_TABLE = {
     "unep_wcmc_mountain_class_2002": "raster_coverage",
     "worldpop_vnm_2025": "raster_coverage",
     "geofabrik_vietnam_snapshot": "osm_feature_raw",
+    "geonames_vnm": "geonames_place_raw",
 }
 
 
@@ -102,6 +104,10 @@ def _table_for(
     row: SourceObjectRow, path: Path, run_id: str, version: str
 ) -> tuple[str, list[dict[str, object]]]:
     suffix = path.suffix.lower()
+    if row.source_id == "geonames_vnm" and suffix == ".zip":
+        return "geonames_place_raw", parse_geonames(
+            path, object_id=row.object_id, run_id=run_id, parser_version=version,
+        )
     if row.source_id in _VECTOR_SOURCES and suffix in {".zip", ".gpkg", ".geojson", ".shp"}:
         return parse_vector(
             row.source_id, path, object_id=row.object_id, run_id=run_id, parser_version=version
@@ -132,6 +138,7 @@ def eligible_raw_object(row: SourceObjectRow) -> bool:
              or row.source_id == "hydrosheds_dir_15s_v11_as" and suffix == ".zip")
         or row.source_id == _OSM_SOURCE
         and suffix == ".pbf"
+        or row.source_id == "geonames_vnm" and suffix == ".zip"
     )
 
 
@@ -963,14 +970,18 @@ class BronzeService:
                             pipeline_run_id, dataset_id, object_id, result
                         )
                 else:
-                    table, parsed_rows = _table_for(row, local, run_id, parser_version)
+                    try:
+                        table, parsed_rows = _table_for(row, local, run_id, parser_version)
+                        readable = True
+                    except GeoNamesArchiveError:
+                        table, parsed_rows, readable = "geonames_place_raw", [], False
                     dataset_id = f"{self.catalog_name}.{self.bronze_namespace}.{table}"
                     evaluation = evaluate_static_object(
                         table,
                         {
                             "object_id": object_id,
                             "checksum_valid": True,
-                            "readable": True,
+                            "readable": readable,
                             "crs_usable": True,
                         },
                         parsed_rows,

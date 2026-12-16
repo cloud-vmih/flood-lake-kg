@@ -25,6 +25,8 @@ def test_repository_facilities_config_is_valid() -> None:
     }
     assert config.metric_crs == "EPSG:32648"
     assert "healthcare" in config.allowed_facility_types
+    assert config.tag_mapping["amenity"]["college"] == "education"
+    assert config.tag_mapping["amenity"]["university"] == "education"
 
 
 @pytest.mark.parametrize(

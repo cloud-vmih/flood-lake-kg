@@ -234,6 +234,12 @@ def evaluate_static_object(
         row = dict(source_row)
         scope_key = _source_record_key(table_name, row, position)
         row_findings: list[QualityFinding] = []
+        if row.get("_dq_invalid_geonames_record"):
+            row_findings.append(_finding(
+                policy, "geonames_record_valid", "failed",
+                {"source_excerpt": row.get("_dq_source_excerpt")},
+                scope_key=scope_key, default_severity="reject", failed_row_count=1,
+            ))
         identity = identities[position - 1]
         duplicate = identity in duplicate_identities or bool(
             row.get("_dq_duplicate_business_key")

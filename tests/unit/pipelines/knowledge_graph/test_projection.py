@@ -92,3 +92,16 @@ def test_graph_pins_terrain_used_as_input_to_selected_travel_profile(monkeypatch
     pins = json.loads(plan["input_snapshot_refs"])
     assert pins[travel] == 41
     assert pins[terrain] == 57
+
+
+def test_supplement_access_node_does_not_imply_a_verified_facility():
+    rows = {
+        "road_access_point": [{
+            "access_point_id": "candidate", "source_feature_id": "osm/way/10", "source_version": "catalog",
+            "access_build_version": "p2", "point_type": "facility", "snap_status": "ambiguous",
+            "is_verified_evacuation_site": False,
+        }],
+    }
+    result = project(rows, {"silver.road_access_point": 3}, datetime(2026, 1, 1, tzinfo=UTC))
+    assert result.coverage["node_types"] == {"AccessPointNode": 1}
+    assert result.gaps["missing_endpoint_has_access_point"] == 0

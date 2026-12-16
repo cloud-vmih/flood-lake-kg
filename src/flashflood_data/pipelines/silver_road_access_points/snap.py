@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from shapely import STRtree
@@ -17,6 +18,8 @@ class RoadCandidate:
     is_grade_separated: bool = False
     layer: str = "0"
     requires_explicit_entry: bool = False
+    start_node: str | None = None
+    end_node: str | None = None
 
 
 @dataclass(frozen=True)
@@ -30,7 +33,7 @@ class SnapResult:
 class SnapIndex:
     def __init__(
         self,
-        roads: list[RoadCandidate],
+        roads: Iterable[RoadCandidate],
         *,
         max_distance_m: float = 100,
         ambiguity_m: float = 3,
@@ -78,11 +81,17 @@ class SnapIndex:
                 continue
             distance = road.geometry.distance(origin)
             fraction = road.geometry.project(origin, normalized=True)
-            candidates.append((distance, road.road_edge_id, fraction))
+            node = road.start_node if fraction == 0 else road.end_node if fraction == 1 else None
+            candidates.append((distance, road.road_edge_id, fraction, node))
         if not candidates:
             return SnapResult("insufficient_access_evidence")
         candidates.sort()
-        distance, edge_id, fraction = candidates[0]
-        if len(candidates) > 1 and candidates[1][0] - distance <= self.ambiguity_m:
+        distance, edge_id, fraction, node = candidates[0]
+        # Adjoining edges that project to the same graph vertex are one entry.
+        # Coordinates alone cannot prove connectivity (e.g. an overpass).
+        if any(
+            d - distance <= self.ambiguity_m and (node is None or node != other)
+            for d, _, _, other in candidates[1:]
+        ):
             return SnapResult("ambiguous", snap_distance_m=distance)
         return SnapResult("snapped", edge_id, fraction, distance)

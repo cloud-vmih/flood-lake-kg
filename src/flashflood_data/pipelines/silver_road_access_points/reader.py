@@ -8,9 +8,12 @@ from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
 
+import numpy as np
 from pyiceberg.expressions import And, EqualTo, In
+from pyiceberg.io.pyarrow import ArrowScan
 from pyproj import Transformer
 from shapely import from_wkb
+from shapely import transform as transform_array
 from shapely.geometry import Point, shape
 from shapely.ops import transform
 
@@ -19,6 +22,8 @@ from flashflood_data.shared.spark.models import PinnedSnapshot
 ROAD_EDGES = "silver.dim_road_edge"
 ROAD_NODES = "silver.dim_road_node"
 FACILITIES = "silver.dim_facility"
+FACILITY_BASIN = "silver.facility_basin"
+SETTLEMENTS = "silver.dim_settlement"
 OSM = "bronze.osm_feature_raw"
 SETTLEMENT_TAGS = frozenset({"hamlet", "village", "town", "city"})
 WGS84 = "EPSG:4326"
@@ -42,6 +47,10 @@ class AccessPoint:
     surveyed: bool = True
     name: str | None = None
     anchor_fraction: float | None = None
+    settlement_id: str | None = None
+    settlement_version: str | None = None
+    facility_id: str | None = None
+    facility_version: str | None = None
 
     @property
     def access_point_id(self) -> str:
@@ -58,6 +67,15 @@ def project(geometry, source_crs: str, target_crs: str):
         return geometry
     transformer = _transformer(source_crs, target_crs)
     return transform(transformer.transform, geometry)
+
+
+def project_geometries(geometries, source_crs: str, target_crs: str):
+    if source_crs == target_crs:
+        return geometries
+    transformer = _transformer(source_crs, target_crs)
+    return transform_array(
+        geometries, lambda xy: np.column_stack(transformer.transform(xy[:, 0], xy[:, 1]))
+    )
 
 
 def _row_geometry(row: dict):
@@ -91,6 +109,16 @@ def facility_points(rows: Iterable[dict]) -> Iterable[AccessPoint]:
         yield AccessPoint(
             "facility", row["facility_id"], row["facility_version"], point, method,
             row["source_object_id"], facility_type, facility_type, name=row.get("name"),
+            facility_id=row["facility_id"], facility_version=row["facility_version"],
+        )
+
+
+def catalog_settlement_points(rows: Iterable[dict]) -> Iterable[AccessPoint]:
+    for row in rows:
+        yield AccessPoint(
+            "settlement", row["settlement_id"], row["settlement_version"],
+            _row_geometry(row), "settlement_catalog", row["source_object_id"], name=row.get("name"),
+            settlement_id=row["settlement_id"], settlement_version=row["settlement_version"],
         )
 
 
@@ -135,21 +163,40 @@ def reviewed_points(payload: bytes, version: str) -> Iterable[AccessPoint]:
 def boundary_gateways(
     edges: Iterable[dict], nodes: Iterable[dict], scope, scope_version: str,
 ) -> Iterable[AccessPoint]:
-    incident_edges = {}
-    for edge in sorted(edges, key=lambda row: row["road_edge_id"]):
-        incident_edges.setdefault(edge["from_node_id"], (edge["road_edge_id"], 0.0))
-        incident_edges.setdefault(edge["to_node_id"], (edge["road_edge_id"], 1.0))
+    outside = outside_nodes(nodes, scope)
+    anchors = {}
+    for edge in edges:
+        remember_boundary_anchors(outside, anchors, edge)
+    yield from edge_gateways(outside, anchors, scope_version)
+
+
+def outside_nodes(nodes: Iterable[dict], scope) -> dict:
+    from shapely.prepared import prep
+
+    scope = prep(scope)
+    outside = {}
     for node in nodes:
-        node_id = node["road_node_id"]
-        if node_id not in incident_edges:
-            continue
         point = _row_geometry(node)
-        if scope.contains(point):
-            continue
-        edge_id, fraction = incident_edges[node_id]
+        if not scope.contains(point):
+            outside[node["road_node_id"]] = (point, node["source_object_id"])
+    return outside
+
+
+def remember_boundary_anchors(outside: dict, anchors: dict, edge: dict) -> None:
+    for node_id, fraction in ((edge["from_node_id"], 0.0), (edge["to_node_id"], 1.0)):
+        if node_id in outside:
+            anchor = (edge["road_edge_id"], fraction)
+            previous = anchors.get(node_id)
+            if previous is None or anchor < previous:
+                anchors[node_id] = anchor
+
+
+def edge_gateways(outside: dict, anchors: dict, scope_version: str) -> Iterable[AccessPoint]:
+    for node_id, (edge_id, fraction) in anchors.items():
+        point, source_object_id = outside[node_id]
         yield AccessPoint(
             "external_gateway", f"boundary/{node_id}", scope_version, point,
-            "scope_boundary_node", node["source_object_id"], "external_gateway",
+            "scope_boundary_node", source_object_id, "external_gateway",
             road_edge_id=edge_id, surveyed=False, anchor_fraction=fraction,
         )
 
@@ -170,11 +217,21 @@ def pinned_rows(catalog, pin: PinnedSnapshot, *, row_filter=None, selected_field
     return source.scan(**options)
 
 
+def scan_batches(scan, *, batch_size: int = 4096):
+    """Read a single Iceberg file at a time, then bound the Python-side batch."""
+    reader = ArrowScan(scan.table_metadata, scan.io, scan.projection(), scan.row_filter,
+                       scan.case_sensitive)
+    for task in scan.plan_files():
+        for batch in reader.to_record_batches((task,)):
+            for offset in range(0, batch.num_rows, batch_size):
+                yield batch.slice(offset, batch_size)
+
+
 class NoAuditedBuildError(ValueError):
     """No successful build has retained all requested pinned datasets."""
 
 
-def latest_audited_build(catalog, job_name: str, required: set[str], *, road_version=None):
+def latest_audited_build(catalog, job_name: str, required: set[tuple[str, str]], *, road_version=None, basin_version=None):
     """Resolve only snapshots cited by successful Meta records and inspectable in Iceberg."""
     run_table = table(catalog, "meta.pipeline_runs")
     run_rows = run_table.scan(
@@ -189,6 +246,8 @@ def latest_audited_build(catalog, job_name: str, required: set[str], *, road_ver
         metrics = json.loads(run["metrics_json"] or "{}")
         metadata = metrics.get("build_metadata", {})
         if road_version is not None and metadata.get("road_version") != road_version:
+            continue
+        if basin_version is not None and metadata.get("basin_version") != basin_version:
             continue
         references = table(catalog, "meta.table_snapshot_ref").scan(
             row_filter=And(
@@ -253,3 +312,66 @@ def osm_rows(catalog, pin: PinnedSnapshot, object_id: str):
     )
     for batch in scan.to_arrow_batch_reader():
         yield from batch.to_pylist()
+
+
+def supplemental_points(payload: bytes, version: str) -> Iterable[AccessPoint]:
+    """Import named candidate places. This channel cannot verify a site or force an edge."""
+    document = json.loads(payload)
+    if document.get("type") != "FeatureCollection" or "crs" in document:
+        raise ValueError("expected WGS84 supplemental point collection")
+    seen = set()
+    for feature in document["features"]:
+        props = feature["properties"]
+        key = feature["id"]
+        name = (props.get("name") or "").strip()
+        kind = props["point_type"]
+        category = props.get("facility_type")
+        valid = (
+            (kind == "settlement" and key.startswith("geonames/") and not category)
+            or (kind == "facility" and key.startswith("osm/") and category in {
+                "healthcare", "shelter", "education", "civic_support",
+            })
+        )
+        if (not valid or not name or key in seen or not props.get("evidence")
+                or props.get("verified_evacuation") or props.get("road_edge_id")):
+            raise ValueError(f"invalid or duplicate supplemental point {key}")
+        seen.add(key)
+        yield AccessPoint(
+            kind, key, version, _point_coordinates(feature["geometry"]), "catalog_candidate",
+            destination_group=category, facility_type=category, name=name,
+            entry_reference=f"{key} {props['evidence']}",
+        )
+
+
+def unique_supplements(existing, candidates, scope):
+    """Preserve the original source when two records likely denote the same place."""
+    import unicodedata
+    from collections import defaultdict
+
+    def name_key(name):
+        plain = unicodedata.normalize("NFD", (name or "").casefold().replace("đ", "d"))
+        return "".join(c for c in plain if c.isalnum())
+
+    known = defaultdict(list)
+
+    def register(item, check):
+        key = item.facility_type or item.point_type
+        point = project(item.point, WGS84, "EPSG:32648")
+        name = name_key(item.name)
+        x, y = int(point.x // 500), int(point.y // 500)
+        if check:
+            nearby = (record for i in range(x-1,x+2) for j in range(y-1,y+2)
+                      for record in known.get((key,i,j), ()))
+            for other, label in nearby:
+                # Small spatial tolerance for duplicates with no name or spelling differences.
+                if point.distance(other) <= (500 if label == name else 30):
+                    return False
+        known[key,x,y].append((point, name))
+        return True
+
+    for item in existing:
+        if item.point_type != "external_gateway":
+            register(item, False)
+    for item in sorted(candidates, key=lambda p: p.source_feature_id):
+        if scope.covers(item.point) and register(item, True):
+            yield item

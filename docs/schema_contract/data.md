@@ -48,6 +48,10 @@ Mỗi lần poll lại được audit riêng. Cùng revision giữ Raw object v�
 nhận đầu tiên. Thời hạn giữ Raw theo policy nguồn và bằng chứng archive,
 DQ cùng lineage trong `meta.object_lifecycle`.
 
+## 0A. Raw GeoNames Việt Nam
+
+`static_source_landing` đăng ký nguồn `geonames_vnm`. MinIO giữ `VN.zip` nguyên bản và manifest với `asset_id=geonames-vnm-vn-zip-<version>`, `selection={"country":"VN"}`, URL nguồn, checksum SHA-256, kích thước và ngày thu nhận. Tái sử dụng file đã tải nếu định danh và checksum khớp. Khi thu nhận đợt dữ liệu khác, đổi phiên bản cấu hình để lưu bất biến archive mới. Nội dung mới tạo `object_id` mới. Phạm vi Sơn La được áp dụng khi chuẩn hóa Silver để lần mở rộng sau có thể dùng lại archive.
+
 ## 1. Meta — quản trị xuyên tầng
 
 ```mermaid
@@ -432,6 +436,7 @@ flowchart LR
   SO --> AB["admin_boundary_raw"]
   SO --> RR["river_reach_raw"]
   SO --> OF["osm_feature_raw"]
+  SO -.-> GP["geonames_place_raw"]
   SO --> RC["raster_coverage"]
   SO --> HE["historical_event_raw"]
   SO --> WV["weather_raster_slice"]
@@ -521,6 +526,23 @@ bất kỳ bằng chứng nào sẽ được xử lý lại. Tham số `force_re
 | `ingest_run_id` | string ! | Run parser. |
 | `parser_version` | string ! | Phiên bản parser. |
 | `quality_status` | string ! | QA OSM/geometry. |
+
+### `bronze.geonames_place_raw` — `(object_id, geoname_id)`
+
+**Vai trò** là giữ dữ liệu địa danh gốc từ `VN.txt`. `static_source_to_bronze` parse các dòng quốc gia `VN`, nhóm `P` với mã `PPL`, `PPLL`, `PPLA`, `PPLA2`, `PPLA3`, `PPLA4`. Các mã hành chính nguồn được giữ nguyên để đối chiếu. Mã xã sử dụng trong project được xác định ở Silver theo ranh giới đã chọn.
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `object_id`, `geoname_id` | string ! PK, string ! PK | ID archive Raw và ID địa danh của GeoNames. |
+| `name`, `ascii_name` | string !, string ? | Tên và tên ASCII theo nguồn. |
+| `feature_class`, `feature_code`, `country_code` | string !, string !, string ! | Phân loại và quốc gia do GeoNames công bố. |
+| `admin1_code`, `admin2_code` | string ?, string ? | Mã hành chính cấp 1 và 2 theo GeoNames. |
+| `longitude`, `latitude`, `crs` | double !, double !, string ! | Tọa độ theo EPSG:4326. |
+| `bbox_wgs84` | list<double> ! | Extent của điểm, dùng kiểm tra tọa độ theo DQ Bronze. |
+| `source_modified_date` | date ? | Ngày chỉnh sửa địa danh nếu nguồn cung cấp. |
+| `parser_version`, `ingest_run_id`, `quality_status` | string !, string !, string ! | Phiên bản parse, audit và trạng thái DQ. |
+
+File hỏng hoặc thiếu `VN.txt` chặn cả object. Dòng có ID, tên hoặc tọa độ sai vào quarantine, các dòng hợp lệ tiếp tục ghi theo khóa của bảng. Hai dòng cùng ID có nội dung mâu thuẫn bị loại cùng nhau để kết quả ghi độc lập với thứ tự file.
 
 ### `bronze.raster_coverage` — một dòng / `(object_id, band_or_layer)`; đích
 
@@ -659,7 +681,12 @@ flowchart LR
   RD --> RP
   RD --> RA["road_access_point"]
   OSM["osm_feature_raw"] --> RA
-  F["dim_facility"] --> FB["facility_basin"] --> B
+  OSM -.-> DS["dim_settlement"]
+  GNP["geonames_place_raw"] -.-> DS
+  DS -.-> RA
+  DS -.-> B
+  OSM --> F["dim_facility"]
+  F --> FB["facility_basin"] --> B
   F --> RA
   D["source_document versioned"] --> M["flood_event_mention"]
   M --> E["observed_flood_event"] --> EB["event_basin"] --> B
@@ -682,7 +709,8 @@ ghi thứ tự bàn giao và trạng thái hiện tại.
 | `silver_weather_aggregation` | `grid_basin_weight`, `basin_weather_value` |
 | Weather ingest + `silver_population` (writer phải serialize) | `source_grid`, mỗi pipeline chỉ quản lý phần grid nguồn của mình và giữ membership cũ |
 | `silver_river_network` (đã có code/fixture; chưa publish production) | `dim_river_reach`, `river_reach_edge`, `river_basin` |
-| `silver_facilities` (kế hoạch) | `dim_facility`, `facility_basin` |
+| `silver_facilities` | `dim_facility`, `facility_basin` |
+| `silver_settlements` | `dim_settlement` |
 | `silver_population` (có luồng ghi trong code) | `population_grid`, `population_by_admin`, `population_by_basin` |
 | `silver_road_network` | `dim_road_node`, `dim_road_edge`, `road_basin` |
 | `silver_river_crossings` | `river_crossing` |
@@ -1046,9 +1074,31 @@ còn chiều dài bên trong từng basin nằm ở `silver.river_basin`.
 | `spatial_relation` | string ! | `intersects`, `within`, `touches` theo quy tắc. |
 | `quality_status` | string ! | QA topology và ratio. |
 
+### `silver.dim_settlement` — `(settlement_id, settlement_version)`; đã có code
+
+**Vai trò** là danh mục điểm dân cư chuẩn hóa cho dashboard, định tuyến và KG. `silver_settlements` hợp nhất OSM `place` và GeoNames, giữ cả những nơi chưa ghép được đường. Phạm vi đầu tiên là ranh giới tỉnh Sơn La. Gán hành chính và basin L12 theo hình học điểm trên các snapshot đã ghim.
+
+| Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
+| --- | --- | --- |
+| `settlement_id` | string ! PK | ID xác định từ định danh nguồn ở lần nhận diện đầu tiên. Bản sau tra khóa và bí danh nguồn để giữ ID. |
+| `settlement_version` | string ! PK | Phiên bản của danh mục theo tập snapshot nguồn, phạm vi và cấu hình đã audit. |
+| `name`, `settlement_type` | string ?, string ! | Tên hiển thị, loại `hamlet`, `village`, `town`, `city` hoặc `populated_place` khi nguồn chỉ biết là điểm dân cư. Giữ null cho điểm OSM chưa có tên. |
+| `geometry_wkb`, `crs` | binary !, string ! | Điểm nguồn hoặc điểm đại diện, EPSG:4326. |
+| `commune_code`, `boundary_version` | string ?, string ! | Mã xã/phường và phiên bản địa giới Sơn La. Mã xã có thể null khi nằm ở ranh chưa phân xử được. |
+| `basin_id`, `basin_version` | string ? FK, string ? FK | Cặp khóa basin L12 khi điểm nằm trong một basin duy nhất. Cả hai null nếu ngoài phạm vi hoặc gán mơ hồ. |
+| `source_id`, `source_feature_id`, `source_object_id` | string !, string !, string ! FK | Nguồn, ID feature và Raw object cung cấp vị trí đại diện. Với OSM, ID feature gồm loại đối tượng và OSM ID. |
+| `source_refs` | json ! | Danh sách bằng chứng gồm `source_id`, `source_feature_id`, `source_object_id` cho từng bản ghi hợp nhất, sắp theo khóa nguồn. |
+| `quality_status`, `pipeline_run_id` | string !, string ! FK | DQ và lần công bố. Lý do gán mơ hồ ghi vào Meta cùng số lượng theo phạm vi. |
+
+Ghép lại theo định danh từng nguồn trước khi xét trùng khác nguồn. Khi chưa có ánh xạ, chỉ hợp nhất tự động nếu tên chuẩn hóa trùng, cùng xã, cự ly không quá 100 m trong EPSG:32648 và chỉ có một ứng viên tương thích ở mỗi phía. Nếu nhiều ứng viên, giữ các điểm và ghi cảnh báo để rà soát. Khóa nguồn hoặc bí danh chỉ được thuộc một địa danh trong cùng build. Lưu bằng chứng đối chiếu và dùng lại ID đã công bố khi bổ sung nguồn cho một địa danh. Dân số vẫn được lấy từ các bảng WorldPop.
+
+Planner tra build đã công bố theo snapshot nguồn, phiên bản ranh, phạm vi và cấu hình trước khi tìm bản danh mục tiền nhiệm. Với build mới, ghim snapshot tiền nhiệm vào manifest để dùng lại ánh xạ ID khi retry. Writer merge theo khóa ghép của bảng và chỉ audit khi kiểm tra đầu ra thành công. Consumer đọc đúng `settlement_version` từ build đã audit, kể cả khi snapshot chứa các version khác.
+
 ### `silver.dim_facility` — `(facility_id, facility_version)`
 
 **Vai trò:** Chuẩn hóa vị trí và thuộc tính các cơ sở có thể dùng trong phân tích tác động hoặc sơ tán.
+
+Theo kiến trúc đích, `silver_facilities` sở hữu danh mục công trình cho cả KG và định tuyến. Mở rộng quy tắc chọn cơ sở có bằng chứng từ tag OSM ở Bronze và Silver. Duy trì `facility_id` theo định danh OSM hiện hành. Tên hoặc polygon tòa nhà đơn lẻ chưa đủ căn cứ để phân loại công trình. Điểm ghép đường, khu trú ẩn theo OSM và điểm sơ tán đã xác minh có các tiêu chí riêng.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
@@ -1258,6 +1308,8 @@ xử lý.
 đường để chọn điểm đi, điểm đến và đánh giá khả năng tiếp cận. Bảng giữ cả
 những điểm chưa nối được để theo dõi độ phủ.
 
+Khi đã công bố danh mục dân cư tương thích với basin version của mạng đường, nguồn cho `settlement` là `dim_settlement` và nguồn cho `facility` là `dim_facility`, theo snapshot đã audit. Cạnh đường và tag gắn với bản Road vẫn được đọc để xét quyền đi và vị trí ghép. Điểm biên do Road Access Points sinh. Điểm sơ tán được xác minh qua danh mục rà soát riêng.
+
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
 | `access_point_id` | string ! PK | ID xác định của điểm tiếp cận theo loại và định danh nguồn. |
@@ -1270,6 +1322,8 @@ những điểm chưa nối được để theo dõi độ phủ.
 | `source_feature_id` | string ! | Định danh đối tượng nguồn, ví dụ ID điểm OSM, `facility_id` hoặc ID nút biên. |
 | `source_object_id` | string ? FK | Object Raw nếu xác định được. Có thể để trống với điểm khảo sát từ cấu hình. |
 | `source_version` | string ! | Phiên bản parser OSM, phiên bản cơ sở, AOI routing hoặc bộ điểm khảo sát tùy nguồn. |
+| `settlement_id`, `settlement_version` | string ? FK, string ? FK | Cặp khóa danh mục dân cư cho build mới. Dòng đời cũ và loại điểm khác để null. |
+| `facility_id`, `facility_version` | string ? FK, string ? FK | Cặp khóa danh mục cơ sở cho điểm có đối tượng nguồn đã chuẩn hóa. Điểm biên và điểm khảo sát độc lập để null. |
 | `position_method` | string ! | Cách xác định vị trí, như `source_point`, `representative_point`, `reviewed_point` hoặc `scope_boundary_node`. |
 | `geometry_wkb` | binary ! | Vị trí điểm nguồn hoặc điểm đại diện, trước khi chiếu vào cạnh. |
 | `crs` | string ! | Hệ tọa độ của điểm lưu, hiện là EPSG:4326. |
@@ -2030,7 +2084,7 @@ Mỗi label kế thừa `node_id` và các cột chung của `kg.node`. Bảng d
 | `RoadEdgeNode` | `highway_class` | string ? | Loại đường tĩnh. |
 | `CrossingNode` | `crossing_id` | string ! | ID trong `silver.river_crossing` cùng snapshot và phiên bản liên quan. |
 | `CrossingNode` | `crossing_type` | string ! | Phân loại cầu/ngầm hoặc chưa xác định. |
-| `SettlementNode` | `source_feature_id`, `source_version` | string !, string ! | Định danh bản hoặc khu dân cư từ `silver.road_access_point`, loại `settlement`. |
+| `SettlementNode` | `settlement_id`, `settlement_version` | string !, string ! | Với graph mới, định danh từ `silver.dim_settlement`, kể cả nơi chưa ghép đường. Version KG cũ tiếp tục dùng định danh nguồn đã công bố. |
 | `AccessPointNode` | `access_point_id`, `road_version`, `access_build_version` | string !, string !, string ! | Khóa điểm nối đã ghim từ `silver.road_access_point`. |
 | `AccessPointNode` | `snap_status`, `edge_fraction` | string !, double ? | Độ tin cậy ghép và vị trí trên cạnh. |
 | `FacilityNode` | `facility_id` | string ! | `silver.dim_facility`. |
@@ -2083,6 +2137,7 @@ trạng thái đi đường đọc từ Gold theo `release_id`, `target_time` v�
 | `RoadEdgeNode —INTERSECTS→ BasinNode` và `RiverReachNode —INTERSECTS→ BasinNode` | `silver.road_basin` và `silver.river_basin`. Giữ phần giao và evidence theo mapping version. Trả các basin đóng góp khi cạnh giao nhiều basin. |
 | `CrossingNode —ON_ROAD→ RoadEdgeNode` và `CrossingNode —CROSSES→ RiverReachNode` | `silver.river_crossing` dùng cạnh và reach đã ghép. Cặp chưa ghép được hiện thành khoảng trống coverage. |
 | `FacilityNode —LOCATED_IN→ BasinNode` | `silver.facility_basin`. Phạm vi phơi nhiễm cơ sở được ghép theo basin hoặc footprint trong Gold. |
+| `SettlementNode —LOCATED_IN→ BasinNode` | Cặp khóa basin trong `silver.dim_settlement` ở graph mới. Bằng chứng mô tả vị trí điểm đại diện. |
 | `SettlementNode hoặc FacilityNode —HAS_ACCESS_POINT→ AccessPointNode —SNAPPED_TO→ RoadEdgeNode` | `silver.road_access_point` cung cấp vị trí nối theo `edge_fraction`. Chỉ dùng quan hệ `SNAPPED_TO` có đủ căn cứ để xác minh tiếp cận. |
 | `FloodEventNode —AFFECTS→ BasinNode` hoặc `—EVENT_LOCATION_REF→ BasinNode` | `silver.event_basin`. `AFFECTS` yêu cầu footprint đã xác minh. Điểm ghi nhận và địa danh hành chính dùng `EVENT_LOCATION_REF`. |
 | `SourceDocumentNode —MENTIONS→ FloodEventNode` | `silver.event_evidence` và `flood_event_mention` nối tài liệu đúng revision với sự kiện. Evidence giữ ID mention và span để mở lại đoạn nguồn. |

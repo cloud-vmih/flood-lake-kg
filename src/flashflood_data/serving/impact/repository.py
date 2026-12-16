@@ -176,7 +176,8 @@ class ReleaseRepository:
     def basin_map(self, release: Release, target: datetime, window_hours: int = 3) -> list[dict]:
         sets = ", ".join(map(sql_text, release.assessment_set_ids))
         rows = self.trino.query(f"""
-            SELECT i.basin_id, b.crs, i.impact_status, a.priority_level, a.data_status,
+            SELECT i.basin_id, b.crs, b.basin_area_km2, b.upstream_area_km2, b.next_down_id,
+                   i.impact_status, a.priority_level, a.data_status,
                    a.priority_rank, a.ranking_ratio, a.excess_ratio, a.runoff_ratio, a.arc_class,
                    a.cn_base, a.cn_selected, a.cn_fallback, a.soil_moisture_at_event_start,
                    a.rainfall_mm, a.excess_rainfall_mm, a.runoff_mm,

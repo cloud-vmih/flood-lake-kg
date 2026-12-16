@@ -1,5 +1,7 @@
 # Silver Road Routing Profile
 
+[Cấu hình ô tô](../../../../config/pipelines/silver/road_routing_profile.yaml) dùng hệ số giả định theo mặt đường, độ phẳng OSM và dốc lên P95 theo chiều. Khi DEM phủ ít nhất 80%, dốc lên làm tăng thời gian 2% mỗi điểm phần trăm dốc, tối đa 30%. [Độ phủ đầu vào và cách áp dụng](../../../../docs/runbooks/road_access_study/README.md).
+
 DAG [`silver_road_routing_profile`](../../../../airflow/dags/silver_road_routing_profile.py)
 bổ sung địa hình và thời gian đi ước tính theo từng chiều của cạnh đường.
 Kết quả được ghim khi đồng bộ KG và dùng để tính chi phí định tuyến theo release.

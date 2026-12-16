@@ -3,24 +3,26 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 from pyiceberg.expressions import EqualTo, IsNull
-from shapely import from_wkb, to_wkb
+from shapely import to_wkb
 
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.core.paths import ProjectPaths
-from flashflood_data.pipelines.silver_road_access_points import reader
+from flashflood_data.pipelines.silver_road_access_points import candidates, reader
 from flashflood_data.pipelines.silver_road_access_points.schemas import ACCESS_POINTS
-from flashflood_data.pipelines.silver_road_access_points.snap import RoadCandidate, SnapIndex
+from flashflood_data.pipelines.silver_road_access_points.snap import SnapIndex
 from flashflood_data.shared.metadata.registry import load_dataset_registry
 from flashflood_data.shared.metadata.service import MetaRecorder
 from flashflood_data.shared.spark.audit import SparkAudit, SparkAuditRequest
@@ -33,7 +35,8 @@ from flashflood_data.storage.object_store import ObjectPublisher, PyArrowS3Objec
 JOB = "silver_road_access_points"
 OUTPUT = ".".join(ACCESS_POINTS)
 POLICY_ID = "road-access-snap-v1"
-ALGORITHM = "oriented-road-access-v1"
+ALGORITHM = "oriented-road-access-v3"
+_LOG = logging.getLogger(__name__)
 
 
 def register_datasets(meta: MetaRecorder, root: Path, names: set[str]) -> None:
@@ -73,6 +76,7 @@ class AccessPlan:
     snapshots: tuple[PinnedSnapshot, ...]
     config_hash: str
     build_signature: str
+    settlement_version: str | None = None
 
     @property
     def pipeline_run_id(self) -> str:
@@ -110,23 +114,6 @@ def _coverage(rows: list[dict]) -> dict:
     }
 
 
-def _candidate(edge: dict, tags: dict, config: dict) -> RoadCandidate:
-    keys = (config["vehicle_osm_key"], "motor_vehicle", "vehicle", "access")
-    access = next((tags[key] for key in keys if tags.get(key)), None)
-    highway_class = edge["highway_class"]
-    explicit_entry = highway_class in config["explicit_entry_highway_classes"]
-    eligible = (
-        (highway_class in config["candidate_highway_classes"] or explicit_entry)
-        and access not in config["disallowed_access"]
-    )
-    layer = edge["osm_layer"] or ("1" if edge["bridge"] else "-1" if edge["tunnel"] else "0")
-    return RoadCandidate(
-        edge["road_edge_id"], reader.project(from_wkb(edge["geometry_wkb"]), edge["crs"], config["metric_crs"]),
-        eligible=eligible, is_grade_separated=bool(edge["bridge"] or edge["tunnel"] or layer != "0"),
-        layer=layer, requires_explicit_entry=explicit_entry,
-    )
-
-
 class AccessRuntime:
     def __init__(self, paths: ProjectPaths, catalog, object_store) -> None:
         self.paths = paths
@@ -144,23 +131,48 @@ class AccessRuntime:
                 raise ValueError("reviewed points require a repository-relative GeoJSON file")
             self.reviewed = path.read_bytes()
         self.reviewed_version = sha256(self.reviewed).hexdigest()
-        self.config_hash = sha256(config_bytes + b"\0" + self.reviewed).hexdigest()
+        supplemental = self.config.get("supplemental_points_path")
+        self.supplemental = b""
+        if supplemental:
+            path = (paths.root / supplemental).resolve()
+            if not path.is_relative_to(paths.root) or path.suffix != ".geojson":
+                raise ValueError("supplemental points require a repository-relative GeoJSON file")
+            self.supplemental = path.read_bytes()
+        self.supplemental_version = sha256(self.supplemental).hexdigest()
+        self.config_hash = sha256(config_bytes + b"\0" + self.reviewed + b"\0" + self.supplemental).hexdigest()
 
     def plan(self, *, road_version: str | None = None) -> AccessPlan:
         metadata, object_id, road_pins = reader.graph_sources(self.catalog, road_version=road_version)
         scope_version = metadata.get("routing_aoi_version")
         if not scope_version:
             raise ValueError("publish a Road graph with a versioned routing AOI before building access points")
+        settlement_version = None
+        settlement_snapshots = ()
+        facility_outputs = {(reader.FACILITIES, "output")}
+        try:
+            _, settlement, settlement_refs = reader.latest_audited_build(
+                self.catalog, "silver_settlements", {(reader.SETTLEMENTS, "output")},
+                basin_version=metadata["basin_version"],
+            )
+        except reader.NoAuditedBuildError:
+            pass
+        else:
+            settlement_version = settlement["settlement_version"]
+            settlement_snapshots = (settlement_refs[reader.SETTLEMENTS, "output"],)
+            facility_outputs.add((reader.FACILITY_BASIN, "output"))
         _, _, facility = reader.latest_audited_build(
-            self.catalog, "silver_facilities", {(reader.FACILITIES, "output")},
+            self.catalog, "silver_facilities", facility_outputs,
         )
-        snapshots = tuple(sorted((*road_pins.values(), facility[(reader.FACILITIES, "output")])))
+        snapshots = tuple(sorted((*road_pins.values(), *facility.values(), *settlement_snapshots)))
         signature = BuildSignature.create(
             snapshots=snapshots,
             config_hash=sha256(f"{self.config_hash}:{metadata['road_version']}:{scope_version}".encode()).hexdigest(),
             policy_id=POLICY_ID, algorithm_version=ALGORITHM, contract_version="1",
         )
-        return AccessPlan(metadata["road_version"], scope_version, object_id, snapshots, self.config_hash, signature.value)
+        return AccessPlan(
+            metadata["road_version"], scope_version, object_id, snapshots, self.config_hash,
+            signature.value, settlement_version,
+        )
 
     def snap(self, plan: AccessPlan) -> dict:
         if plan.config_hash != self.config_hash:
@@ -183,34 +195,65 @@ class AccessRuntime:
 
         scope = load_routing_aoi(self.paths.harmonized / "aoi", version=plan.routing_aoi_version)
         pins = {pin.table: pin for pin in plan.snapshots}
-        edges = reader.pinned_rows(
-            self.catalog, pins[reader.ROAD_EDGES], row_filter=EqualTo("road_version", plan.road_version),
-        ).to_arrow().to_pylist()
-        nodes = reader.pinned_rows(
-            self.catalog, pins[reader.ROAD_NODES], row_filter=EqualTo("road_version", plan.road_version),
-        ).to_arrow().to_pylist()
+        start = perf_counter()
+        road_filter = EqualTo("road_version", plan.road_version)
         facility_rows = reader.pinned_rows(
             self.catalog, pins[reader.FACILITIES], row_filter=IsNull("valid_to"),
         ).to_arrow().to_pylist()
-        osm_tags = {}
         points = []
-        way_ids = {str(edge["osm_way_id"]) for edge in edges}
-        for osm in reader.osm_rows(self.catalog, pins[reader.OSM], plan.source_object_id):
-            if osm["osm_type"] == "way" and osm["osm_id"] in way_ids:
-                osm_tags[osm["osm_id"]] = json.loads(osm["tags_json"])
-            points.extend(reader.settlement_points((osm,)))
+        if not plan.settlement_version:
+            points.extend(candidates.legacy_settlement_points(
+                self.catalog, pins[reader.OSM], plan.source_object_id,
+            ))
+        if plan.settlement_version:
+            settlements = reader.pinned_rows(
+                self.catalog, pins[reader.SETTLEMENTS],
+                row_filter=EqualTo("settlement_version", plan.settlement_version),
+            ).to_arrow().to_pylist()
+            points.extend(reader.catalog_settlement_points(settlements))
         points.extend(reader.facility_points(facility_rows))
         points = [point for point in points if scope.geometry.covers(point.point)]
-        points.extend(reader.boundary_gateways(edges, nodes, scope.geometry, scope.version))
         if self.reviewed:
             points.extend(
                 point for point in reader.reviewed_points(self.reviewed, self.reviewed_version)
                 if point.point_type == "external_gateway" or scope.geometry.covers(point.point)
             )
+        if self.supplemental and not plan.settlement_version:
+            extra = reader.supplemental_points(self.supplemental, self.supplemental_version)
+            points.extend(reader.unique_supplements(points, extra, scope.geometry))
+        _LOG.info("access_snap_points_loaded count=%s seconds=%.2f", len(points), perf_counter() - start)
+        node_scan = reader.pinned_rows(
+            self.catalog, pins[reader.ROAD_NODES], row_filter=road_filter,
+            selected_fields=candidates.NODE_FIELDS,
+        )
+        outside = reader.outside_nodes(
+            (row for batch in reader.scan_batches(node_scan) for row in batch.to_pylist()),
+            scope.geometry,
+        )
+        _LOG.info("access_snap_boundary_nodes count=%s seconds=%.2f", len(outside), perf_counter() - start)
+        edge_scan = reader.pinned_rows(
+            self.catalog, pins[reader.ROAD_EDGES], row_filter=road_filter,
+            selected_fields=candidates.EDGE_FIELDS,
+        )
+        nearby, anchors, scanned = candidates.collect_candidates(
+            reader.scan_batches(edge_scan), points, outside, self.config,
+        )
+        points.extend(reader.edge_gateways(outside, anchors, scope.version))
+        _LOG.info(
+            "access_snap_edges_scanned count=%s kept=%s boundary_anchors=%s seconds=%.2f",
+            scanned, len(nearby), len(anchors), perf_counter() - start,
+        )
+        denied = candidates.disallowed_ways(
+            self.catalog, pins[reader.OSM], plan.source_object_id,
+            {str(edge["osm_way_id"]) for edge, _ in nearby if edge["osm_way_id"] is not None},
+            self.config,
+        )
         index = SnapIndex(
-            [_candidate(edge, osm_tags.get(str(edge["osm_way_id"]), {}), self.config) for edge in edges],
+            candidates.road_candidates(nearby, denied, self.config),
             max_distance_m=self.config["max_distance_m"], ambiguity_m=self.config["ambiguity_m"],
         )
+        del nearby, outside, anchors, denied
+        _LOG.info("access_snap_index_ready edges=%s seconds=%.2f", len(index.roads), perf_counter() - start)
         projected_crs = self.config["metric_crs"]
         results = []
         for point in sorted(points, key=lambda item: item.access_point_id):
@@ -231,10 +274,12 @@ class AccessRuntime:
                 "source_object_id": point.source_object_id, "source_version": point.source_version,
                 "position_method": point.position_method, "geometry_wkb": to_wkb(point.point),
                 "crs": reader.WGS84, **asdict(result),
-                "quality_status": "passed" if result.snap_status == "snapped" else "warning",
+                "quality_status": "passed" if result.snap_status == "snapped" and point.position_method != "catalog_candidate" else "warning",
                 "entry_reference": point.entry_reference,
                 "is_verified_evacuation_site": point.is_verified_evacuation_site,
                 "pipeline_run_id": plan.pipeline_run_id,
+                "settlement_id": point.settlement_id, "settlement_version": point.settlement_version,
+                "facility_id": point.facility_id, "facility_version": point.facility_version,
             })
         if len({row["access_point_id"] for row in results}) != len(results):
             raise ValueError("access points must have unique source keys")
@@ -254,6 +299,7 @@ class AccessRuntime:
             build_metadata={
                 "road_version": plan.road_version, "access_build_version": plan.access_build_version,
                 "routing_aoi_version": plan.routing_aoi_version,
+                **({"settlement_version": plan.settlement_version} if plan.settlement_version else {}),
             },
         )
         audit = SparkAudit(self.meta)

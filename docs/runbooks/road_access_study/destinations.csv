@@ -1,0 +1,46 @@
+commune,category,name,lon,lat,source,snap_status,verified_evacuation_site,id
+Phường Chiềng Cơi,civic_support,HĐND - UBND tỉnh Sơn La,103.91143259661149,21.32085635,release,snapped,False,16130d338c0ef643eafc06316e5dd835d47bd0b3301406b038cdc08866bf7af2
+Phường Chiềng Sinh,civic_support,Trung tâm Hoạt động Thanh thiếu nhi tỉnh Sơn La (cơ sở 2),103.9703462538178,21.28434095,release,snapped,False,64b3a77d1e84c52a475e91fd17fd074c54e2aea737cca6687261a2378a640bce
+Phường Chiềng Sinh,civic_support,Đảng uỷ - HĐND - UBND xã Chiềng Ngần,103.97419660000001,21.3141551,release,ambiguous,False,7336caf9a1ba063152085c878c3383925336af69052dc984797acd415652b9aa
+Phường Tô Hiệu,civic_support,Trung tâm Hoạt động thanh thiếu nhi tỉnh Sơn La,103.91940330355804,21.326509,release,snapped,False,101c8e8de10ed76b9db2bd2b648fad1e9858a1dd20ff6dcdd8f28886cc6fc655
+Phường Tô Hiệu,civic_support,,103.9069601,21.3326911,release,snapped,False,bbf4c9f5d3f5fcfa8e33c819b0fbcf0d035fb1038bd5809cd54dc6b487a2cb77
+Phường Vân Sơn,civic_support,,104.66586720000001,20.8182329,release,too_far,False,4fee74b37eb18178e3ef344f1702897ae1c4d7917b38af672c3b03dcd6242414
+Xã Chiềng La,civic_support,Đảng uỷ - HĐND - UBND xã Nong Lay,103.73755474252232,21.495295,release,snapped,False,43a841cbbadf226fa7d023b976c39c290fc965a4227169c89095ed1e26059ec0
+Phường Chiềng Cơi,education,,103.91415280000001,21.321267300000002,release,ambiguous,False,6426e3a5a9c7e65252a21b257d4f475aa2863ba9ddd02c766da97c248edd11c7
+Phường Chiềng Sinh,education,Trường Tiểu học Kim Đồng,103.97371500289442,21.27974625,release,snapped,False,3f6b205b9b3d024bce961617be0deab9a6bd0047eecef982bd7d3783e4fda887
+Phường Chiềng Sinh,education,Trường Cao đẳng Sơn La,103.99749105313103,21.296623750000002,release,snapped,False,44a99fffd4da1f6406ef2a661b978dda929f025331d971c783201d42a8f86b7e
+Phường Chiềng Sinh,education,Trường Phổ thông Dân tộc Nội trú tỉnh Sơn La,103.99688501687598,21.29112145,release,ambiguous,False,9da1762dbfdca0158aedc5fc65a61a66f0f05c3c7909f68ba39790d096cecb49
+Phường Chiềng Sinh,education,Trường Trung học phổ thông chuyên Sơn La,103.96758373968267,21.28578835,release,snapped,False,a9b944e65d1765c8694109aaf60ba2933fe2e0c857f67e962f3f83b18bbc1304
+Phường Chiềng Sinh,education,Trường Chính trị tỉnh Sơn La,103.98539422377635,21.27993885,candidate,ambiguous,False,osm/way/1016556929
+Phường Chiềng Sinh,education,Trường Cao đẳng Kỹ thuật Công nghệ Sơn La,103.99554022013399,21.28879745,candidate,snapped,False,osm/way/1028840336
+Phường Chiềng Sinh,education,Trường Cao đẳng Sơn La,103.95479674318759,21.2919262,candidate,snapped,False,osm/way/1227267810
+Phường Chiềng Sinh,education,Trường Đại học Tây Bắc,103.94155713722455,21.3097376,candidate,snapped,False,osm/way/971276884
+Phường Mộc Sơn,education,Trường PTDTNT Trung học cơ sở & Trung học phổ thông Mộc Châu,104.64653852056261,20.84076945,release,snapped,False,010a9f337875e8e92de0a73d244f3da26ad03eaf76559e9d253d12c0e924dc6e
+Phường Tô Hiệu,education,Trường Trung học cơ sở Quyết Thắng,103.91882252114272,21.3269283,release,snapped,False,857fb42096721e82ed327577c62c05df9dde9deba58b991305e0bfb92973bafe
+Phường Tô Hiệu,education,Trường Cao đẳng Y tế Sơn La,103.91187302157459,21.34834145,candidate,snapped,False,osm/way/1166093809
+Xã Bắc Yên,education,Trường PTDTNT Trung học cơ sở & Trung học phổ thông Bắc Yên,104.44672670044575,21.2452097,release,ambiguous,False,2fb04b2998fc6c57715d3f97e578c22a7f05190c316d1df036df394fd06208d2
+Xã Phù Yên,education,Trường PTDTNT Trung học cơ sở & Trung học phổ thông Phù Yên,104.67684640897045,21.27757425,release,snapped,False,5aea21f1ca755c57cd7c4356695bb496b3cb60962da2e96fb354ddee44aa9311
+Phường Chiềng An,healthcare,Bệnh viện Phong và Da liễu tỉnh Sơn La,103.91292573003732,21.348007950000003,release,snapped,False,435f867e451a0ee76ae493c4222ed86809218068c50ea3b4da2bd56cce085af5
+Phường Chiềng An,healthcare,Bệnh viện Nội tiết tỉnh Sơn La,103.91446207404547,21.34910215,release,ambiguous,False,59455cc2b92d4faea8c185157314b1e4f58517eb5eef6beffebb7b646a41a101
+Phường Chiềng Cơi,healthcare,,103.91671570000001,21.320518500000002,release,snapped,False,1211e552430e3d6a781dc422a14f782248c44cefe032db93c14bcffbcad5a927
+Phường Chiềng Cơi,healthcare,Bệnh viện Tâm thần tỉnh Sơn La,103.91264192713527,21.30964955,release,snapped,False,cf31a622e61749c711b6b137bb5bb6fdaa9f5e19fb62ab8824de33e7a6115007
+Phường Chiềng Sinh,healthcare,Bệnh viện Quân y 6,103.95341000181031,21.2963613,release,snapped,False,1262f0b94ea9c2fb7116877e0c6730ac2d8cdd5edd52c76966e4970d2313fb70
+Phường Chiềng Sinh,healthcare,Bệnh viện Đa khoa tỉnh Sơn La,103.99348211929657,21.2659698,release,ambiguous,False,ec1185b77e53b611bd237066072a0dd6c03f5f79cf6cf7f39de748e67fa1218b
+Phường Mộc Châu,healthcare,Bệnh viện Đa khoa khu vực Mộc Châu,104.61938233392557,20.8484662,release,snapped,False,c7397b90e2f257b0630e4e2f1162e39bd3feac5a3c4e3e4094ff8a0d2a88df36
+Phường Thảo Nguyên,healthcare,Bệnh viện Đa khoa khu vực Vân Hồ - cơ sở Thảo Nguyên,104.67501548197518,20.8384816,release,snapped,False,0c24a20f6379213ea4d5998983ede4874c5af618266e1679ff7db80448b883ba
+Phường Tô Hiệu,healthcare,Bệnh viện Đa khoa tỉnh Sơn La,103.91179287128328,21.34977195,release,snapped,False,6fadc3b3c54f34b11b58bf240a7cc68bc8ecb6cecd44f7520fff96e7c7f0a109
+Phường Tô Hiệu,healthcare,Bệnh viện Y dược cổ truyền tỉnh Sơn La,103.90941519165281,21.35505195,release,ambiguous,False,a65d94fcce9093f670d7338bf8648c3b3ce347d06dd37fb0745488b60a3ee4a2
+Phường Tô Hiệu,healthcare,Bệnh viện Phục hồi chức năng tỉnh Sơn La,103.90922146486372,21.355782599999998,release,ambiguous,False,ad0548f77f0587517181c74cc2835109a8fcafd09f0af7782245fb3d9c63a4a5
+Phường Tô Hiệu,healthcare,Bệnh viện Mắt tỉnh Sơn La,103.91120622460707,21.3510614,release,snapped,False,c242e976affcad17de965814800eb1590dc2e51886509a671dc5b10079f47f0f
+Xã Bắc Yên,healthcare,Bệnh viện Đa khoa khu vực Bắc Yên,104.43980442678571,21.24255805,release,snapped,False,d0243ae1c7a91d044d55c6da35cb6ae9bf3af9debe477dccef22e0bdf66033a1
+Xã Mai Sơn,healthcare,Bệnh viện Đa khoa khu vực Mai Sơn,104.10431479583906,21.214189949999998,release,snapped,False,044c0a846fbcb09cdbb3c90553b85a29245b03db29c20f1893045959553bea7e
+Xã Mai Sơn,healthcare,Bệnh viện Phổi tỉnh Sơn La,104.10846694312607,21.214179950000002,release,snapped,False,1170a21b0ba0616e9010f5cfc8f7a303af0c16fac52536fff4b1880f5c3e493d
+Xã Mường La,healthcare,Bệnh viện Đa khoa khu vực Mường La,104.01847150436528,21.507380949999998,release,ambiguous,False,aaec5f62ece3f9df470134f1f66500abe5dabd71cfff5a41c7c16ca63bf3c319
+Xã Phù Yên,healthcare,Bệnh viện Đa khoa khu vực Phù Yên,104.64427729445251,21.25882895,release,snapped,False,89e1c17c202307615e88652e43f7590cf1603465d7a5c0330fd16dc2607adce7
+Xã Quỳnh Nhai,healthcare,Bệnh viện Đa khoa khu vực Quỳnh Nhai,103.63732258586187,21.637945950000002,release,snapped,False,c317c7b684c7e7dcb69b5d57981b3d6dbdb1ccd58ae225f2e0dabab1f81cd72a
+Xã Sông Mã,healthcare,Bệnh viện Đa khoa huyện Sông Mã,103.75428626525881,21.03702865,release,ambiguous,False,349b9d499f1faee3e71e48ead4739a414011d6fd0bb270d283b6efa5726a5b3f
+Xã Sốp Cộp,healthcare,Bệnh viện Đa khoa khu vực Sốp Cộp,103.60728563983008,20.941786049999997,release,snapped,False,4514b6604cd729f97c3082bcf4ff4bff90f5e2316671550889de2756610e7caf
+Xã Thuận Châu,healthcare,Bệnh viện Đa khoa khu vực Thuận Châu,103.69470147149968,21.43094385,release,snapped,False,025d3e83b1e8cb430c86e4781b75176dd7fd48bc03747938c34e742c68f36bc6
+Xã Yên Châu,healthcare,Bệnh viện Đa khoa khu vực Yên Châu,104.30775552351976,21.05004885,release,snapped,False,432c6f55fbe57f71b5becb139bff4ef26f640bb11ec9a9e1e12e693c1790e72a
+Phường Tô Hiệu,shelter,,103.9173315,21.322677900000002,release,ambiguous,False,fefabcbd16c4bd4b9610df85376272037c0203aa03310e2dcb9b3e10612f33eb
+Xã Vân Hồ,shelter,,104.9664161,20.7643874,release,snapped,False,2e32532017e1fe77cfb79bad4415cf09ac064bb3c78ee5380ff5be38d5558bbf

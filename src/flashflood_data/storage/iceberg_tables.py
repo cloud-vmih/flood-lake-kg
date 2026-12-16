@@ -78,11 +78,31 @@ class IcebergTableStore:
             self._ensure_osm_node_refs_column(table)
         elif identifier[1] == "river_crossing":
             self._ensure_crossing_waterway_columns(table)
+        elif identifier == ("silver", "road_access_point"):
+            self._ensure_access_catalog_columns(table)
         elif identifier == ("gold", "basin_flood_assessment"):
             self._ensure_assessment_reference_columns(table)
         elif identifier == ("gold", "basin_scs_cn_reference"):
             self._ensure_seasonal_reference_columns(table)
         return table
+
+    @staticmethod
+    def _ensure_access_catalog_columns(table: Any) -> None:
+        columns = ("settlement_id", "settlement_version", "facility_id", "facility_version")
+        for attempt in range(3):
+            fields = {field.name: field for field in table.schema().fields}
+            missing = [name for name in columns if name not in fields]
+            if not missing:
+                return
+            try:
+                with table.update_schema() as update:
+                    for name in missing:
+                        update.add_column(name, StringType())
+                return
+            except CommitFailedException:
+                if attempt == 2:
+                    raise
+                table.refresh()
 
     @staticmethod
     def _ensure_seasonal_reference_columns(table: Any) -> None:

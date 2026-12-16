@@ -175,6 +175,50 @@ Population serialize writer `source_grid` với weather; không tạo registrar 
 Facilities/Population/Road có thể phát triển độc lập; chỉ Crossing cần chờ hai network.
 Road Network đã có ba schema trong registry Iceberg. Xem [README của Road](../src/flashflood_data/pipelines/silver_road/README.md) để đọc theo từng task.
 
+### 2.6. Danh mục dân cư và công trình dùng chung cho KG và định tuyến
+
+Luồng đã có code ngày 16/12/2026. Dashboard dùng file ghim mô phỏng cho các release cũ. Thực hiện [trình tự trigger trong README pipeline](../src/flashflood_data/pipelines/silver_settlements/README.md#chạy-lần-đầu) để một release mới đọc danh mục đã công bố. [Schema theo tầng](schema_contract/data.md#silverdim_settlement--settlement_id-settlement_version-đã-có-code) · [Phép đo mô phỏng đã thực hiện](runbooks/road_access_study/README.md)
+
+```mermaid
+flowchart LR
+  GN["GeoNames VN.zip trong Raw"] --> GNB["bronze.geonames_place_raw"]
+  OR["OSM PBF đã có trong Raw"] --> OB["bronze.osm_feature_raw"]
+  GNB --> DS["silver.dim_settlement"]
+  OB --> DS
+  OB --> F["silver.dim_facility + facility_basin"]
+  OB --> RN["Mạng đường Silver đã audit"]
+  DS --> AP["silver.road_access_point"]
+  F --> AP
+  RN --> AP
+  RN --> RP["Hồ sơ thời gian di chuyển"]
+  DS --> KG["KG Graph Sync"]
+  F --> KG
+  AP --> KG
+  RP --> KG
+  KG --> GI["Gold Impact + release dashboard"]
+  WP["WorldPop Silver theo basin"] --> GI
+```
+
+#### Ownership và thứ tự triển khai
+
+| Bước | Pipeline và file liên quan | Đầu ra và điều kiện bàn giao |
+| --- | --- | --- |
+| 1 | Thêm `geonames_vnm` vào `config/sources/`, adapter Landing và `config/pipelines/static_landing.yaml`. Đăng ký parser trong `config/pipelines/static_bronze.yaml`, triển khai trong `pipelines/static_bronze` và schema Iceberg. | Hai DAG static hiện có xử lý riêng nguồn GeoNames. Tái sử dụng `VN.zip` local nếu khớp checksum. Đối soát Raw/Meta, khóa hàng Bronze, quarantine và skip khi chạy lại cùng payload. |
+| 2a | DAG `silver_settlements` đọc snapshot bằng PyArrow và dùng chỉ mục Shapely cho tập điểm cấp tỉnh. Facilities tiếp tục dùng Spark/Sedona. | Ghim revision GeoNames, OSM và ranh tỉnh/xã cùng `basin_version`. Công bố `dim_settlement` sau khi kiểm khóa nguồn, kết quả hợp nhất, hình học và FK. Giữ lineage tới tất cả đối tượng nguồn của lần build. |
+| 2b | Mở rộng quy tắc facility trong `config/pipelines/static_bronze_osm.yaml` và `config/pipelines/silver/facilities.yaml`. Tái dùng pipeline `silver_facilities`. | Kiểm kê ứng viên từ OSM theo khóa `osm_type + osm_id`. Nếu thiếu feature hoặc tag trong Bronze, parse lại đúng object PBF đã có trong Raw với phiên bản chính sách mới. Dùng tag chức năng xác định loại, giữ ID facility, ghi `dim_facility` và `facility_basin` vào cùng bundle đã audit. |
+| 3 | Chuyển input trong `pipelines/silver_road_access_points/reader.py`, `runtime.py`, `schemas.py`. | Đọc hai danh mục đã audit và đúng phiên bản Road. Giữ trạng thái `too_far`/`ambiguous`, ghi cặp khóa danh mục cho mỗi điểm. Build signature chứa các snapshot danh mục, graph, AOI và cấu hình ghép. |
+| 4 | Chỉnh `pipelines/knowledge_graph/runtime.py` và `projection.py`, tăng phiên bản mapping. Chạy `kg_graph_sync`, rồi `gold_impact_and_publish`. | Graph mới ghim đúng snapshot danh mục mà Access Points đã dùng. `SettlementNode` và `FacilityNode` tồn tại dù chưa có `SNAPPED_TO`. Impact đọc graph `READY` và giữ release cũ theo snapshot của nó. |
+| 5 | Chuyển dashboard sang danh mục chính thức theo release. | So sánh theo khóa nguồn các điểm giữa preview và Silver. Giữ lựa chọn A/B và ghim thủ công. Khi release mới đã có danh mục chính thức, dùng dữ liệu theo release để tránh trùng với file preview. |
+
+Bước 2a và 2b có thể thực hiện song song sau khi đã có các đầu vào tương ứng. Nếu chỉ mở rộng policy để giữ địa điểm/công trình trong OSM Bronze, kiểm tra fingerprint của các đầu vào thuộc mạng đường. Có thể dùng lại phiên bản Road và Crossing đã audit khi hình học, tag định tuyến, topology, AOI và basin version vẫn tương thích. `silver_road_routing_profile` chạy cho cấu hình ETA mới khi chưa có hồ sơ phù hợp. `silver_population` chạy khi thay WorldPop, địa giới dùng để tổng hợp hoặc basin version. Các địa danh mới cung cấp vị trí xuất phát cho kiểm tra tiếp cận, còn số dân tiếp tục lấy từ WorldPop.
+
+#### Kiểm tra trước khi đổi luồng đọc
+
+1. Chạy lặp lại cùng bộ snapshot và cấu hình phải skip hoặc giữ đúng khóa và số hàng. Khi nguồn thay đổi, bản công bố mới phải truy vết được tới đúng Raw objects. Địa danh hoặc công trình biến mất ở revision mới vẫn tra được trong snapshot đã ghim của các release cũ.
+2. Kiểm một địa danh có trong cả hai nguồn, một địa danh có nhiều ứng viên trùng tên và một điểm quá xa đường. Xác nhận trường hợp thứ nhất giữ hai bằng chứng nguồn dưới một ID, trường hợp thứ hai có cảnh báo, trường hợp thứ ba vẫn có node dân cư trong KG.
+3. Chọn một trường học bổ sung có tag chức năng đủ căn cứ. Theo dõi cùng `facility_id` từ danh mục qua bản ghép đường đến `FacilityNode` và quan hệ với basin tương ứng. Các điểm sơ tán xác minh vẫn dùng bằng chứng riêng.
+4. Chỉ công bố graph sau khi đối soát FK và snapshot tương thích. Nếu đầu ra Silver chưa hoàn chỉnh, dashboard tiếp tục phục vụ release đã công bố. Kiểm lại một release cũ và một release mới để bảo đảm truy vết được cả hai cách định danh.
+
 ## 3. Pipeline `static_source_landing` hiện có
 
 ### 3.1. Nhiệm vụ

@@ -1,0 +1,44 @@
+BẢN ĐỒ NỀN SƠN LA
+
+Các lớp địa lý đã được giản lược để hiển thị trong phạm vi nghiên cứu.
+Đường và sông chỉ cung cấp bối cảnh địa lý. Trạng thái đường và thông tin
+nguy cơ thuộc các lớp nghiệp vụ riêng.
+
+Địa hình
+Bóng địa hình tạo từ Copernicus DEM GLO-30, phiên bản 2024_1 (COP-DEM-30).
+Produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus
+Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European
+Union and ESA. All rights reserved.
+https://dataspace.copernicus.eu/
+
+Mạng sông
+HydroRIVERS v1.0, HydroSHEDS. Phân cấp sông theo Strahler.
+Lehner, B., Grill, G. (2013). Global river hydrography and network routing:
+baseline data and new approaches to study the world’s large river systems.
+Hydrological Processes, 27(15), 2171–2186.
+https://www.hydrosheds.org/
+
+Đường và điểm dân cư
+© OpenStreetMap contributors, trích xuất Việt Nam từ Geofabrik.
+Các lớp đường và điểm dân cư phái sinh được cung cấp theo giấy phép ODbL 1.0.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+
+Xã, phường
+Bản đồ hành chính tỉnh Sơn La, ngày 01/07/2025, Nghị quyết 1681/NQ-UBTVQH15.
+Nhãn xã, phường thiếu điểm dân cư cùng tên được đặt tại một điểm trong
+ranh giới đơn vị hành chính. Các nhãn này không xác định vị trí trụ sở.
+https://sapnhap.bando.com.vn/
+https://congbao.chinhphu.vn/van-ban/nghi-quyet-so-1681-nq-ubtvqh15-45137.htm
+
+Lớp phủ
+ESA WorldCover 2021 v200, © ESA WorldCover project 2021, CC BY 4.0.
+https://esa-worldcover.org/
+Bản đồ phân lớp được chiếu lại và giảm độ phân giải để hiển thị.
+Độ cao được phân nhóm theo cao độ trung bình từ Copernicus DEM GLO-30.
+Công trình và đường nhánh lấy từ OpenStreetMap, cùng giấy phép nêu trên.
+
+Route candidates for simulation
+GeoNames, https://download.geonames.org/export/dump/VN.zip, CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+© OpenStreetMap contributors via Geofabrik, https://www.openstreetmap.org/copyright, ODbL 1.0
+Named features filtered to the province, deduplicated and matched to the car graph for preview. Locations and entrances are unverified.

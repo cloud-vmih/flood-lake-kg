@@ -1,5 +1,6 @@
 """Read basin signals from the assessment snapshot pinned to each replay slot."""
 
+import json
 from collections import defaultdict
 from datetime import datetime
 
@@ -53,7 +54,8 @@ def replay_basin_series(repository, timeline, basin_id):
 
     queries = [
         f"""SELECT p.slot_index, a.window_hours, a.rainfall_mm, a.excess_rainfall_mm,
-                   a.runoff_mm, a.cn_selected, a.data_status, a.priority_level
+                   a.runoff_mm, a.cn_selected, a.cn_base, a.soil_moisture_at_event_start,
+                   a.source_refs, a.data_status, a.priority_level
             FROM lakehouse.{_ASSESSMENT} FOR VERSION AS OF {snapshot} a
             JOIN (VALUES {', '.join(values)}) p(slot_index, target_time, basin_version, set_id)
               ON a.target_time = p.target_time AND a.assessment_set_id = p.set_id
@@ -69,7 +71,14 @@ def replay_basin_series(repository, timeline, basin_id):
         if key in seen or row["slot_index"] not in refs:
             raise ServingUnavailable("Duplicate or unexpected assessment in replay series")
         seen.add(key)
+        refs_json = row.get("source_refs")
+        provenance = json.loads(refs_json) if refs_json else {}
+        signals = ((provenance or {}).get("classification") or {}).get("signals") or {}
+        row["thresholds_mm"] = {
+            signal: ((signals.get(signal) or {}).get("threshold") or {}).get("value_mm")
+            for signal in ("excess_rainfall_mm", "runoff_mm")
+        }
         result["slots"][row["slot_index"]]["windows"].append({
-            field: value for field, value in row.items() if field != "slot_index"
+            field: value for field, value in row.items() if field not in ("slot_index", "source_refs")
         })
     return result

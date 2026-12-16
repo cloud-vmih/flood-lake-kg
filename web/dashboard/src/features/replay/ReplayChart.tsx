@@ -1,20 +1,42 @@
-import { BarChart } from "echarts/charts";
-import { GridComponent, TooltipComponent } from "echarts/components";
+import { BarChart, LineChart } from "echarts/charts";
+import { GridComponent, MarkLineComponent, TooltipComponent } from "echarts/components";
 import { init, use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
 
-use([BarChart, GridComponent, TooltipComponent, CanvasRenderer]);
+use([BarChart, LineChart, GridComponent, MarkLineComponent, TooltipComponent, CanvasRenderer]);
 
 const clock = new Intl.DateTimeFormat("vi-VN", {
-  timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  timeZone: "Asia/Ho_Chi_Minh",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
 });
+const stamp = new Intl.DateTimeFormat("vi-VN", {
+  timeZone: "Asia/Ho_Chi_Minh",
+  dateStyle: "short",
+  timeStyle: "short",
+});
+const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 3 });
 
-export default function ReplayChart({ times, readings, selected, onSelect }: {
+export default function ReplayChart({
+  times,
+  readings,
+  selected,
+  onSelect,
+  unit = "mm",
+}: {
   times: string[];
-  readings: Array<{ name: string; color: string; values: (number | null)[] }>;
+  readings: Array<{
+    name: string;
+    color: string;
+    values: (number | null)[];
+    type?: "bar" | "line";
+    dashed?: boolean;
+  }>;
   selected: number;
   onSelect: (index: number) => void;
+  unit?: string;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const onClick = useRef(onSelect);
@@ -24,18 +46,63 @@ export default function ReplayChart({ times, readings, selected, onSelect }: {
     const chart = init(root.current, undefined, { renderer: "canvas" });
     chart.setOption({
       animation: false,
-      grid: { left: 48, right: 12, top: 15, bottom: 35 },
-      tooltip: { trigger: "axis", valueFormatter: (value: unknown) => value == null ? "Thiếu dữ liệu" : String(value) + " mm" },
-      xAxis: {
-        type: "category", data: times, axisLabel: { color: "#9eb2be", formatter: (value: string) => clock.format(new Date(value)) },
+      grid: { left: 5, right: 12, top: 27, bottom: 7, containLabel: true },
+      tooltip: {
+        trigger: "axis",
+        confine: true,
+        backgroundColor: "#0a1728",
+        borderColor: "#385369",
+        textStyle: { color: "#eef6ff", fontSize: 11 },
+        formatter: (points: { dataIndex: number }[]) => {
+          const index = points[0]?.dataIndex;
+          if (index == null) return "";
+          return [
+            "Gold · " + stamp.format(new Date(times[index])),
+            ...readings.map(
+              ({ name, values }) =>
+                name +
+                "  " +
+                (values[index] == null ? "Thiếu dữ liệu" : number.format(values[index]) + " " + unit),
+            ),
+          ].join("<br>");
+        },
       },
-      yAxis: { type: "value", name: "mm", min: 0, axisLabel: { color: "#9eb2be" },
-        splitLine: { lineStyle: { color: "#263b47" } } },
-      series: readings.map(({ name, color, values }) => ({
-        name, type: "bar", barMaxWidth: 22, itemStyle: { color },
-        data: values.map((value, index) => value === null ? null : {
-          value, itemStyle: index === selected ? { borderColor: "#ecf8ff", borderWidth: 1 } : {},
-        }),
+      xAxis: {
+        type: "category",
+        data: times,
+        axisTick: { show: false },
+        axisLabel: { fontSize: 10, color: "#a6b9cf", formatter: (value: string) => clock.format(new Date(value)) },
+      },
+      yAxis: {
+        type: "value",
+        name: unit,
+        min: 0,
+        splitNumber: 4,
+        nameTextStyle: { color: "#a6b9cf" },
+        axisLabel: { color: "#a6b9cf", fontSize: 10 },
+        splitLine: { lineStyle: { color: "#26394f" } },
+      },
+      series: readings.map(({ name, color, values, type, dashed }, i) => ({
+        name,
+        type: type ?? "bar",
+        barMaxWidth: 26,
+        itemStyle: { color, borderRadius: [3, 3, 0, 0] },
+        symbol: "circle",
+        symbolSize: 5,
+        showAllSymbol: true,
+        connectNulls: false,
+        lineStyle: { type: dashed ? "dashed" : "solid", width: dashed ? 1 : 2 },
+        markLine:
+          i || selected < 0
+            ? undefined
+            : {
+                symbol: "none",
+                silent: true,
+                label: { show: false },
+                lineStyle: { color: "#ebf8ff", width: 1 },
+                data: [{ xAxis: selected }],
+              },
+        data: values,
       })),
     });
     chart.on("click", (event) => {
@@ -43,7 +110,12 @@ export default function ReplayChart({ times, readings, selected, onSelect }: {
     });
     const observer = new ResizeObserver(() => chart.resize());
     observer.observe(root.current);
-    return () => { observer.disconnect(); chart.dispose(); };
-  }, [times, readings, selected]);
-  return <div ref={root} className="replay-chart" aria-label="Cột mưa, mưa dư và runoff theo từng mốc" />;
+    return () => {
+      observer.disconnect();
+      chart.dispose();
+    };
+  }, [times, readings, selected, unit]);
+  return (
+    <div ref={root} className="replay-chart" role="img" aria-label={readings.map((row) => row.name).join(", ")} />
+  );
 }

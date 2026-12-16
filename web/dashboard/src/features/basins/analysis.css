@@ -1,0 +1,142 @@
+.basin-panel {
+  font-variant-numeric: tabular-nums;
+}
+.basin-panel .basin-origin,
+.signal-label,
+.basin-priority,
+.basin-soil,
+.signal-reference {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.basin-panel .basin-origin {
+  color: #42c6fc;
+}
+.basin-panel .basin-origin + h2 {
+  font-size: 18px;
+  margin: 7px 0 5px;
+}
+.basin-prompt {
+  text-align: center;
+  color: #75c9ed;
+  padding: 24px 15px 12px;
+}
+.basin-prompt svg {
+  margin-bottom: 12px;
+}
+.basin-stamp,
+.signal-reference {
+  font-size: 11.5px;
+  color: #a3b8ce;
+}
+.basin-stamp {
+  margin-bottom: 13px;
+}
+.basin-priority,
+.basin-soil,
+.signal-reference {
+  justify-content: space-between;
+}
+.basin-priority {
+  font-size: 14px;
+  margin: 9px 0;
+}
+.basin-priority span {
+  font-size: 12px;
+}
+.basin-note {
+  color: #ffce83;
+  font-size: 12px;
+  margin: 7px 0;
+}
+.basin-signals {
+  margin: 14px 0;
+  display: grid;
+  gap: 13px;
+}
+.signal-label {
+  color: #e1ebf6;
+  font-size: 13px;
+}
+.signal-label strong {
+  margin-left: auto;
+  font-size: 14px;
+  color: white;
+}
+.signal-label i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.signal-reference {
+  margin-top: 3px;
+}
+.signal-track {
+  position: relative;
+  height: 5px;
+  background: #273c52;
+  margin: 6px 0;
+  border-radius: 4px;
+}
+.signal-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+.signal-track i {
+  position: absolute;
+  height: 9px;
+  width: 1px;
+  top: -2px;
+  background: white;
+}
+.basin-cn {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding-block: 10px;
+  border-radius: 8px;
+  background: #182b41;
+  text-align: center;
+}
+.basin-cn > div + div {
+  border-left: 1px solid #33455d;
+}
+.basin-cn dt,
+.basin-soil {
+  font-size: 12px;
+  color: #a9bfd5;
+}
+.basin-cn dd {
+  font-size: 15px;
+  font-weight: 650;
+  margin: 4px 0 0;
+}
+.basin-soil {
+  margin: 10px 0;
+}
+.basin-soil b {
+  color: white;
+}
+.basin-panel details {
+  margin: 0;
+  padding: 9px 0;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: #afc1d6;
+  border-top: 1px solid #26394f;
+}
+.basin-panel summary {
+  color: #d5e5f6;
+  cursor: pointer;
+  font-weight: 560;
+}
+.basin-panel summary:hover,
+.basin-panel summary::marker {
+  color: #42c6fc;
+}
+.basin-panel details ul {
+  margin: 8px 0 0;
+  padding-left: 16px;
+}

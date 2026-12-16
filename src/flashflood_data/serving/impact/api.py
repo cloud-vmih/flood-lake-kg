@@ -1,5 +1,6 @@
 """HTTP endpoints for published basin assessments and map layers."""
 
+import json
 from datetime import UTC, datetime
 from enum import IntEnum
 from typing import Annotated, Literal
@@ -8,6 +9,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import AwareDatetime, StringConstraints
 
 from flashflood_data.serving.impact.repository import Release, ReleaseRepository
+from flashflood_data.serving.trino import sql_text, weather_snapshot
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 BasinId = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,24}$")]
@@ -93,4 +95,77 @@ def basin_detail(
         "target_time": target.isoformat(),
         "status": release.status_at(datetime.now(UTC)),
         **repository.basin_detail(release, target, basin_id),
+    }
+
+
+@router.get("/map/layers/facilities")
+def facilities_map(repository: Repository, scope_id: Identifier, reference_release_id: Identifier | None = None):
+    """Silver inventory, independent of whether Impact flagged an asset."""
+    release = repository.get(reference_release_id) if reference_release_id else None
+    version = repository.basin_scope(scope_id, release)["basin_version"]
+
+    def table(name):
+        suffix = f" FOR VERSION AS OF {release.snapshot(name)}" if release else ""
+        return f"lakehouse.{name}{suffix}"
+
+    rows = repository.trino.query(f"""
+        WITH links AS (
+            SELECT facility_id, facility_version, array_sort(array_agg(DISTINCT basin_id)) AS basins
+            FROM {table("silver.facility_basin")}
+            WHERE basin_version = {sql_text(version)}
+            GROUP BY facility_id, facility_version
+        ), assets AS (
+            SELECT facility_id, facility_version, name, facility_type, ST_GeomFromBinary(geometry_wkb) AS geom
+            FROM {table("silver.dim_facility")}
+            WHERE is_current AND crs = 'EPSG:4326'
+        )
+        SELECT facility_id, facility_type, name, basins, to_geojson_geometry(geom) AS geometry_json,
+            ST_X(ST_Centroid(geom)) AS lon, ST_Y(ST_Centroid(geom)) AS lat
+        FROM assets LEFT JOIN links USING (facility_id, facility_version)
+        ORDER BY facility_type, facility_id
+    """, max_rows=10000)
+    return {
+        "type": "FeatureCollection", "basin_version": version,
+        "features": [{
+            "type": "Feature", "id": row["facility_id"], "geometry": json.loads(row["geometry_json"]),
+            "properties": {
+                "name": row["name"], "category": row["facility_type"], "basins": row["basins"] or [],
+                "center": [row["lon"], row["lat"]],
+            },
+        } for row in rows],
+    }
+
+
+@router.get("/map/layers/moisture")
+def moisture_map(repository: Repository, scope_id: Identifier, target_time: AwareDatetime | None = None):
+    """Instantaneous ERA5-Land reference, distinct from Gold's event-start moisture."""
+    context = repository.basin_scope(scope_id)
+    version = context["basin_version"]
+    snapshot = weather_snapshot(repository.trino)
+    if snapshot is None:
+        return {"values": {}}
+    interval = (
+        f"valid_time = from_iso8601_timestamp({sql_text(target_time.isoformat())})" if target_time
+        else "valid_time BETWEEN current_timestamp - INTERVAL '60' DAY AND current_timestamp"
+    )
+    rows = repository.trino.query(f"""
+        WITH readings AS (
+            SELECT basin_id, value, valid_time,
+                   dense_rank() OVER (ORDER BY valid_time DESC) AS time_rank,
+                   row_number() OVER (PARTITION BY basin_id ORDER BY valid_time DESC,
+                       available_at DESC, source_revision DESC, source_slice_id DESC) AS revision_rank
+            FROM lakehouse.silver.basin_weather_value FOR VERSION AS OF {snapshot}
+            WHERE basin_version = {sql_text(version)} AND {interval} AND available_at <= current_timestamp
+              AND source_id = 'era5_land' AND source_product = 'reanalysis-era5-land'
+              AND variable = 'soil_moisture' AND vertical_level = 'layer_1'
+              AND unit = 'm3/m3' AND value_kind = 'instantaneous' AND model_run_time IS NULL
+              AND source_revision >= 0 AND valid_coverage_fraction > 0 AND valid_coverage_fraction <= 1
+        )
+        SELECT basin_id, value, to_iso8601(valid_time) AS valid_at
+        FROM readings WHERE time_rank = 1 AND revision_rank = 1 AND value BETWEEN 0 AND 1
+    """, max_rows=len(context["rows"]))
+    return {
+        "basin_version": version, "source": "era5_land", "status": "SILVER", "snapshot_id": str(snapshot),
+        "window_end": rows[0]["valid_at"] if rows else None,
+        "values": {row["basin_id"]: row["value"] for row in rows},
     }

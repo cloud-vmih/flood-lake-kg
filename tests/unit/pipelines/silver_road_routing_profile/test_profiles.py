@@ -129,10 +129,10 @@ def test_son_la_car_profile_adjusts_eta_on_supported_surfaces(surface, direction
         assert result["access_status"] == "prohibited"
         assert result["adjusted_travel_time_s"] is None
     else:
-        assert result["adjusted_travel_time_s"] == pytest.approx(expected_seconds)
+        assert result["adjusted_travel_time_s"] == pytest.approx(expected_seconds / 0.80)
         assert result["base_travel_time_s"] == 120
         if surface in {"gravel", "unpaved"}:
-            assert result["adjustment_sources"] == ["son_la_surface_assumed_v1"]
+            assert result["adjustment_sources"] == ["son_la_surface_assumed_v1", "son_la_smoothness_assumed_v1"]
 
 
 def test_direction_uses_provider_tag_orientation_and_vehicle_access():
@@ -306,3 +306,21 @@ def test_adjustment_uses_directional_grade_and_calibrated_surface():
     assert forward["adjusted_travel_time_s"] == pytest.approx(216)
     assert reverse["adjusted_travel_time_s"] == pytest.approx(180)
     assert forward["adjustment_sources"] == ["surface_fixture", "grade_fixture"]
+
+
+def test_assumed_uphill_is_capped_and_smoothness_applies_in_both_directions():
+    from flashflood_data.pipelines.silver_road_routing_profile.config import (
+        CONFIG_PATH,
+        load_config,
+    )
+    from flashflood_data.pipelines.silver_road_routing_profile.speed import build_direction
+    car = load_config(CONFIG_PATH).vehicle_profiles["car"]
+    terrain = {"dem_coverage_fraction": 0.9, "forward_uphill_grade_p95_pct": 150,
+               "reverse_uphill_grade_p95_pct": 0}
+    edge = {"length_m":1000, "highway_class":"primary"}
+    def travel(side):
+        return build_direction(edge, {"smoothness":"bad"}, terrain, car, side)["adjusted_travel_time_s"]
+    assert travel("reverse") == pytest.approx(90 / 0.8)
+    assert travel("forward") == pytest.approx(travel("reverse") * 1.30)
+    terrain["dem_coverage_fraction"] = 0.79
+    assert travel("forward") == travel("reverse")

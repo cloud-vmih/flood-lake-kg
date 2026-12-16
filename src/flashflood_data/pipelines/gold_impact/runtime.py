@@ -1,26 +1,31 @@
 """Compute release-scoped impacts and carry durable artifacts between Airflow tasks."""
 
-import gzip
 import json
+import logging
 import os
-import re
 from contextlib import contextmanager
-from datetime import datetime
-from hashlib import file_digest
-from io import TextIOWrapper
+from hashlib import sha256
 from pathlib import Path
+from resource import RUSAGE_SELF, getrusage
 from tempfile import TemporaryDirectory
+from time import perf_counter
 
 from pyiceberg.expressions import And, EqualTo, In
 
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.gold_impact.accessibility import build_accessibility
+from flashflood_data.pipelines.gold_impact.artifacts import (
+    ImpactArtifacts,
+    read_gzip_document,
+    write_gzip_document,
+)
 from flashflood_data.pipelines.gold_impact.assessment import (
     ASSESSMENT,
     DECISION_FIELDS,
     current_assessment,
 )
+from flashflood_data.pipelines.gold_impact.checkpoints import ImpactCheckpoints, file_sha256
 from flashflood_data.pipelines.gold_impact.exposure import build_basin_impacts, classify_assessment
 from flashflood_data.pipelines.gold_impact.inputs import ImpactInputs
 from flashflood_data.pipelines.gold_impact.models import (
@@ -56,54 +61,19 @@ ACCESS = "silver.road_access_point"
 CROSSINGS = "silver.river_crossing"
 POPULATION = "silver.population_by_basin"
 ROAD_STATUS = "silver.road_status_evidence"
+_LOG = logging.getLogger(__name__)
 
 
-def _json_value(value):
-    if isinstance(value, datetime):
-        return value.isoformat()
-    raise TypeError(f"Unsupported Gold Impact artifact value: {type(value).__name__}")
-
-
-class ImpactArtifacts:
-    """Content-addressed staging documents kept outside the Airflow metadata database."""
-
-    def __init__(self, store):
-        self.store = store
-
-    def write(self, release_id, kind, document):
-        with TemporaryDirectory(prefix="impact-") as directory:
-            path = Path(directory) / "document.json.gz"
-            with (
-                path.open("wb") as file,
-                gzip.GzipFile(fileobj=file, mode="wb", mtime=0) as stream,
-                TextIOWrapper(stream, encoding="utf-8") as text,
-            ):
-                json.dump(document, text, default=_json_value, separators=(",", ":"),
-                          sort_keys=True, allow_nan=False)
-            with path.open("rb") as file:
-                checksum = file_digest(file, "sha256").hexdigest()
-            key = f"staging/gold/impact/{release_id}/{kind}-{checksum}.json.gz"
-            if not self.store.exists(key):
-                self.store.upload(path, key, {})
-            if self.store.sha256(key) != checksum:
-                raise ValueError("Gold Impact staging checksum does not match")
-        return {"release_id": release_id, "artifact_key": key, "sha256": checksum}
-
-    def read(self, reference, kind):
-        release_id, checksum = reference["release_id"], reference["sha256"]
-        if not re.fullmatch(r"[a-z0-9-]+", release_id) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
-            raise ValueError("Invalid Gold Impact staging reference")
-        key = f"staging/gold/impact/{release_id}/{kind}-{checksum}.json.gz"
-        if reference["artifact_key"] != key:
-            raise ValueError("Gold Impact staging reference does not match its stage")
-        with TemporaryDirectory(prefix="impact-") as directory:
-            path = Path(directory) / "document.json.gz"
-            self.store.download(key, path)
-            with path.open("rb") as file:
-                if file_digest(file, "sha256").hexdigest() != checksum:
-                    raise ValueError("Gold Impact staging checksum does not match")
-            with gzip.open(path, mode="rt", encoding="utf-8") as text:
-                return json.load(text)
+@contextmanager
+def _timed_phase(release_id, phase):
+    start = perf_counter()
+    try:
+        yield
+    finally:
+        _LOG.info(
+            "impact_compute_phase release_id=%s phase=%s seconds=%.2f peak_rss_mib=%.1f",
+            release_id, phase, perf_counter() - start, getrusage(RUSAGE_SELF).ru_maxrss / 1024,
+        )
 
 
 def _geometry_by_id(rows, field):
@@ -120,11 +90,12 @@ def _batched_query(query, ids, size):
 
 
 class ImpactRuntime:
-    def __init__(self, inputs, publisher, store, config):
+    def __init__(self, inputs, publisher, store, config, *, checkpoints=None):
         self.inputs = inputs
         self.publisher = publisher
         self.artifacts = ImpactArtifacts(store)
         self.config = config
+        self.checkpoints = checkpoints
 
     def plan(self, request: ImpactRequest, *, skip_published: bool):
         selected = self.inputs.plan(request)
@@ -148,11 +119,62 @@ class ImpactRuntime:
         plan, document = self._read_plan(plan_ref)
         if self.publisher.get_release(plan.release_id) is not None:
             return {"plan": plan_ref, "existing": True}
-        outputs, coverage = self.calculate(plan, document)
-        computed = self.artifacts.write(plan.release_id, "computed", {
-            "plan_sha256": plan_ref["sha256"], "outputs": outputs, "coverage": coverage,
-        })
+        computed = self._computed_artifact(plan_ref, plan, document)
         return {"plan": plan_ref, "computed": computed}
+
+    def _computed_artifact(self, plan_ref, plan, document):
+        key = f"{plan.release_id}:{plan_ref['sha256']}"
+        cached = self.checkpoints.find("computed", key) if self.checkpoints else None
+        if cached:
+            if not self.inputs.repository.get(plan.graph_version, ready=True):
+                raise ValueError("Pinned Gold Impact graph is no longer READY")
+            _LOG.info("impact_checkpoint_hit kind=computed release_id=%s", plan.release_id)
+            with _timed_phase(plan.release_id, "computed_artifact_retry"):
+                return self.artifacts.publish_file(plan.release_id, "computed", *cached)
+
+        outputs, coverage = self.calculate(plan, document)
+        with TemporaryDirectory(prefix="impact-") as directory:
+            local = Path(directory) / "document.json.gz"
+            with _timed_phase(plan.release_id, "computed_encode"):
+                write_gzip_document(local, {
+                    "plan_sha256": plan_ref["sha256"], "outputs": outputs, "coverage": coverage,
+                })
+                checksum = file_sha256(local)
+                if self.checkpoints:
+                    self.checkpoints.remember("computed", key, local, checksum)
+            del outputs, coverage
+            with _timed_phase(plan.release_id, "computed_upload"):
+                return self.artifacts.publish_file(plan.release_id, "computed", local, checksum)
+
+    def _road_context(self, plan, snapshot, road_ids):
+        # The graph is immutable once READY. The road input snapshot fixes the queried edge set.
+        edge_digest = sha256("\n".join(road_ids).encode()).hexdigest()
+        key = f"{plan.graph_version}:{plan.road_version}:{snapshot}:{edge_digest}"
+        cached = self.checkpoints.find("road_context", key) if self.checkpoints else None
+        if cached:
+            try:
+                rows = read_gzip_document(cached[0])
+            except (ValueError, OSError, EOFError):
+                _LOG.warning("impact_road_context_cache_unreadable graph_version=%s", plan.graph_version)
+            else:
+                _LOG.info("impact_checkpoint_hit kind=road_context graph_version=%s rows=%s",
+                          plan.graph_version, len(rows))
+                return rows
+        rows = _batched_query(
+            lambda keys: self.inputs.repository.road_context(
+                plan.graph_version, keys, road_version=plan.road_version,
+            ),
+            road_ids, self.config.kg_batch_size,
+        )
+        if self.checkpoints:
+            try:
+                with TemporaryDirectory(prefix="impact-road-context-") as directory:
+                    local = Path(directory) / "document.json.gz"
+                    write_gzip_document(local, rows)
+                    self.checkpoints.remember("road_context", key, local, file_sha256(local))
+            except OSError:
+                _LOG.warning("impact_road_context_cache_not_saved graph_version=%s", plan.graph_version)
+        return rows
 
     def calculate(self, plan, document):
         policy = ImpactConfig.model_validate(document["impact_config"])
@@ -197,10 +219,8 @@ class ImpactRuntime:
         if not road_rows or not access_rows:
             raise ValueError("Pinned Gold Impact road network or access points are empty")
         road_ids = sorted(row["road_edge_id"] for row in road_rows)
-        road_context = _batched_query(
-            lambda keys: kg.road_context(plan.graph_version, keys, road_version=plan.road_version),
-            road_ids, self.config.kg_batch_size,
-        )
+        with _timed_phase(plan.release_id, "kg_road_context"):
+            road_context = self._road_context(plan, doc_pins[ROAD], road_ids)
         population = []
         if POPULATION in doc_pins:
             population = read(document, POPULATION, row_filter=And(
@@ -248,6 +268,7 @@ class ImpactRuntime:
                 method_version=policy.method_version, basin_geometries=basin_shapes,
                 crossing_geometries=crossing_shapes, source_coverage=source_coverage,
             ))
+            del related, downstream
             for vehicle in policy.vehicle_profile_ids:
                 profiles = read(document, PROFILE, row_filter=And(
                     road_filter, EqualTo("routing_profile_version", plan.routing_profile_version),
@@ -261,21 +282,26 @@ class ImpactRuntime:
                     evidence, road_version=plan.road_version, vehicle_profile_id=vehicle,
                     as_of=plan.as_of_time, road_status_time=plan.road_status_time,
                 )
-                impact = build_road_impacts(
-                    release_id=plan.release_id, target_time=target, road_version=plan.road_version,
-                    vehicle_profile_id=vehicle, roads=roads, road_context=road_context,
-                    assessments=target_rows, selected_evidence=selected, graph_version=plan.graph_version,
-                    input_snapshots=doc_pins, routing_policy_id=plan.routing_policy_id,
-                    avoid_levels=policy.avoid_levels,
-                )
+                with _timed_phase(plan.release_id, "road_policy"):
+                    impact = build_road_impacts(
+                        release_id=plan.release_id, target_time=target, road_version=plan.road_version,
+                        vehicle_profile_id=vehicle, roads=roads, road_context=road_context,
+                        assessments=target_rows, selected_evidence=selected, graph_version=plan.graph_version,
+                        input_snapshots=doc_pins, routing_policy_id=plan.routing_policy_id,
+                        avoid_levels=policy.avoid_levels,
+                    )
+                if len(plan.target_times) == len(policy.vehicle_profile_ids) == 1:
+                    # The pinned Neo4j context is no longer needed while routing allocates its graph.
+                    del road_context, road_rows, profiles
                 outputs[ROAD_IMPACT].extend(impact.rows)
-                outputs[ACCESSIBILITY].extend(build_accessibility(
-                    release_id=plan.release_id, target_time=target, vehicle_profile_id=vehicle,
-                    roads=roads, access_rows=access_rows, impact=impact,
-                    destination_groups=policy.destination_groups,
-                    comparison_metric=policy.comparison_metric,
-                    access_build_version=plan.access_build_version, input_snapshots=doc_pins,
-                ))
+                with _timed_phase(plan.release_id, "accessibility"):
+                    outputs[ACCESSIBILITY].extend(build_accessibility(
+                        release_id=plan.release_id, target_time=target, vehicle_profile_id=vehicle,
+                        roads=roads, access_rows=access_rows, impact=impact,
+                        destination_groups=policy.destination_groups,
+                        comparison_metric=policy.comparison_metric,
+                        access_build_version=plan.access_build_version, input_snapshots=doc_pins,
+                    ))
                 for field in ("graph_keys", "covered_keys"):
                     coverage[field].extend(sorted(getattr(impact, field)))
                 coverage["coverage_summary"]["by_target_profile"].append({
@@ -327,4 +353,7 @@ def impact_runtime():
             ImpactInputs(catalog, repository, config),
             ImpactPublisher(catalog, store, policy, registry_rows=registry),
             store, config,
+            checkpoints=ImpactCheckpoints(Path(os.getenv(
+                "FLASHFLOOD_IMPACT_CACHE_DIR", "/tmp/flashflood-gold-impact",
+            ))),
         )

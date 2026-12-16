@@ -30,6 +30,10 @@ sources:
   - source_id: geofabrik_vietnam_snapshot
     mode: individual
     selection: {country: vietnam, snapshot: latest_resolved}
+  - source_id: geonames_vnm
+    mode: individual
+    manual_only: true
+    selection: {country: VN}
   - source_id: cop_dem_glo30_2024_1
     mode: individual
     selection: {coverage: environmental_aoi}

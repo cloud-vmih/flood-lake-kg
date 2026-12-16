@@ -18,6 +18,7 @@ sources:
   worldpop_vnm_2025: {provider: WorldPop, dataset: Vietnam population 2025}
   historical_flood_evidence_2020_2026: {provider: FloodLakeKG project, dataset: Son La flood evidence}
   geofabrik_vietnam_snapshot: {provider: Geofabrik, dataset: Vietnam OSM extract}
+  geonames_vnm: {provider: GeoNames, dataset: Vietnam country dump}
   cop_dem_glo30_2024_1: {provider: Copernicus, dataset: GLO-30 DEM}
   soilgrids_2_0: {provider: ISRIC, dataset: SoilGrids 2.0}
   esa_worldcover_2021_v200: {provider: ESA, dataset: WorldCover 2021}
@@ -39,6 +40,7 @@ datasets:
   bronze.river_reach_raw: "Source-faithful river reach features"
   bronze.admin_boundary_raw: "Source-faithful administrative boundaries"
   bronze.osm_feature_raw: "OSM node, way and relation features"
+  bronze.geonames_place_raw: "Source-faithful GeoNames Vietnam settlement records"
   bronze.raster_coverage: "Raster band and spatial coverage metadata"
   bronze.historical_event_raw: "Original structured historical flood evidence"
   bronze.news_article_raw:
@@ -80,6 +82,9 @@ datasets:
   silver.road_access_point:
     description: "Settlement, facility and gateway positions on a versioned road graph"
     quality_policy_id: road-access-snap-v1
+  silver.dim_settlement:
+    description: "Versioned OSM and GeoNames settlement catalog with source evidence and spatial assignments"
+    quality_policy_id: settlement-catalog-v1
   silver.road_status_evidence:
     description: "Road passability reports matched to directed road edges over time"
     quality_policy_id: road-status-evidence-v1

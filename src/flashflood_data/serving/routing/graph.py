@@ -1,6 +1,7 @@
 """Version-independent, directed road graph with precise links along an edge."""
 
-from collections import defaultdict
+from collections import ChainMap, defaultdict
+from copy import copy
 from dataclasses import dataclass
 from heapq import heappop, heappush
 from itertools import count, pairwise
@@ -80,10 +81,11 @@ class Network:
         for point in points:
             if self.node(point) is not None and 0 < point.fraction < 1:
                 interior[point.edge_id].add(point.fraction)
+        self._interior = dict(interior)
         for edge_id, road in sorted(self.roads.items()):
             if not isfinite(road.length_m) or road.length_m <= 0:
                 raise ValueError("invalid road length")
-            cuts = [0.0, *sorted(interior[edge_id]), 1.0]
+            cuts = [0.0, *sorted(interior.get(edge_id, ())), 1.0]
             for a, b in pairwise(cuts):
                 left = self._node(road, a)
                 right = self._node(road, b)
@@ -91,6 +93,30 @@ class Network:
                     self._add(Arc(left, right, road, "forward", a, b))
                 if road.reverse_allowed:
                     self._add(Arc(right, left, road, "reverse", b, a))
+
+    def with_stops(self, stops):
+        """Split only touched roads, preserving all existing cuts and the cached graph."""
+        stops = tuple(stops)
+        edges = {p.edge_id for p in stops}
+        if not edges:
+            return self
+        existing = [AccessPoint("", edge, f) for edge in edges for f in self._interior.get(edge, ())]
+        patch = Network((self.roads[edge] for edge in edges), [*existing, *stops])
+        nodes = patch.outgoing.keys() | patch.incoming.keys()
+
+        def overlay(base, replacement):
+            changes = {
+                node: [a for a in base.get(node, ()) if a.road.edge_id not in edges]
+                + replacement.get(node, [])
+                for node in nodes
+            }
+            return ChainMap(changes, base)
+
+        local = copy(self)
+        local._interior = {**self._interior, **patch._interior}
+        local.outgoing = overlay(self.outgoing, patch.outgoing)
+        local.incoming = overlay(self.incoming, patch.incoming)
+        return local
 
     @staticmethod
     def _node(road, fraction):

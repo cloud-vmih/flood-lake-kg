@@ -52,3 +52,13 @@ vehicle_profiles:
       ground: {speed_factor: 0.65, source: son_la_surface_assumed_v1}
       dirt: {speed_factor: 0.65, source: son_la_surface_assumed_v1}
       earth: {speed_factor: 0.65, source: son_la_surface_assumed_v1}
+    # Simulation assumptions, pending field calibration. OSM smoothness is distinct from surface.
+    smoothness_adjustments:
+      intermediate: {speed_factor: 0.95, source: son_la_smoothness_assumed_v1}
+      bad: {speed_factor: 0.80, source: son_la_smoothness_assumed_v1}
+      very_bad: {speed_factor: 0.60, source: son_la_smoothness_assumed_v1}
+    uphill_adjustment:
+      seconds_factor_per_grade_pct: 0.02
+      maximum_grade_pct: 15
+      minimum_coverage_fraction: 0.80
+      source: son_la_uphill_assumed_v1

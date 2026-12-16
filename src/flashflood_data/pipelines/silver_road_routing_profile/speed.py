@@ -132,9 +132,12 @@ def build_direction(edge, osm_tags, terrain, profile, direction):
             grade = terrain.get(f"{direction}_uphill_grade_p95_pct")
             if (
                 uphill
-                and grade is not None
+                and grade is not None and math.isfinite(grade) and grade >= 0
                 and (terrain["dem_coverage_fraction"] >= uphill.minimum_coverage_fraction)
             ):
+                if uphill.maximum_grade_pct is not None and grade > uphill.maximum_grade_pct:
+                    flags.add("grade_adjustment_capped")
+                    grade = uphill.maximum_grade_pct
                 adjusted *= 1 + grade * uphill.seconds_factor_per_grade_pct
                 adjustments.append(uphill.source)
             elif uphill:

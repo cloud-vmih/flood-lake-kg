@@ -30,7 +30,8 @@ def test_static_bronze_policy_pins_parser_versions_and_enables_osm() -> None:
     assert "hysogs250m" in config.ready_source_ids()
     assert config.target_table("unep_wcmc_mountain_class_2002") == "raster_coverage"
     assert "unep_wcmc_mountain_class_2002" in config.ready_source_ids()
-    assert len(config.sources) == 13
+    assert config.target_table("geonames_vnm") == "geonames_place_raw"
+    assert len(config.sources) == 14
     assert config.rules is not None
     assert "business_key_unique" in config.rules
     assert config.rules["business_key_unique"]["severity"] == "fatal"

@@ -18,6 +18,11 @@ def plan_access_points() -> dict:
 
 @task(retries=1, retry_exponential_backoff=True)
 def snap_to_graph(plan: dict) -> dict:
+    import pyarrow as pa
+
+    # Keep Parquet decode and prefetch from fanning out in the LocalExecutor worker.
+    pa.set_cpu_count(2)
+    pa.set_io_thread_count(2)
     return build_access_runtime().snap(AccessPlan.from_document(plan))
 
 

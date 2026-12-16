@@ -27,6 +27,11 @@ def run_remote(operation, payload):
 
 
 def _execute(operation, payload):
+    import pyarrow as pa
+
+    os.environ.setdefault("PYICEBERG_MAX_WORKERS", "2")
+    pa.set_cpu_count(2)
+    pa.set_io_thread_count(2)
     from flashflood_data.pipelines.gold_impact.runtime import impact_runtime
 
     with impact_runtime() as runtime:
@@ -87,6 +92,8 @@ class _Handler(BaseHTTPRequestHandler):
 
 def main():
     if len(sys.argv) == 2 and sys.argv[1] in _OPERATIONS:
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+        logging.getLogger("httpx").setLevel(logging.WARNING)
         print(json.dumps(_execute(sys.argv[1], json.load(sys.stdin)), allow_nan=False), flush=True)
         return
     with ThreadingHTTPServer(("0.0.0.0", 8091), _Handler) as server:

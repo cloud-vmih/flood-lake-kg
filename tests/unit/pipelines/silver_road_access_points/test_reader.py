@@ -54,3 +54,19 @@ def test_boundary_crossing_preserves_an_unverified_exit_on_the_pinned_edge():
     assert gateway.road_edge_id == "escape"
     assert gateway.anchor_fraction == 1.0
     assert gateway.surveyed is False
+
+
+def test_unverified_supplements_have_stable_identity_and_no_verification_override():
+    import pytest
+    payload = {"type":"FeatureCollection", "features":[{
+        "type":"Feature","id":"geonames/100","geometry":{"type":"Point","coordinates":[104,21]},
+        "properties":{"point_type":"settlement", "name":"Bản A","evidence":"PPL"},
+    }]}
+    def load():
+        return list(reader.supplemental_points(json.dumps(payload).encode(), "v1"))
+    point, = load()
+    assert point.source_feature_id == "geonames/100"
+    assert not point.is_verified_evacuation_site
+    payload["features"][0]["properties"]["verified_evacuation"] = True
+    with pytest.raises(ValueError):
+        load()

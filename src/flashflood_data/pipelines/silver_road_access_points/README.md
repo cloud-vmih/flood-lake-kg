@@ -1,5 +1,7 @@
 # Silver Road Access Points
 
+[Danh mục bổ sung](../../../../docs/runbooks/road_access_study/README.md) qua `supplemental_points_path` chứa địa danh có tên và công trình chưa xác minh. Silver ghim mã băm tệp, lọc trùng, kiểm tra khoảng cách và giữ riêng `reviewed_points_path` cho các vị trí đã rà soát. Hai ứng viên sát nhau chỉ có thể cùng đại diện một nút khi cả hai chiếu đúng vào nút chung trên đồ thị.
+
 DAG [`silver_road_access_points`](../../../../airflow/dags/silver_road_access_points.py)
 gắn khu dân cư, công trình và điểm ra vào phạm vi định tuyến với vị trí trên
 mạng đường. Định tuyến dùng vị trí dọc cạnh làm điểm đi hoặc điểm đến.
@@ -20,6 +22,15 @@ Trigger thủ công với conf `{}` hoặc truyền `{"road_version":"<road_vers
 | `plan_access_points` | Chọn bản Road, ghim snapshot graph, Facilities và OSM Bronze. |
 | `snap_to_graph` | Thu thập các điểm trong AOI, tìm cạnh đường đủ điều kiện và ghi kết quả tạm. |
 | `publish_access_points` | Công bố `silver.road_access_point` và audit, kèm thống kê ghép điểm theo nhóm. |
+
+`snap_to_graph` đọc theo file Iceberg và từng lô Arrow. Task giữ hình học của
+các cạnh trong bán kính ghép của ít nhất một điểm và chỉ kiểm tra tag truy cập
+OSM cho tập cạnh đó. Bước chọn điểm biên vẫn xét cạnh trên toàn mạng để giữ
+đúng nút ra vào. Log ghi riêng số điểm, số cạnh đã đọc và số cạnh giữ để ghép.
+
+Các task LocalExecutor và job offline chạy qua `docker compose exec`
+dùng chung giới hạn RAM của scheduler. Compose mặc định 2 GiB cho scheduler và
+có thể chỉnh qua `AIRFLOW_SCHEDULER_MEMORY`.
 
 ## Đọc kết quả
 

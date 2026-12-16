@@ -35,6 +35,8 @@ tag_mapping:
     rescue_station: emergency_response
     shelter: shelter
     school: education
+    college: education
+    university: education
     community_centre: civic_support
     townhall: civic_support
   healthcare:
@@ -63,7 +65,7 @@ metric_crs: EPSG:32648
 aoi_path: dataset/harmonized/aoi/exposure_aoi.geoparquet
 # The concrete SHA-256 is computed from the pinned AOI file at planning time.
 aoi_hash: runtime_sha256
-mapping_version: osm-facility-tags-v1
+mapping_version: osm-facility-tags-v2
 geometry_processing_version: facilities-spatial-v1
 algorithm_version: facilities-normalization-v2
 revision_policy_version: osm-current-revision-v1

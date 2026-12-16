@@ -25,6 +25,7 @@ class SurfaceAdjustment(Policy):
 
 
 class GradeAdjustment(Policy):
+    maximum_grade_pct: FiniteFloat | None = Field(default=None, gt=0)
     seconds_factor_per_grade_pct: FiniteFloat = Field(gt=0)
     minimum_coverage_fraction: FiniteFloat = Field(gt=0, le=1)
     source: str = Field(min_length=1)

@@ -14,6 +14,7 @@ _ADAPTER_TARGETS: Final[dict[str, tuple[str, str]]] = {
         "flashflood_data.pipelines.static_landing.adapters.hydrosheds", "HydroShedsDirectionAdapter",
     ),
     "existing": ("flashflood_data.pipelines.static_landing.adapters.existing", "ExistingAdapter"),
+    "geonames": ("flashflood_data.pipelines.static_landing.adapters.geonames", "GeoNamesAdapter"),
     "hysogs": ("flashflood_data.pipelines.static_landing.adapters.hysogs", "HysogsAdapter"),
     "mountain_class": (
         "flashflood_data.pipelines.static_landing.adapters.mountain_class", "MountainClassAdapter",

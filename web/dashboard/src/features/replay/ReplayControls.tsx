@@ -1,8 +1,18 @@
+import { Pause, Play, SkipBack, SkipForward, CalendarDays } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import type { ReplayRun, ReplayTimeline } from "../../api/client";
 
-export function ReplayControls({ timeline, runs, index, onIndex, onRun, loading, localTime, playReset }: {
+export function ReplayControls({
+  timeline,
+  runs,
+  index,
+  onIndex,
+  onRun,
+  loading,
+  localTime,
+  playReset,
+}: {
   timeline: ReplayTimeline;
   runs: ReplayRun[];
   index: number;
@@ -15,7 +25,6 @@ export function ReplayControls({ timeline, runs, index, onIndex, onRun, loading,
   const [playing, setPlaying] = useState(false);
   const [delay, setDelay] = useState(2000);
   const last = timeline.slots.length - 1;
-  const slot = timeline.slots[index];
 
   useEffect(() => setPlaying(false), [playReset]);
 
@@ -39,42 +48,90 @@ export function ReplayControls({ timeline, runs, index, onIndex, onRun, loading,
     onIndex(next);
   }
 
-  return <section className="timeline" aria-label="Timeline phát lại">
-    <div className="timeline-heading">
-      <div>
-        <h2>Dòng thời gian hồi cứu</h2>
-        <p className="muted">{localTime(slot.slot_time)} · {
-          slot.data_status === "OK" ? "Có release" : "Chưa có release cho mốc này"
-        }</p>
+  const step = Math.max(1, Math.ceil(timeline.slots.length / 7));
+  return (
+    <section className="timeline" aria-label="Timeline phát lại">
+      <div className="time-session">
+        <CalendarDays />
+        <div>
+          <span>
+            Mốc {index + 1}/{last + 1}
+          </span>
+          <select
+            aria-label="Phiên hồi cứu"
+            value={timeline.run.replay_run_id}
+            onChange={(e) => {
+              setPlaying(false);
+              onRun(e.target.value);
+            }}
+          >
+            {(runs.length ? runs : [timeline.run]).map((run, i) => (
+              <option key={run.replay_run_id} value={run.replay_run_id}>
+                {localTime(run.timeline_start).slice(6)} · Phiên {i + 1}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
-      {runs.length > 1 && <label className="timeline-label">Phiên hồi cứu
-        <select value={timeline.run.replay_run_id} onChange={(event) => {
-          setPlaying(false);
-          onRun(event.target.value);
-        }}>
-          {runs.map((run) => <option key={run.replay_run_id} value={run.replay_run_id}>
-            {localTime(run.timeline_start) + " · " + run.replay_run_id.slice(-7)}
-          </option>)}
-        </select>
-      </label>}
-    </div>
-    <div className="timeline-buttons">
-      <button type="button" disabled={index === 0} onClick={() => move(index - 1)}>Mốc trước</button>
-      <button type="button" className="play-button" disabled={last < 1} onClick={play}>
-        {playing && index < last ? "Tạm dừng" : "Phát"}
-      </button>
-      <button type="button" disabled={index === last} onClick={() => move(index + 1)}>Mốc sau</button>
-      <label className="timeline-label">Tốc độ
-        <select value={delay} onChange={(event) => setDelay(Number(event.target.value))}>
-          <option value={1000}>1 giây / mốc</option>
-          <option value={2000}>2 giây / mốc</option>
-          <option value={4000}>4 giây / mốc</option>
-        </select>
-      </label>
-    </div>
-    <label className="timeline-position"><span>Mốc {index + 1}/{timeline.slots.length}</span>
-      <input type="range" aria-label="Tua timeline" min={0} max={last}
-        value={index} onChange={(event) => move(Number(event.target.value))} />
-    </label>
-  </section>;
+      <div className="timeline-buttons">
+        <button aria-label="Mốc trước" disabled={index === 0} onClick={() => move(index - 1)}>
+          <SkipBack />
+        </button>
+        <button
+          className="play-button"
+          aria-label={playing && index < last ? "Tạm dừng" : "Phát"}
+          disabled={last < 1}
+          onClick={play}
+        >
+          {playing && index < last ? <Pause /> : <Play />}
+        </button>
+        <button aria-label="Mốc sau" disabled={index === last} onClick={() => move(index + 1)}>
+          <SkipForward />
+        </button>
+      </div>
+      <div className="timeline-track">
+        <input
+          type="range"
+          aria-label="Tua timeline"
+          min={0}
+          max={last}
+          disabled={!last}
+          value={index}
+          onChange={(e) => move(Number(e.target.value))}
+          style={{
+            background: "linear-gradient(to right, var(--accent) " + (100 * index) / (last || 1) + "%, #34475d 0)",
+          }}
+        />
+        {timeline.slots.map((item, i) => {
+          const label = localTime(item.slot_time);
+          const status =
+            item.data_status === "OK"
+              ? "Đã công bố"
+              : item.data_status === "PARTIAL"
+                ? "Một phần"
+                : "Thiếu dữ liệu";
+          return (
+            <button
+              key={item.slot_time}
+              title={label + " · " + status}
+              aria-label={"Tới " + label + " · " + status}
+              aria-pressed={i === index}
+              onClick={() => move(i)}
+              className={"tick " + item.data_status}
+              style={{ left: (100 * i) / (last || 1) + "%" }}
+            >
+              {i === index || (Math.abs(i - index) >= step && (i === last || (i % step === 0 && last - i >= step)))
+                ? label.slice(0, 5)
+                : ""}
+            </button>
+          );
+        })}
+      </div>
+      <select aria-label="Tốc độ phát" value={delay} onChange={(e) => setDelay(Number(e.target.value))}>
+        <option value={4000}>0,5×</option>
+        <option value={2000}>1×</option>
+        <option value={1000}>2×</option>
+      </select>
+    </section>
+  );
 }
