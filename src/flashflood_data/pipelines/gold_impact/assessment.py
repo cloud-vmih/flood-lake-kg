@@ -2,6 +2,8 @@
 
 import json
 
+from flashflood_data.live.threshold_policy import PDIR_DECISION_POLICY
+
 ASSESSMENT = "gold.basin_flood_assessment"
 DECISION_FIELDS = (
     "assessment_id", "basin_id", "basin_version", "target_time", "assessment_type", "window_hours",
@@ -22,8 +24,13 @@ def current_assessment(row, *, allow_experimental_routing=False):
     )
     priority = row["priority_level"]
     data_status = row["data_status"]
+    policy_id = classification.get("policy_id")
+    known_policy = policy_id == "scs-cn-policy-a-v1" or (
+        policy_id == PDIR_DECISION_POLICY and validation == "experimental"
+        and classification.get("reference_set_id") and classification.get("graph_version")
+    )
     available = (
-        classification.get("policy_id") == "scs-cn-policy-a-v1"
+        known_policy
         and row["threshold_version"] is not None
         and validation in {"validated", "experimental"}
         and row["quality_status"] in {"passed", "warning"}

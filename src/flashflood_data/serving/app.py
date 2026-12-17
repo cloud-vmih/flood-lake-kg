@@ -14,7 +14,9 @@ from flashflood_data.serving.events import router as event_router
 from flashflood_data.serving.impact.api import Repository, router
 from flashflood_data.serving.impact.explain import router as explain_router
 from flashflood_data.serving.impact.repository import ReleaseRepository, UnknownRelease
+from flashflood_data.serving.inventory import router as inventory_router
 from flashflood_data.serving.live.grid import router as grid_router
+from flashflood_data.serving.live.threshold_trial import router as live_trial_router
 from flashflood_data.serving.replay.api import router as replay_router
 from flashflood_data.serving.routing.dashboard import router as routing_router
 from flashflood_data.serving.trino import ServingUnavailable, TrinoReader
@@ -89,8 +91,10 @@ def create_app(reader: TrinoReader | None = None) -> FastAPI:
     app.include_router(replay_router)
     app.include_router(routing_router)
     app.include_router(grid_router)
+    app.include_router(live_trial_router)
     app.include_router(event_router)
     app.include_router(explain_router)
+    app.include_router(inventory_router)
     return app
 
 

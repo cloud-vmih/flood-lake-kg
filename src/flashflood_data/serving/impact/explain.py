@@ -11,6 +11,7 @@ from pydantic import AwareDatetime
 
 from flashflood_data.serving.impact.api import BasinId, Identifier, Repository
 from flashflood_data.serving.trino import ServingUnavailable, sql_text
+from flashflood_data.shared.graph_identity import identifier
 
 router = APIRouter(prefix="/api/v1/impact")
 _ROAD = "gold.road_segment_impact"
@@ -25,6 +26,9 @@ MATCH (root:BasinNode {graph_version:$version,basin_id:$basin})
 _NEARBY = """
 MATCH p=(root)-[r:LOCATED_IN|INTERSECTS|AFFECTS|EVENT_LOCATION_REF]-(n:KG_NODE)
 WHERE n.graph_version=$version AND r.graph_version=$version
+  AND ($roads IS NULL OR (n:RoadEdgeNode AND n.road_edge_id IN $roads AND type(r) = 'INTERSECTS'))
+"""
+_RELATION_RESULT = """
 RETURN { id: root.node_id, key: root.business_key, kind: root.node_type } AS root,
        { id: n.node_id, key: n.business_key, kind: n.node_type,
          label: coalesce(n.display_name,n.business_key), version: n.business_version } AS node,
@@ -35,14 +39,14 @@ ORDER BY node.kind, node.key LIMIT 80
 """
 
 
-def graph_neighbours(driver, release, basin_id, mode, hops):
+def graph_neighbours(driver, release, basin_id, mode, hops, roads=None):
     if driver is None:
         return {"status": "UNAVAILABLE", "graph_version": release.graph_version, "rows": []}
     traversal = {
         "upstream": f"(root)<-[:FLOWS_TO*1..{hops}]-(n:BasinNode)",
         "downstream": f"(root)-[:FLOWS_TO*1..{hops}]->(n:BasinNode)",
     }
-    query = _NEARBY if mode == "nearby" else f"""
+    query = _NEARBY + _RELATION_RESULT if mode == "nearby" else f"""
         MATCH p={traversal[mode]}
         WHERE all(x IN nodes(p) WHERE x.graph_version=$version)
           AND all(r IN relationships(p) WHERE r.graph_version=$version)
@@ -56,7 +60,7 @@ def graph_neighbours(driver, release, basin_id, mode, hops):
     """
     try:
         rows, _, _ = driver.execute_query(
-            Cypher(_ROOT + query, timeout=6), version=release.graph_version, basin=basin_id,
+            Cypher(_ROOT + query, timeout=6), version=release.graph_version, basin=basin_id, roads=roads,
             routing_=RoutingControl.READ,
         )
         if not rows:
@@ -69,6 +73,40 @@ def graph_neighbours(driver, release, basin_id, mode, hops):
     except (DriverError, Neo4jError):
         return {"status": "UNAVAILABLE", "graph_version": release.graph_version, "rows": []}
     return {"status": "OK", "graph_version": release.graph_version, "rows": [row.data() for row in rows]}
+
+
+@router.get("/route-graph")
+def route_sample_graph(request: Request, repository: Repository, release_id: Identifier,
+                       target_time: AwareDatetime,
+                       road_edge_ids: Annotated[list[Identifier], Query(min_length=1, max_length=12)]):
+    release = repository.get(release_id)
+    target = release.target(target_time)
+    driver = getattr(request.app.state, "kg_driver", None)
+    graph = {"status": "UNAVAILABLE", "graph_version": release.graph_version, "rows": []}
+    if driver is not None:
+        try:
+            node_ids = [identifier("RoadEdgeNode", edge, release.road_version) for edge in road_edge_ids]
+            rows, _, _ = driver.execute_query(Cypher("""
+                MATCH (g:KG_GRAPH_VERSION {graph_version:$version,status:'READY'})
+                UNWIND $roads AS id
+                MATCH (n:KG_NODE {graph_version:$version,node_id:id})
+                MATCH (n)-[r:INTERSECTS {graph_version:$version}]-(root:BasinNode {graph_version:$version})
+            """ + _RELATION_RESULT, timeout=6), version=release.graph_version,
+                roads=node_ids, routing_=RoutingControl.READ)
+            graph.update(status="OK", rows=[row.data() for row in rows])
+        except (DriverError, Neo4jError):
+            pass
+    return {"release_id": release.release_id, "target_time": target.isoformat(), "graph": graph}
+
+
+@router.get("/basins/{basin_id}/route-graph")
+def route_graph(request: Request, repository: Repository, basin_id: BasinId, release_id: Identifier,
+                target_time: AwareDatetime, road_edge_ids: Annotated[list[Identifier], Query(min_length=1, max_length=12)]):
+    release = repository.get(release_id)
+    target = release.target(target_time)
+    graph = graph_neighbours(getattr(request.app.state, "kg_driver", None), release, basin_id,
+                             "nearby", 1, road_edge_ids)
+    return {"release_id": release.release_id, "target_time": target.isoformat(), "graph": graph}
 
 
 def road_overlay(repository, release, target, basin_id):

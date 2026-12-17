@@ -32,7 +32,7 @@
 }
 .route-stop {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: end;
   gap: 9px;
   position: relative;
@@ -203,3 +203,9 @@
 .candidate-picker li button:last-child {
   color: #ffd27e;
 }
+.route-stop-name { display: grid; gap: 4px; min-width: 0; align-self: center; }
+.route-stop-name small { color: #a9c4d2; }
+.route-stop-name strong { overflow-wrap: anywhere; font-size: 13px; }
+.route-evidence { border: 1px solid #294557; padding: 8px; border-radius: 7px; }
+.route-evidence summary { cursor: pointer; color: #a8e7f7; }
+.route-evidence label { display: block; margin-top: 8px; }

@@ -6,9 +6,10 @@ export interface GridWeather {
   unavailable?: boolean;
   loading?: boolean;
   silver_unavailable?: boolean;
+  assessmentRevision?: string | null;
   sources: Array<{
     status: "PROVISIONAL" | "SILVER";
-    source: "gsmap_now" | "pdir_now" | "gfs_surface" | "ifs_precip";
+    source: "gsmap_now" | "pdir_now" | "gfs_surface" | "ifs_precip" | "gsmap_standard" | "era5_rain" | "era5_runoff";
     event_id: string;
     available_at?: string | null;
     expires_at?: string | null;
@@ -27,8 +28,9 @@ export function useLiveWeather(
   basin: string,
   active: boolean,
   refreshRelease: () => void,
+  historyAt = "",
 ): GridWeather | null {
-  const [state, update] = useState<{ scope: string; basin: string; data: GridWeather } | null>(null);
+  const [state, update] = useState<{ scope: string; basin: string; historyAt: string; data: GridWeather } | null>(null);
   // Re-filter at the source deadline even if the SSE connection goes quiet.
   const [, tick] = useState(0);
   const now = Date.now();
@@ -45,12 +47,13 @@ export function useLiveWeather(
     return () => window.clearTimeout(timer);
   }, [active, deadline]);
   const [revision, refreshWeather] = useState(0);
+  const [assessment, setAssessment] = useState<{ scope: string; revision: string | null } | null>(null);
   const refresh = useRef(refreshRelease);
   const seenRelease = useRef("");
   refresh.current = refreshRelease;
 
   useEffect(() => {
-    if (!active) {
+    if (!active || historyAt) {
       update(null);
       return;
     }
@@ -61,6 +64,10 @@ export function useLiveWeather(
     events.addEventListener("provisional.updated", () => {
       if (!initial) refreshWeather((value) => value + 1);
       initial = false;
+    });
+    events.addEventListener("live_assessment.updated", (event) => {
+      const update = JSON.parse((event as MessageEvent<string>).data);
+      if (update.scope_id === scope) setAssessment({ scope, revision: update.revision });
     });
     events.addEventListener("release.published", (event) => {
       const value = JSON.parse((event as MessageEvent<string>).data) as {
@@ -80,7 +87,7 @@ export function useLiveWeather(
       refresh.current();
     });
     return () => events.close();
-  }, [active, scope]);
+  }, [active, scope, historyAt]);
 
   useEffect(() => {
     if (!active) return;
@@ -88,23 +95,26 @@ export function useLiveWeather(
     let current: AbortController | undefined;
     let stopped = false;
     if (basin) query.set("basin_id", basin);
+    if (historyAt) query.set("target_time", historyAt);
 
     async function read() {
       current?.abort();
       const controller = new AbortController();
       current = controller;
       try {
-        const response = await fetch("/api/v1/live/grid?" + query, { signal: controller.signal });
+        const response = await fetch("/api/v1/live/grid" + (historyAt ? "/history?" : "?") + query,
+                                     { signal: controller.signal });
         if (!response.ok) throw new Error("Weather unavailable");
         const data = (await response.json()) as GridWeather;
         if (!Array.isArray(data.sources) || !Array.isArray(data.basin_ids))
           throw new Error("Invalid weather response");
-        if (!stopped && !controller.signal.aborted) update({ scope, basin, data });
+        if (!stopped && !controller.signal.aborted) update({ scope, basin, historyAt, data });
       } catch {
         if (!stopped && !controller.signal.aborted)
           update((previous) => ({
             scope,
             basin,
+            historyAt,
             data: {
               basin_ids: previous?.scope === scope ? previous.data.basin_ids : [],
               sources: [],
@@ -115,21 +125,22 @@ export function useLiveWeather(
     }
 
     void read();
-    const timer = window.setInterval(() => void read(), 30_000);
+    const timer = historyAt ? undefined : window.setInterval(() => void read(), 30_000);
     return () => {
       stopped = true;
       current?.abort();
       window.clearInterval(timer);
     };
-  }, [active, scope, basin, revision]);
+  }, [active, scope, basin, revision, historyAt]);
 
   if (!active || state?.scope !== scope) return null;
-  if (state.basin !== basin) return { basin_ids: state.data.basin_ids, sources: [], loading: true };
+  if (state.basin !== basin || state.historyAt !== historyAt)
+    return { basin_ids: state.data.basin_ids, sources: [], loading: true };
   const expired: string[] = [];
   const sources = state.data.sources.filter((source) => {
     if (source.status !== "PROVISIONAL" || !source.expires_at || Date.parse(source.expires_at) > now) return true;
     expired.push(source.source);
     return false;
   });
-  return { ...state.data, sources, expired };
+  return { ...state.data, sources, expired, assessmentRevision: assessment?.scope === scope ? assessment.revision : null };
 }

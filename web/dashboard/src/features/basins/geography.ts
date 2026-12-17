@@ -2,7 +2,28 @@ import type { Feature, Point, Position } from "geojson";
 import type { BasinGeometry } from "../../api/client";
 import { useEffect, useState } from "react";
 
-export type Place = Feature<Point, { name: string; rank: number; code: string }>;
+export type Place = Feature<Point, { name: string; rank: number; code: string; district?: boolean }>;
+
+export function useDistrictPlaces(active: boolean) {
+  const [labels, setLabels] = useState<Place[]>([]);
+  useEffect(() => {
+    if (!active || labels.length) return;
+    const controller = new AbortController();
+    fetch("/geography/districts.geojson", { signal: controller.signal })
+      .then((response) => response.json())
+      .then(({ features }) => {
+        if (!controller.signal.aborted) setLabels(features.map(({ properties }: {
+          properties: { name: string; label: Position };
+        }): Place => ({
+          type: "Feature", geometry: { type: "Point", coordinates: properties.label },
+          properties: { name: properties.name, code: properties.name, rank: 1, district: true },
+        })));
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [active, labels.length]);
+  return labels;
+}
 
 export function usePlaces() {
   const [places, setPlaces] = useState<Place[]>([]);
@@ -36,13 +57,14 @@ export function within([x, y]: Position, feature: BasinGeometry["features"][numb
   }
   return polygons.some(([outer, ...holes]) => inside(outer) && !holes.some(inside));
 }
-export type Focus = { point?: Position; basin?: string };
+export type Focus = { point?: Position; basin?: string; routePointId?: string };
 export const referenceLayers = {
   relief: "Địa hình",
   places: "Địa danh",
   rivers: "Sông",
   roads: "Đường giao thông",
   communes: "Địa giới xã",
+  districts: "Địa giới huyện (2020)",
   basins: "Ranh giới lưu vực",
 };
 export type ReferenceKey = keyof typeof referenceLayers;

@@ -330,10 +330,10 @@ Job mới đã bổ sung 96 cửa sổ GFS vào Bronze và Silver. Lô GFS đầ
 144/144 cửa sổ và có 25.329 giá trị trong 25.776 dòng basin. Lô PDIR‑Now đầu
 đủ 144/144 cửa sổ từ lượt nạp trước và được bỏ qua. Backfill vẫn đang chạy.
 
-Đợt 26–27/07/2025 được giữ riêng để kiểm thử. Lượt đối chiếu offline có
-7.995/8.592 cặp basin–giờ đủ cả mưa dư PDIR‑Now và runoff GFS cho cửa sổ 3 giờ.
-Bộ ngưỡng Live chưa được công bố vì tập hiệu chỉnh còn thiếu độ phủ và số đợt
-mưa đạt điều kiện. [Quy trình hiệu chỉnh GFS](docs/calibration/gfs-runoff-live.md).
+Đợt 26–28/07/2025 được dùng làm ca đối chiếu phương pháp. Bộ ngưỡng
+PDIR‑Now thử nghiệm đã công bố vào `gold.basin_scs_cn_reference` cho tháng
+6–9. P99 mưa có ở 179 lưu vực, P95 mưa dư SCS–CN có ở 107 lưu vực.
+[Hồ sơ và giới hạn kiểm chứng](docs/calibration/son-la-live-method-20261217.md).
 
 ### Dashboard Live và Historical Replay
 
@@ -350,6 +350,11 @@ chờ nghiệm thu với Gold Live. [Kết quả pilot](docs/adaptive_streaming_
 Luồng Live cho GFS, PDIR‑Now và GSMaP NOW dùng chung Kafka và Redis. Web
 hiển thị mưa và runoff tạm tính theo basin, còn Airflow nhận file đã cắt AOI
 để ghi Iceberg. [Bật và kiểm tra luồng](docs/runbooks/live_grid_weather.md).
+
+Lớp **Nguy cơ thử nghiệm** vẽ kết quả PDIR‑Now theo một revision Redis
+cho toàn bộ Sơn La. `gold_live_pdir_assessment` công bố cùng bộ đánh giá
+vào Gold khi bật cấu hình, ghim graph cho Impact và định tuyến.
+[Cách xem mô phỏng 26–28/07/2025](docs/runbooks/live_grid_weather.md).
 
 Dashboard v2 có tổng quan theo cửa sổ 1/3/6 giờ, bản đồ chuyên đề, chi tiết
 lưu vực, giải thích phơi nhiễm qua KG, so sánh tuyến và hồ sơ sự kiện. API

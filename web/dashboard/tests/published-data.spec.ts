@@ -41,9 +41,12 @@ test("reads the published Sơn La replay, graph, route and event in the browser"
   await expect(page.getByRole("checkbox", { name: "Sông", exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "So sánh tuyến", exact: true }).click();
-  await page.getByRole("combobox", { name: /Điểm đi/ }).selectOption({ label: "Xốp Cộp" }, { timeout: 45_000 });
-  await page.getByRole("combobox", { name: /Điểm đến/ })
-    .selectOption({ label: "Bệnh viện Đa khoa khu vực Phù Yên" }, { timeout: 45_000 });
+  for (const [side, name] of [["đi", "Xốp Cộp"], ["đến", "Bệnh viện Đa khoa khu vực Phù Yên"]]) {
+    await page.getByRole("button", { name: `Chọn điểm ${side} trên bản đồ` }).click({ timeout: 45_000 });
+    await page.getByRole("searchbox", { name: "Tìm lưu vực hoặc địa danh" }).fill(name);
+    await page.getByRole("button", { name, exact: true }).first().click();
+    await page.getByRole("button", { name: `Chọn trên bản đồ ${name}`, exact: true }).click();
+  }
   await page.getByRole("button", { name: "Tìm tuyến", exact: true }).click();
   await expect(page.getByText("Tuyến ngắn nhất để đối chứng")).toBeVisible({ timeout: 115_000 });
   await expect(page.getByText("Tuyến chính", { exact: true })).toBeVisible();

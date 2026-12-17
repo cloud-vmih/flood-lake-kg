@@ -1,5 +1,6 @@
 """Plan, compute and publish immutable Gold Impact releases."""
 
+import os
 from datetime import UTC, datetime
 
 from airflow.sdk import Asset, dag, get_current_context, task
@@ -20,6 +21,7 @@ GRAPH_UPDATED = Asset(name="kg_graph_updated", uri="neo4j://flood_lakehouse/kg/g
 RELEASE_PUBLISHED = Asset(
     name="impact_release_published", uri="iceberg://flood_lakehouse/gold/impact_release_published",
 )
+_CONFIG = load_impact_config(ProjectPaths.discover().root)
 
 
 def impact_schedule(config):
@@ -28,7 +30,7 @@ def impact_schedule(config):
             timetable=CronTriggerTimetable(f"*/{config.reconcile_minutes} * * * *", timezone="UTC"),
             assets=ASSESSMENT_UPDATED | ROAD_STATUS_UPDATED | GRAPH_UPDATED,
         )
-    return None
+    return ASSESSMENT_UPDATED if os.getenv("LIVE_PDIR_GOLD_ENABLED") == "true" else None
 
 
 @task(retries=2, retry_exponential_backoff=True)
@@ -42,15 +44,20 @@ def plan_impact():
         requests = [ImpactRequest.model_validate(run.conf or {})]
     else:
         events = context.get("triggering_asset_events") or {}
-        changed_targets = {
-            item["target_time"] for entries in events.values() for event in entries
-            for item in (event.extra or {}).get("sets", ())
+        sets = [
+            item for entries in events.values() for event in entries for item in (event.extra or {}).get("sets", ())
             if item.get("run_mode") == "operational" and item.get("is_full_scope")
             and item.get("window_hours", 3) == 3
-        }
+            and (_CONFIG.enable_operational_schedule or item.get("graph_version"))
+        ]
+        # Reconcile the most recent event per target and keep PDIR's exact graph and basin set.
+        changed = {item["target_time"]: item for item in sets}
         as_of = datetime.now(UTC)
-        requests = [ImpactRequest(target_time=target, as_of_time=as_of)
-                    for target in sorted(changed_targets)]
+        requests = [ImpactRequest(
+            target_time=target, as_of_time=as_of,
+            **({"assessment_set_id": item["assessment_set_id"], "graph_version": item["graph_version"]}
+               if item.get("graph_version") else {}),
+        ) for target, item in sorted(changed.items())]
         # Timer and graph/road events also reconcile the latest target and evidence expiry.
         event_uris = {getattr(asset, "uri", asset) for asset in events}
         if not events or event_uris & {ROAD_STATUS_UPDATED.uri, GRAPH_UPDATED.uri}:
@@ -95,7 +102,7 @@ def publish_release(committed):
 @dag(
     dag_id=JOB,
     description="Publish KG-backed multi-basin impacts and road accessibility",
-    schedule=impact_schedule(load_impact_config(ProjectPaths.discover().root)),
+    schedule=impact_schedule(_CONFIG),
     start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,

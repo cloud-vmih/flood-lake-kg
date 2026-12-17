@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Crosshair, Layers, LocateFixed, MapPin, Search, X } from "lucide-react";
-import type { BasinGeometry } from "../../api/client";
+import type { BasinGeometry, RoutingPoint } from "../../api/client";
 import { folddiacritics, referenceLayers, within, type Focus, type Place, type ReferenceKey } from "./geography";
 import { sourceNames, type Facilities } from "./mapData";
 import { mapMetrics, type Metric } from "./Overview";
@@ -20,7 +20,9 @@ export function MapTools({
   setReference,
   published,
   facilities,
+  routingPoints,
   live,
+  historical,
   rainSource,
   setRainSource,
   horizon,
@@ -40,7 +42,9 @@ export function MapTools({
   setReference: (keys: ReferenceKey[]) => void;
   published: boolean;
   facilities?: Facilities["features"];
+  routingPoints?: RoutingPoint[];
   live: boolean;
+  historical?: boolean;
   rainSource: string;
   setRainSource: (key: string) => void;
   horizon: number;
@@ -55,6 +59,10 @@ export function MapTools({
         ...options
           .filter((id) => id.includes(term))
           .map((id) => ({ name: "Lưu vực " + id, focus: { basin: id } as Focus })),
+        ...(routingPoints ?? [])
+          .filter((point) => point.coordinates && folddiacritics(point.name).includes(term))
+          .map((point) => ({ name: point.name,
+            focus: { point: point.coordinates, routePointId: point.access_point_id } as Focus })),
         ...(facilities ?? [])
           .filter((f) => f.properties.name && folddiacritics(f.properties.name).includes(term))
           .map((f) => ({ name: f.properties.name!, focus: { point: f.properties.center } as Focus })),
@@ -159,14 +167,15 @@ export function MapTools({
       </div>
       {live && metric === "rainfall_mm" && (
         <select aria-label="Nguồn mưa" value={rainSource} onChange={(e) => setRainSource(e.target.value)}>
-          {["rain", "gsmap_now", "pdir_now", "ifs_precip"].map((id) => (
+          {(historical ? ["rain", "gsmap_standard", "era5_rain", "gsmap_now", "pdir_now", "ifs_precip"]
+            : ["rain", "gsmap_now", "pdir_now", "ifs_precip"]).map((id) => (
             <option value={id} key={id}>
               {sourceNames[id]}
             </option>
           ))}
         </select>
       )}
-      {live && (metric === "runoff_mm" || (metric === "rainfall_mm" && rainSource === "ifs_precip")) && (
+      {live && !historical && (metric === "runoff_mm" || (metric === "rainfall_mm" && rainSource === "ifs_precip")) && (
         <select
           aria-label="Mốc dự báo bản đồ"
           value={horizon}

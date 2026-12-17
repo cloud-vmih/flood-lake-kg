@@ -234,7 +234,7 @@ def study_path(root: Path, relative_dir: str) -> Path:
     directory = Path(relative_dir)
     resolved = (root / directory).resolve()
     if directory.is_absolute() or not resolved.is_relative_to(root.resolve()):
-        raise ValueError("seasonal artifact_dir must be relative to the project root")
+        raise ValueError("reference artifact_dir must be relative to the project root")
     return resolved
 
 

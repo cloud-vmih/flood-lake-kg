@@ -1,15 +1,15 @@
 """Project audited Silver rows to versioned Neo4j nodes, relationships and evidence."""
 
-import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cache
-from hashlib import sha256
 
 from pyproj import Transformer
 from shapely import STRtree, from_wkb, union_all
 from shapely.ops import transform
+
+from flashflood_data.shared.graph_identity import canonical, identifier
 
 MAPPING_VERSION = "sonla-kg-v3"
 _METRIC_CRS = "EPSG:32648"
@@ -27,14 +27,6 @@ RELATION_TYPES = {
     "EVENT_LOCATION_REF": {("FloodEventNode", "BasinNode")},
     "MENTIONS": {("SourceDocumentNode", "FloodEventNode")},
 }
-
-
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str, allow_nan=False)
-
-
-def identifier(*parts):
-    return sha256(canonical(parts).encode()).hexdigest()
 
 
 def _properties(row, fields):

@@ -1,11 +1,17 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 const release_id = "route-history";
 const times = ["2025-07-26T19:00:00Z", "2025-07-26T20:00:00Z"];
 const basin_id = "4120068000";
 const url = "?release=" + release_id + "&target=" + encodeURIComponent(times[0]);
 
+async function choosePoint(page: Page, side: "đi" | "đến", name: string) {
+  await page.getByRole("button", { name: `Chọn điểm ${side} trên bản đồ` }).click();
+  await page.getByRole("button", { name: `Chọn trên bản đồ ${name}`, exact: true }).click();
+}
+
 test.beforeEach(async ({ page }) => {
+  await page.route("**/geography/route-candidates.json", (route) => route.fulfill({ json: { candidates: [] } }));
   await page.route("**/api/v1/impact/releases/" + release_id, (route) =>
     route.fulfill({
       json: {
@@ -98,8 +104,8 @@ test("recalculates a submitted pair at the next hour with the selected policy", 
     });
   });
   await page.goto("/routing" + url);
-  await page.getByRole("combobox", { name: /Điểm đi/ }).selectOption("a");
-  await page.getByRole("combobox", { name: /Điểm đến/ }).selectOption("b");
+  await choosePoint(page, "đi", "Bản A");
+  await choosePoint(page, "đến", "Trạm B");
   await page.getByLabel("Chính sách tuyến ứng viên").selectOption("strict");
   await page.getByLabel("Kiểm tra các mốc tiếp theo").selectOption("1");
   await page.getByRole("button", { name: "Tìm tuyến" }).click();
@@ -115,7 +121,7 @@ test("recalculates a submitted pair at the next hour with the selected policy", 
     .getByRole("button", { name: "Chọn điểm đi trên bản đồ" });
   await pick.click();
   await expect(pick).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("combobox", { name: /Điểm đi/ }).selectOption("");
+  await page.getByRole("button", { name: "Xóa điểm đi" }).click();
   await expect(pick).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByText(/970 m/)).toHaveCount(0);
 });
@@ -189,7 +195,7 @@ test("map pins coexist with existing places and report a failed road match", asy
   });
   await page.goto("/routing" + url);
   const panel = page.getByRole("region", { name: "Định tuyến theo mốc hiện tại" });
-  await panel.getByRole("combobox", { name: /Điểm đi/ }).selectOption("a");
+  await choosePoint(page, "đi", "Bản A");
   const map = page.locator(".maplibregl-canvas");
   await map.waitFor();
   await panel.getByRole("button", { name: "Chọn điểm đến trên bản đồ" }).click();
@@ -236,10 +242,8 @@ test("supplemental place is submitted as a simulation pin, never as a release ID
     return route.fulfill({ json: { ...params, status: "NO_VERIFIED_ROUTE" } });
   });
   await page.goto("/routing" + url);
-  await page.getByRole("combobox", { name: /Điểm đến/ }).selectOption("b");
-  await page.getByRole("button", { name: /Tìm thêm bản/ }).click();
-  await page.getByRole("searchbox", { name: "Tìm địa danh bổ sung" }).fill("ngoc chien");
-  await page.getByRole("button", { name: "Chọn Bản Thử làm điểm đi" }).click();
+  await choosePoint(page, "đến", "Bệnh viện");
+  await choosePoint(page, "đi", "Bản Thử · Xã Ngọc Chiến");
   await page.getByRole("button", { name: "Tìm tuyến" }).click();
   await expect(page.getByText(/Chưa tìm thấy tuyến đủ dữ liệu/)).toBeVisible();
 });

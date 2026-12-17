@@ -42,3 +42,7 @@ Route candidates for simulation
 GeoNames, https://download.geonames.org/export/dump/VN.zip, CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
 © OpenStreetMap contributors via Geofabrik, https://www.openstreetmap.org/copyright, ODbL 1.0
 Named features filtered to the province, deduplicated and matched to the car graph for preview. Locations and entrances are unverified.
+Historical districts — geoBoundaries gbOpen VNM ADM2, boundary year 2020.
+Sources: OCHA ROAP and Government of Viet Nam. CC BY 3.0 IGO.
+Filtered to the Sơn La districts with Vietnamese names and label positions.
+https://www.geoboundaries.org/api/current/gbOpen/VNM/ADM2/

@@ -14,3 +14,22 @@ export function basinPriority(row: { priority_level?: string | null; data_status
   if (row.data_status === "OK" && row.priority_level === "NOT_FLAGGED") return "NOT_FLAGGED";
   return "UNKNOWN";
 }
+
+export const trialLevels = {
+  PRIORITY_REVIEW: levels.PRIORITY_REVIEW,
+  MONITOR: levels.MONITOR,
+  NOT_FLAGGED: levels.NOT_FLAGGED,
+  UNCLASSIFIED: { label: "Chưa phân loại", color: "#ad91d1" },
+  NO_DATA: levels.UNKNOWN,
+  OUT_OF_SEASON: { label: "Chưa có ngưỡng áp dụng", color: "#546374" },
+};
+
+export function mapPriority(row: { trial_level?: string; priority_level?: string | null; data_status?: string | null }) {
+  const trial = row.trial_level as keyof typeof trialLevels | undefined;
+  return trial && Object.hasOwn(trialLevels, trial) ? trial : basinPriority(row);
+}
+
+export function mapPriorityLabel(row: Parameters<typeof mapPriority>[0]) {
+  const key = mapPriority(row);
+  return key === "UNKNOWN" ? levels.UNKNOWN.label : trialLevels[key].label;
+}

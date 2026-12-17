@@ -1,7 +1,7 @@
-import { CandidatePicker } from "./CandidatePicker";
+import { RouteGraph } from "./RouteGraph";
 import { MapPin, Route, X } from "lucide-react";
 import "./routing.css";
-import type { ReleaseTarget, RoutePath, RoutingPoint } from "../../api/client";
+import type { ReleaseTarget, RoutePath } from "../../api/client";
 import type { useRouting } from "./useRouting";
 
 const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
@@ -87,27 +87,6 @@ function RouteSummary({
   );
 }
 
-function pointGroups(points: RoutingPoint[]) {
-  const labels: Record<string, string> = {
-    settlement: "Khu dân cư",
-    healthcare: "Cơ sở y tế",
-    civic_support: "Công trình công cộng",
-    shelter: "Điểm trú theo nguồn",
-    education: "Giáo dục",
-    power_infrastructure: "Hạ tầng điện",
-    emergency_response: "Ứng cứu",
-  };
-  const groups = new Map<string, RoutingPoint[]>();
-  for (const item of points) {
-    const label = item.is_verified_evacuation_site
-      ? "Điểm sơ tán đã xác minh"
-      : labels[item.facility_type || item.point_type] || "Công trình khác";
-    if (!groups.has(label)) groups.set(label, []);
-    groups.get(label)!.push(item);
-  }
-  return [...groups];
-}
-
 export function RoutingPanel({
   target,
   routing,
@@ -157,7 +136,6 @@ export function RoutingPanel({
         >
           {(["origin", "destination"] as const).map((side) => {
             const from = side === "origin";
-            const points = from ? origins : destinations;
             const point = from ? origin : destination;
             const label = from ? "Điểm đi" : "Điểm đến";
             const picking = pickSide === side;
@@ -165,28 +143,9 @@ export function RoutingPanel({
             return (
               <div key={side} className="route-stop">
                 <span className={"route-field-mark route-field-" + side}>{from ? "A" : "B"}</span>
-                <label>
-                  {label}
-                  <select
-                    disabled={loadingPoints}
-                    value={point?.access_point_id ?? ""}
-                    onChange={(event) => changePoint(side, event.target.value)}
-                  >
-                    <option value="">{from ? "Chọn điểm đi" : "Chọn điểm đến"}</option>
-                    {point?.point_type === "pin" && <option value={point.access_point_id}>{point.name}</option>}
-                    {pointGroups(points).map(([group, items]) => (
-                      <optgroup label={group} key={group}>
-                        {items.map((item) => (
-                          <option key={item.access_point_id} value={item.access_point_id}>
-                            {item.name}
-                            {item.catalog_id ? " · Bổ sung" : ""}
-                            {!from && item.is_verified_evacuation_site ? " · Đã xác minh" : ""}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
-                </label>
+                <div className="route-stop-name"><small>{label}</small>
+                  <strong>{point?.name ?? "Chọn trên bản đồ"}</strong>
+                </div>
                 <button
                   type="button"
                   title={action}
@@ -197,16 +156,15 @@ export function RoutingPanel({
                 >
                   {picking ? <X size={17} /> : <MapPin size={17} />}
                 </button>
+                {point && <button type="button" aria-label={"Xóa " + label.toLowerCase()}
+                                  onClick={() => changePoint(side, "")}><X size={16} /></button>}
               </div>
             );
           })}
-          {!origins.some((point) => point.from_settlement_catalog) && (
-            <CandidatePicker choose={changePoint} existing={[...origins, ...destinations]} />
-          )}
           <p className="muted" role="status">
             {pickSide
               ? "Phóng to và bấm lên một đoạn đường hoặc chọn chấm có sẵn. Ưu tiên đoạn cách xa giao lộ."
-              : "Bấm nút ghim cạnh A hoặc B để chọn vị trí bất kỳ trên bản đồ."}
+              : "Chấm xanh là khu dân cư, chấm vàng là công trình. Bấm ghim A hoặc B để chọn trên bản đồ."}
           </p>
           {result?.pins && Object.keys(result.pins).length > 0 && (
             <p className="muted">
@@ -287,6 +245,7 @@ export function RoutingPanel({
           {result?.risk_aware && (
             <RouteSummary route={result.risk_aware} label="Tuyến chính" kind="main" routing={routing} />
           )}
+          {result && <RouteGraph result={result} />}
           {result?.baseline && (
             <RouteSummary
               route={result.baseline}

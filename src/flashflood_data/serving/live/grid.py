@@ -3,18 +3,19 @@
 import asyncio
 import json
 import logging
+import os
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from redis.exceptions import RedisError
 from starlette.concurrency import run_in_threadpool
 
-from flashflood_data.live.grid_cache import SOURCES, latest_key
+from flashflood_data.live.grid_cache import SOURCES, latest_key, trial_key
 from flashflood_data.serving.impact.repository import UnknownRelease
 from flashflood_data.serving.trino import ServingUnavailable, sql_text, weather_snapshot
 
@@ -27,6 +28,12 @@ _SERIES = {
     "pdir_now": ("pdir_now", "pdir_now_hourly", "precipitation"),
     "gfs_surface": ("gfs_surface", "noaa_gfs_surface_flux", "surface_runoff"),
     "ifs_precip": ("ifs_openmeteo", "ecmwf_ifs", "precipitation"),
+}
+_ARCHIVE = {
+    **_SERIES,
+    "gsmap_standard": ("gsmap", "gauge_standard_v8", "precipitation"),
+    "era5_rain": ("era5_land", "reanalysis-era5-land", "precipitation"),
+    "era5_runoff": ("era5_land", "reanalysis-era5-land", "surface_runoff"),
 }
 
 
@@ -76,7 +83,7 @@ async def _current(state, scope):
             if not item.get("expires_at") or datetime.fromisoformat(item["expires_at"]) > now}
 
 
-def _silver(repository, scope):
+def _silver(repository, scope, target=None):
     """Load the bounded window once, keeping ranks and measurements independent per basin."""
     context = repository.basin_scope(scope)
     by_basin = {row["basin_id"]: {} for row in context["rows"]}
@@ -84,28 +91,34 @@ def _silver(repository, scope):
     snapshot = weather_snapshot(repository.trino)
     if snapshot is None:
         return by_basin
-    conditions = " OR ".join(
-        "(source_id, source_product, variable) = (" + ", ".join(map(sql_text, _SERIES[source])) + ")"
-        for source in _SERIES
-    )
+    series = _ARCHIVE if target is not None else _SERIES
+    conditions = " OR ".join("(source_id, source_product, variable) = (" + ", ".join(map(sql_text, identity)) + ")"
+                             for identity in series.values())
+    time_filter = """valid_time BETWEEN current_timestamp - INTERVAL '24' HOUR
+        AND IF(source_id IN ('gfs_surface', 'ifs_openmeteo'), current_timestamp + INTERVAL '12' HOUR, current_timestamp)"""
+    if target is not None:
+        stamp = f"from_iso8601_timestamp({sql_text(target.isoformat())})"
+        time_filter = f"""valid_time = {stamp} AND window_end = {stamp}
+            AND window_start = date_add('hour', -1, window_end)
+            AND (model_run_time IS NULL OR (model_run_time <= window_start AND available_at <= window_start))"""
+    cycle_partition = "source_id, source_product, variable" if target else "basin_id, source_id, source_product, variable"
     rows = repository.trino.query(f"""
         WITH candidates AS (
             SELECT *, dense_rank() OVER (
-                PARTITION BY basin_id, source_id, source_product ORDER BY model_run_time DESC NULLS LAST
+                PARTITION BY {cycle_partition} ORDER BY model_run_time DESC NULLS LAST
             ) AS cycle_rank,
             row_number() OVER (
-                PARTITION BY basin_id, source_id, source_product, model_run_time, window_end
+                PARTITION BY basin_id, source_id, source_product, variable, model_run_time, window_end
                 ORDER BY available_at DESC, source_revision DESC, source_slice_id DESC
             ) AS revision_rank
             FROM lakehouse.silver.basin_weather_value FOR VERSION AS OF {snapshot}
             WHERE basin_version = {sql_text(basin_version)}
-              AND valid_time BETWEEN current_timestamp - INTERVAL '24' HOUR
-                  AND IF(source_id IN ('gfs_surface', 'ifs_openmeteo'), current_timestamp + INTERVAL '12' HOUR, current_timestamp)
+              AND {time_filter}
               AND available_at <= current_timestamp
               AND ({conditions})
         ), readings AS (
             SELECT *, row_number() OVER (
-                PARTITION BY basin_id, source_id, source_product ORDER BY window_end DESC
+                PARTITION BY basin_id, source_id, source_product, variable ORDER BY window_end DESC
             ) AS slot_rank
             FROM candidates WHERE revision_rank = 1 AND cycle_rank = 1
         )
@@ -115,7 +128,7 @@ def _silver(repository, scope):
         FROM readings WHERE slot_rank <= IF(source_id IN ('gfs_surface', 'ifs_openmeteo'), 12, 1)
         ORDER BY basin_id, source_id, window_end
     """, max_rows=26 * len(by_basin))
-    source_keys = {identity: key for key, identity in _SERIES.items()}
+    source_keys = {identity: key for key, identity in series.items()}
     for row in rows:
         if row["basin_id"] not in by_basin:
             continue
@@ -146,6 +159,35 @@ async def _silver_readings(state, scope):
         readings = await run_in_threadpool(_silver, state.repository, scope)
         state.grid_silver_cache = (scope, monotonic() + 30, readings)
         return readings
+
+
+async def _historical_readings(state, scope, target):
+    target = target.astimezone(UTC)
+    if target > datetime.now(UTC) or any((target.minute, target.second, target.microsecond)):
+        raise HTTPException(status_code=422, detail="Chọn giờ tròn đã qua.")
+    key = scope, target
+    if not hasattr(state, "grid_history_lock"):
+        state.grid_history_lock = asyncio.Lock()
+        state.grid_history_cache = {}
+    async with state.grid_history_lock:
+        cache = state.grid_history_cache
+        cached = cache.get(key)
+        if cached and monotonic() < cached[0]:
+            return cached[1]
+        readings = await run_in_threadpool(_silver, state.repository, scope, target)
+        if len(cache) >= 12:
+            cache.pop(next(iter(cache)))
+        cache[key] = monotonic() + 60, readings
+        return readings
+
+
+@router.get("/history")
+async def grid_history(request: Request, response: Response, scope_id: Scope,
+                       target_time: AwareDatetime, basin_id: Basin | None = None):
+    response.headers["Cache-Control"] = "no-store"
+    readings = await _historical_readings(request.app.state, scope_id, target_time)
+    return {"scope_id": scope_id, "basin_ids": sorted(readings),
+            "sources": list(readings.get(basin_id, {}).values())}
 
 
 @router.get("")
@@ -184,6 +226,8 @@ def _sse(name, payload):
 
 async def _watch(request, scope):
     seen = None
+    trial_revision = None
+    trial_enabled = os.getenv("DASHBOARD_LIVE_TRIAL_ENABLED", "false").lower() == "true"
     release_id = None
     checked_release = -5.0
     heartbeat = monotonic()
@@ -193,6 +237,16 @@ async def _watch(request, scope):
         if revisions != seen:
             seen = revisions
             yield _sse("provisional.updated", {"scope_id": scope, "revisions": revisions})
+        redis = getattr(request.app.state, "grid_redis", None)
+        if trial_enabled and redis is not None:
+            try:
+                revision = await asyncio.wait_for(redis.get(f"{trial_key(scope)}:revision"), timeout=1)
+            except (RedisError, TimeoutError):
+                pass
+            else:
+                if revision != trial_revision:
+                    trial_revision = revision
+                    yield _sse("live_assessment.updated", {"scope_id": scope, "revision": revision})
         now = monotonic()
         if now - checked_release >= 5:
             checked_release = now
@@ -254,11 +308,25 @@ def map_window(readings, source, target, *, now=None):
 @router.get("/map")
 async def grid_map(
     request: Request, response: Response, scope_id: Scope,
-    source: Literal["rain", "gsmap_now", "pdir_now", "gfs_surface", "ifs_precip"],
+    source: Literal["rain", "runoff", "gsmap_now", "pdir_now", "gfs_surface", "ifs_precip", "gsmap_standard", "era5_rain", "era5_runoff"],
     target_time: AwareDatetime | None = None,
+    historical: bool = False,
 ):
     response.headers["Cache-Control"] = "no-store"
     state = request.app.state
+    if historical:
+        if target_time is None:
+            raise HTTPException(status_code=422, detail="Thiếu giờ muốn xem.")
+        readings = await _historical_readings(state, scope_id, target_time)
+        sources = {
+            "rain": ("gsmap_standard", "era5_rain", "gsmap_now", "pdir_now"),
+            "runoff": ("era5_runoff", "gfs_surface"),
+        }.get(source, (source,))
+        for product in sources:
+            selected = map_window(readings, product, target_time)
+            if selected["values"]:
+                return selected
+        return {"values": {}}
     current = await _current(state, scope_id)
     provisional = {}
     for key, snapshot in current.items():

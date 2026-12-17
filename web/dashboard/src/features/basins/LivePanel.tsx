@@ -1,4 +1,5 @@
 import { CloudRain, Waves } from "lucide-react";
+import { LiveThresholdTrial } from "./LiveThresholdTrial";
 import type { GridWeather } from "./liveWeather";
 
 const HOUR_MS = 3600000;
@@ -11,24 +12,30 @@ function age(end: string, now: number) {
 export function LivePanel({
   now,
   live,
+  scope,
   selected,
   horizon,
   setHorizon,
   localTime,
+  demoTarget,
+  historyAt,
 }: {
   now: number;
   live: GridWeather | null;
+  scope: string;
   selected: string;
   horizon: number;
   setHorizon: (n: number) => void;
   localTime: (s: string) => string;
+  demoTarget?: string;
+  historyAt?: string;
 }) {
   const forecastEnd = Math.floor(now / HOUR_MS) * HOUR_MS + horizon * HOUR_MS;
   return (
     <section className="live-panel" aria-label="Thời tiết theo lưu vực">
       <h2>Thời tiết {selected ? "· " + selected : "theo lưu vực"}</h2>
       {!selected && <p className="muted">Chọn một lưu vực trên bản đồ để xem giá trị và độ phủ.</p>}
-      {live?.sources.some(({ source }) => source === "ifs_precip" || source === "gfs_surface") && (
+      {!historyAt && live?.sources.some(({ source }) => source === "ifs_precip" || source === "gfs_surface") && (
         <label className="sort">
           Giờ dự báo
           <select
@@ -58,12 +65,12 @@ export function LivePanel({
       )}
       {live && !live.loading && !live.unavailable && !live.expired?.length && !live.sources.length && selected && (
         <p className="muted">
-          Chưa có số liệu khả dụng ở mốc này. Silver chỉ tra cứu 24 giờ gần nhất và tối đa 12 giờ dự báo.
+          Chưa có số liệu khả dụng ở mốc này.{!historyAt && " Silver chỉ tra cứu 24 giờ gần nhất và tối đa 12 giờ dự báo."}
         </p>
       )}
       {live?.sources.map((source) => {
         const forecast = source.source === "gfs_surface" || source.source === "ifs_precip";
-        const reading = forecast
+        const reading = forecast && !historyAt
           ? source.windows.find((row) => Date.parse(row.window_end) === forecastEnd)
           : source.windows.at(-1);
         const lastEnd = source.windows.at(-1)?.window_end;
@@ -72,10 +79,13 @@ export function LivePanel({
           ifs_precip: "Mưa dự báo IFS",
           pdir_now: "Mưa PDIR‑Now",
           gsmap_now: "Mưa GSMaP NOW",
+          gsmap_standard: "Mưa GSMaP Standard",
+          era5_rain: "Mưa ERA5-Land",
+          era5_runoff: "Runoff bề mặt ERA5-Land",
         }[source.source];
         return (
           <p key={source.source} className="reading">
-            {source.source === "gfs_surface" ? <Waves /> : <CloudRain />}
+            {source.source === "gfs_surface" || source.source === "era5_runoff" ? <Waves /> : <CloudRain />}
             {name}
             {!reading ? (
               forecast ? (
@@ -101,7 +111,7 @@ export function LivePanel({
                 <small>
                   {localTime(reading.window_start)} – {localTime(reading.window_end)}
                 </small>
-                {!forecast && <small className="reading-age">Kết thúc {age(reading.window_end, now)}</small>}
+                {!forecast && !historyAt && <small className="reading-age">Kết thúc {age(reading.window_end, now)}</small>}
                 <small>
                   {selected && reading.coverage != null && "Phủ " + Math.round(reading.coverage * 100) + "% "}
                   {forecast && source.model_run_time && " · Lượt dự báo " + localTime(source.model_run_time)}
@@ -115,6 +125,8 @@ export function LivePanel({
           </p>
         );
       })}
+      {(!historyAt || demoTarget) && <LiveThresholdTrial scope={scope} basin={selected} localTime={localTime}
+                          revision={live?.assessmentRevision} demoTarget={demoTarget} />}
     </section>
   );
 }

@@ -30,7 +30,10 @@ class OfflineWeather:
         self.dataset = ds.dataset(files, format="parquet")
 
     def read(self, start, end, columns=None):
+        return self.read_table(start, end, columns=columns).to_pylist()
+
+    def read_table(self, start, end, columns=None):
         return self.dataset.to_table(
             columns=columns,
             filter=(ds.field("window_end") >= start) & (ds.field("window_end") < end),
-        ).to_pylist()
+        )

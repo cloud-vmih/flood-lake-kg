@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 from collections import defaultdict
+from contextlib import ExitStack
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
@@ -12,6 +13,8 @@ from math import fsum
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from flashflood_data.pipelines.gold_basin_flood_assessment.config import CONFIG_PATH, load_config
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import LIVE_DEADLINE
@@ -30,6 +33,10 @@ from tools.smoke.flood_events_trino_review import literal, query
 
 WINDOW = 3
 WEEK = timedelta(days=7)
+WINDOW_SCHEMA = pa.schema([
+    ("basin_id", pa.string()), ("source_grid_version", pa.string()),
+    ("target", pa.timestamp("us", tz="UTC")), ("value_mm", pa.float64()),
+])
 
 
 def iso_sql(stamp):
@@ -98,7 +105,8 @@ def read_storms(path):
     return storms
 
 
-def collect(server, args, basin_ids, periods, minimum, storms, projected=None, *, offline=None, delay=None):
+def collect(server, args, basin_ids, periods, minimum, storms, projected=None, *,
+            offline=None, delay=None, window_writer=None):
     samples = defaultdict(list)
     run = {"query_ids": [], "read_rows": 0, "cycles": set(), "expected_hours_per_basin": 0}
     season_hours = defaultdict(int)
@@ -106,6 +114,7 @@ def collect(server, args, basin_ids, periods, minimum, storms, projected=None, *
     for start, end in periods:
         while start < end:
             stop = min(start + WEEK, end)
+            selected_windows = []
             if offline:
                 rows = offline.read(start - (WINDOW - 1) * HOUR, stop)
             else:
@@ -148,9 +157,15 @@ def collect(server, args, basin_ids, periods, minimum, storms, projected=None, *
                     chosen = select_gfs_window(index_gfs_cycles(rows, minimum), target, WINDOW)
                     if chosen:
                         value = fsum(row["value"] for row in chosen)
-                        samples[basin_id, chosen[0]["source_grid_version"]].append(
-                            (value, event if value > 0 else None, season_year)
-                        )
+                        grid = chosen[0]["source_grid_version"]
+                        samples[basin_id, grid].append((value, event if value > 0 else None, season_year))
+                        if window_writer is not None:
+                            selected_windows.append({
+                                "basin_id": basin_id, "source_grid_version": grid,
+                                "target": target, "value_mm": value,
+                            })
+            if selected_windows:
+                window_writer.write_table(pa.Table.from_pylist(selected_windows, schema=WINDOW_SCHEMA))
             start = stop
     return samples, {**run, "cycles": sorted(run["cycles"]), "expected_hours_by_year": dict(season_hours)}
 
@@ -203,20 +218,37 @@ def main():
     spans = parser.add_mutually_exclusive_group(required=True)
     spans.add_argument("--inspect-utc-day", type=date.fromisoformat)
     spans.add_argument("--fit-year", type=int, action="append")
+    spans.add_argument("--event-start", type=datetime.fromisoformat)
+    parser.add_argument("--event-end", type=datetime.fromisoformat)
     parser.add_argument("--holdout-year", type=int)
     parser.add_argument("--storms", type=Path)
+    parser.add_argument("--coverage-only", action="store_true",
+                        help="Measure as-of coverage without qualifying thresholds from storm evidence")
+    parser.add_argument("--window-output", type=Path, help="Also persist the exact selected three-hour windows")
     parser.add_argument("--source-objects-snapshot", type=int, help="Enable simulated archive readiness")
     parser.add_argument("--processing-minutes", type=int, default=0)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.processing_minutes < 0 or args.processing_minutes and not (args.source_objects_snapshot or args.offline_weather):
         parser.error("a simulated processing delay requires archive evidence and a nonnegative delay")
+    if args.coverage_only and args.storms:
+        parser.error("coverage-only screening does not take storm evidence")
+    if args.event_end is not None and args.event_start is None:
+        parser.error("--event-end requires --event-start")
     if args.fit_year:
         years = sorted(set(args.fit_year))
-        if len(years) < 2 or not args.holdout_year or args.holdout_year <= years[-1] or not args.storms:
-            parser.error("fit requires at least two seasons, a later holdout year and independent storm evidence")
+        if (len(years) < 2 or not args.holdout_year or args.holdout_year <= years[-1]
+                or (not args.storms and not args.coverage_only)):
+            parser.error("seasonal comparison requires at least two fit seasons, a later holdout year "
+                         "and either independent storm evidence or --coverage-only")
         periods = [season_period(year) for year in years]
         holdout = [season_period(args.holdout_year)]
+    elif args.event_start is not None:
+        bounds = (args.event_start, args.event_end)
+        if any(value is None or value.utcoffset() is None or value.minute or value.second or value.microsecond
+               for value in bounds) or args.event_start >= args.event_end:
+            parser.error("provide increasing timezone-aware hour-aligned event bounds")
+        periods, holdout = [tuple(value.astimezone(UTC) for value in bounds)], []
     else:
         start = datetime.combine(args.inspect_utc_day, datetime.min.time(), tzinfo=UTC)
         periods, holdout = [(start, start + timedelta(days=1))], []
@@ -249,14 +281,21 @@ def main():
 
     storms = read_storms(args.storms)
     minimum = load_config(CONFIG_PATH).minimum_weather_coverage
-    samples, evidence = collect(args.trino, args, basin_ids, periods, minimum, storms, projected,
-                                offline=offline, delay=delay)
-    test, test_evidence = collect(
-        args.trino, args, basin_ids, holdout, minimum, storms, projected, offline=offline, delay=delay,
-    ) if holdout else ({}, None)
+    with ExitStack() as stack:
+        writer = None
+        if args.window_output:
+            path = stack.enter_context(atomic_target(args.window_output))
+            writer = stack.enter_context(pq.ParquetWriter(path, WINDOW_SCHEMA))
+        samples, evidence = collect(args.trino, args, basin_ids, periods, minimum, storms, projected,
+                                    offline=offline, delay=delay, window_writer=writer)
+        test, test_evidence = collect(
+            args.trino, args, basin_ids, holdout, minimum, storms, projected,
+            offline=offline, delay=delay, window_writer=writer,
+        ) if holdout else ({}, None)
     comparisons = compare(samples, evidence, test, test_evidence)
     report = {
         "source": GFS_SURFACE, "window_hours": WINDOW, "quantile": 0.95,
+        "purpose": "coverage_screening" if args.coverage_only else "threshold_screening",
         "fit_periods": [[start.isoformat(), end.isoformat()] for start, end in periods],
         "holdout_periods": [[start.isoformat(), end.isoformat()] for start, end in holdout],
         "cutoff_minutes": LIVE_DEADLINE // timedelta(minutes=1),

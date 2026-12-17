@@ -12,6 +12,13 @@ const historical = {
   basin_version: "basin-v1",
 };
 
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/v1/map/layers/basins/base?*", (route) =>
+    route.fulfill({ json: { type: "FeatureCollection", basin_version: "basin-v1", features: [] } }));
+  await page.route("**/api/v1/live/grid?*", (route) =>
+    route.fulfill({ json: { basin_ids: [], sources: [] } }));
+});
+
 test("shows basin details from the displayed release and keeps Live separate", async ({ page }) => {
   let history = historical;
   await page.route("**/api/v1/replays?*", async (route) => route.fulfill({ json: { runs: [] } }));
@@ -143,7 +150,7 @@ test("routes on the current map with both snapped pins and clears the previous h
     const request = new URL(route.request().url());
     const points = request.searchParams.get("target_time") === target ? [
       { access_point_id: "origin-1", name: "Phù Yên", point_type: "settlement",
-        is_simulation_destination: true, coordinates: [104.65, 21.2] },
+        is_simulation_destination: true, from_settlement_catalog: true, coordinates: [104.65, 21.2] },
       { access_point_id: "destination-1", name: "Bệnh viện Phù Yên", point_type: "facility",
         is_simulation_destination: true, coordinates: [104.652, 21.201] },
     ] : [];
@@ -171,8 +178,10 @@ test("routes on the current map with both snapped pins and clears the previous h
   });
   await page.goto("/?release=history-1&target=" + encodeURIComponent(target));
   await page.getByRole("button", { name: "Định tuyến", exact: true }).click();
-  await page.getByRole("combobox", { name: /Điểm đi/ }).selectOption("origin-1");
-  await page.getByRole("combobox", { name: /Điểm đến/ }).selectOption("destination-1");
+  await page.getByRole("button", { name: "Chọn điểm đi trên bản đồ" }).click();
+  await page.getByRole("button", { name: "Chọn trên bản đồ Phù Yên", exact: true }).click();
+  await page.getByRole("button", { name: "Chọn điểm đến trên bản đồ" }).click();
+  await page.getByRole("button", { name: "Chọn trên bản đồ Bệnh viện Phù Yên", exact: true }).click();
   await expect(page.getByRole("img", { name: "Điểm đi Phù Yên" })).toBeVisible();
   await expect(page.getByRole("img", { name: "Điểm đến Bệnh viện Phù Yên" })).toBeVisible();
   await page.getByRole("button", { name: "Tìm tuyến" }).click();

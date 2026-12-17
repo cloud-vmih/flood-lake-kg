@@ -10,6 +10,7 @@ from pyiceberg.expressions import EqualTo
 
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     BASIN,
+    CURVE_NUMBER,
     WEATHER,
     AssessmentRequest,
     canonical,
@@ -22,15 +23,19 @@ from flashflood_data.pipelines.gold_scs_cn_reference.models import (
     ALGORITHM_VERSION,
     HOUR,
     JOB,
+    LIVE_PDIR_ALGORITHM_VERSION,
+    LIVE_PDIR_MODE,
     POLICY_PATH,
     RAIN_KIND,
     RAIN_WINDOWS,
     SEASONAL_ALGORITHM_VERSION,
     SEASONAL_MODE,
+    LivePdirPublishRequest,
     ReferenceRequest,
     SeasonalPublishRequest,
     expected_samples,
 )
+from flashflood_data.pipelines.gold_scs_cn_reference.live_pdir import load_live_pdir_study
 from flashflood_data.pipelines.gold_scs_cn_reference.seasonal import load_study, study_path
 from flashflood_data.shared.gold_scs_cn_reference_tables import REFERENCE, REFERENCE_TABLE
 from flashflood_data.shared.metadata.registry import load_dataset_registry
@@ -59,9 +64,11 @@ class ReferenceRuntime:
         self.audit = SparkAudit(self.meta)
         self.policy = load_quality_policy(assessment.root / POLICY_PATH)
 
-    def plan(self, request: ReferenceRequest | SeasonalPublishRequest) -> dict:
+    def plan(self, request: ReferenceRequest | SeasonalPublishRequest | LivePdirPublishRequest) -> dict:
         if isinstance(request, SeasonalPublishRequest):
             return self._plan_seasonal(request)
+        if isinstance(request, LivePdirPublishRequest):
+            return self._plan_live_pdir(request)
         # Assessment and reference jobs select basin versions and audited input revisions alike.
         cutoff = request.as_of_time if request.run_mode == "operational" else None
         scope = AssessmentRequest(
@@ -113,13 +120,44 @@ class ReferenceRuntime:
         }
         return {**plan, "reference_set_id": "ref-set-" + self._signature(plan).value}
 
+    def _load_live_pdir(self, request):
+        return load_live_pdir_study(self.assessment.root, study_path(self.assessment.root, request.artifact_dir))
+
+    def _plan_live_pdir(self, request, study=None):
+        study = study or self._load_live_pdir(request)
+        published = [
+            datetime.fromisoformat(metadata["published_at"]) for pin, metadata in self.assessment._audited_snapshots(WEATHER)
+            if pin == study.pins[WEATHER]
+        ]
+        if not published:
+            raise ValueError("PDIR trial requires its retained audited Silver weather snapshot")
+        as_of = min(published)
+        scope = AssessmentRequest(
+            start=study.periods[-1][1] - HOUR, end=study.periods[-1][1], as_of_time=as_of,
+            basin_version=study.reference["basin_version"], cn_build_version=study.reference["cn_build_version"],
+        )
+        basin, _, basin_ids, _ = self.assessment._basins(scope, None, pinned_snapshot=study.pins[BASIN])
+        cn, version = self.assessment._curve_number(scope, scope.basin_version, None,
+                                                   pinned_snapshot=study.pins[CURVE_NUMBER])
+        if (basin != study.pins[BASIN] or cn != study.pins[CURVE_NUMBER] or version != scope.cn_build_version
+                or set(basin_ids) != study.reference["thresholds"].keys()):
+            raise ValueError("PDIR trial scope or Curve Number differs from its audited Silver inputs")
+        plan = {
+            "request": request.model_dump(mode="json"), "pins": study.pins,
+            "study": study.metadata(as_of), "basin_ids": basin_ids,
+        }
+        return {**plan, "reference_set_id": "ref-set-" + self._signature(plan).value}
+
     @staticmethod
     def _algorithm(plan):
-        return SEASONAL_ALGORITHM_VERSION if plan["request"].get("mode") == SEASONAL_MODE else ALGORITHM_VERSION
+        return {
+            SEASONAL_MODE: SEASONAL_ALGORITHM_VERSION,
+            LIVE_PDIR_MODE: LIVE_PDIR_ALGORITHM_VERSION,
+        }.get(plan["request"].get("mode"), ALGORITHM_VERSION)
 
     def _signature(self, plan) -> BuildSignature:
         identity = {key: value for key, value in plan.items() if key != "reference_set_id"}
-        if self._algorithm(plan) == SEASONAL_ALGORITHM_VERSION:
+        if "study" in plan:
             identity["request"] = {key: value for key, value in plan["request"].items() if key != "artifact_dir"}
         return BuildSignature.create(
             snapshots=tuple(PinnedSnapshot(table, snapshot) for table, snapshot in plan["pins"].items()),
@@ -150,7 +188,7 @@ class ReferenceRuntime:
                      if metadata.get("reference_set_id") == set_id), None)
 
     def fit(self, plan) -> dict:
-        if self._algorithm(plan) == SEASONAL_ALGORITHM_VERSION:
+        if self._algorithm(plan) != ALGORITHM_VERSION:
             return plan
         app = self._application(plan)
         if self._published_snapshot(plan["reference_set_id"]) is not None:
@@ -170,7 +208,16 @@ class ReferenceRuntime:
         if existing is not None:
             return {"reference_set_id": set_id, "snapshot_id": existing, "status": "skipped"}
         missing = 0
-        if self._algorithm(plan) == SEASONAL_ALGORITHM_VERSION:
+        algorithm = self._algorithm(plan)
+        if algorithm == LIVE_PDIR_ALGORITHM_VERSION:
+            request = LivePdirPublishRequest.model_validate(plan["request"])
+            study = self._load_live_pdir(request)
+            if self._plan_live_pdir(request, study) != plan:
+                raise ValueError("PDIR reference plan differs from the approved artifact or its retained snapshots")
+            metadata = plan["study"]
+            rows = list(study.rows(set_id, datetime.fromisoformat(metadata["as_of_time"])))
+            config_hash = metadata["artifact_sha256"]
+        elif algorithm == SEASONAL_ALGORITHM_VERSION:
             request = SeasonalPublishRequest.model_validate(plan["request"])
             study = self._load_seasonal(request)
             if self._plan_seasonal(request, study) != plan:

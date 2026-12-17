@@ -27,11 +27,15 @@ export function MapThemes({
   setMetric,
   assets,
   toggle,
+  trial,
+  toggleTrial,
 }: {
   metric: Metric;
   setMetric: (k: Metric) => void;
   assets: boolean;
   toggle: () => void;
+  trial?: boolean;
+  toggleTrial?: () => void;
 }) {
   return (
     <div className="theme-tabs" role="group" aria-label="Bản đồ chuyên đề">
@@ -41,6 +45,9 @@ export function MapThemes({
           {label}
         </button>
       ))}
+      {toggleTrial && <button aria-pressed={trial} onClick={toggleTrial}>
+        <ShieldAlert /> Nguy cơ thử nghiệm
+      </button>}
       <button className="asset-toggle" aria-pressed={assets} onClick={toggle}>
         <Building2 />
         Công trình

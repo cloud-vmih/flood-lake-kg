@@ -19,6 +19,7 @@ export type Discovery = { status: "NO_DATA"; release: null } | { status: Release
 
 export interface BasinProperties {
   basin_id: string;
+  trial_level?: string;
   impact_status?: string;
   data_status?: string | null;
   priority_level?: string | null;
@@ -136,6 +137,8 @@ export interface RoutePath {
   travel_time_s: number | null;
   warning_distance_m?: number;
   priority_review_distance_m?: number;
+  basin_evidence?: { basin_id: string; priority: string; road_edge_ids: string[] }[];
+  ordered_edge_refs?: { edge_id: string }[];
   steep_reduction_m?: number;
   delta_travel_time_s?: number;
   terrain?: {
@@ -153,6 +156,7 @@ export interface RoutingResult extends ReleaseTarget {
   pins?: Partial<Record<"origin" | "destination", { coordinates: [number, number]; distance_m: number }>>;
   status: "OK" | "NO_VERIFIED_ROUTE" | "NO_RELIABLE_ROUTE";
   routing_basis: "experimental" | "validated";
+  graph_version?: string;
   risk_aware: RoutePath | null;
   baseline?: RoutePath | null;
   alternative: RoutePath | null;

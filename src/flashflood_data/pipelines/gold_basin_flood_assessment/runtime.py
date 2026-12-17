@@ -51,7 +51,7 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.runoff import (
     is_gfs_runoff,
     select_gfs_window,
 )
-from flashflood_data.pipelines.gold_scs_cn_reference.models import SEASONAL_KIND
+from flashflood_data.pipelines.gold_scs_cn_reference.models import LIVE_PDIR_KIND, SEASONAL_KIND
 from flashflood_data.shared.metadata.registry import load_dataset_registry
 from flashflood_data.shared.quality import load_quality_policy
 from flashflood_data.shared.replay_contract import REPLAY_RAINFALL_POLICY
@@ -272,6 +272,8 @@ class AssessmentRuntime:
         for snapshot, metadata in refs:
             if metadata.get("reference_set_id") != reference_set or metadata.get("basin_version") != basin_version:
                 continue
+            if metadata.get("reference_set_kind") == LIVE_PDIR_KIND:
+                raise ValueError("experimental PDIR references are for the Live trial policy")
             seasonal = metadata.get("reference_set_kind") == SEASONAL_KIND
             if seasonal and request.run_mode != "retrospective":
                 raise ValueError("seasonal experimental references require retrospective assessments")
