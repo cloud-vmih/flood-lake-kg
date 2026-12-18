@@ -1,5 +1,97 @@
 import { expect, test } from "@playwright/test";
 
+test("compares the two Live decisions separately from the GSMaP NOW reading", async ({ page }) => {
+  const basin = "4121027490";
+  const stamp = "2027-07-26T15:00:00Z";
+  const pdir = { value_mm: 24, threshold_mm: 20, exceeds: true };
+  await page.route("**/api/v1/impact/releases/latest?*", (route) =>
+    route.fulfill({ json: { status: "NO_DATA", release: null } }),
+  );
+  await page.route("**/api/v1/live/grid/events?*", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: "event: provisional.updated\ndata: {}\n\n" }),
+  );
+  await page.route("**/api/v1/live/grid?*", (route) =>
+    route.fulfill({
+      json: {
+        basin_ids: [basin],
+        sources: [{
+          source: "gsmap_now", status: "SILVER", model_run_time: null, event_id: "reading",
+          windows: [{ window_start: "2027-07-26T14:00:00Z", window_end: stamp, value_mm: 7, coverage: 1 }],
+        }],
+      },
+    }),
+  );
+  await page.route("**/api/v1/live/threshold-trial?*", (route) =>
+    route.fulfill({
+      json: {
+        status: "EXPERIMENTAL", target_time: stamp, threshold_version: "live-rainy-experimental-test",
+        dry_gap_hours: 5, priority_level: "MONITOR", policy_data_status: "OK",
+        rainfall_excess_policy: { priority_level: "PRIORITY_REVIEW", policy_data_status: "OK" },
+        rainfall: { "1": pdir, "3": pdir, "6": pdir },
+        excess: { value_mm: 1.2, threshold_mm: 0.594, exceeds: true },
+        runoff: { value_mm: 0.07, threshold_mm: 0.233, exceeds: false },
+      },
+    }),
+  );
+  await page.goto("/?mode=live");
+  await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin);
+  const weather = page.getByRole("region", { name: "Thời tiết theo lưu vực" });
+  await expect(weather).toContainText(/Mưa GSMaP NOW.*7 mm/);
+  await expect(weather).toContainText("Thử nghiệm ngưỡng Live");
+  await expect(weather).toContainText(/P95 mưa dư 3 giờ.*Vượt ngưỡng/);
+  await expect(weather).toContainText("Mưa PDIR‑Now + mưa dư · Ưu tiên rà soát");
+  await expect(weather).toContainText("Policy A · Mưa dư + runoff GFS · Theo dõi");
+});
+
+test("updates the provisional threshold and upstream evidence after an SSE revision", async ({ page }) => {
+  const basin = "4121027490";
+  const stamp = "2027-07-26T15:00:00Z";
+  let revised = false;
+  await page.addInitScript(() => {
+    const OriginalEventSource = window.EventSource;
+    window.EventSource = class extends EventTarget {
+      inner: EventSource | null;
+      constructor(url: string) {
+        super();
+        this.inner = url.includes("/live/grid/events?") ? null : new OriginalEventSource(url);
+        if (!this.inner) {
+          const scope = new URL(url, window.location.origin).searchParams.get("scope_id");
+          window.addEventListener("test-threshold-revision", () => this.dispatchEvent(new MessageEvent(
+            "live_assessment.updated", { data: JSON.stringify({ scope_id: scope, revision: "new" }) },
+          )));
+        }
+      }
+      close() { this.inner?.close(); }
+    } as unknown as typeof EventSource;
+  });
+  await page.route("**/api/v1/live/points", (route) => route.fulfill({ json: { points: [] } }));
+  await page.route("**/api/v1/impact/releases/latest?*", (route) =>
+    route.fulfill({ json: { status: "NO_DATA", release: null } }),
+  );
+  await page.route("**/api/v1/live/grid?*", (route) =>
+    route.fulfill({ json: { basin_ids: [basin], sources: [] } }),
+  );
+  await page.route("**/api/v1/live/threshold-trial?*", (route) => {
+    const rain = { value_mm: revised ? 27 : 1, threshold_mm: 20, exceeds: revised };
+    return route.fulfill({ json: {
+      status: "EXPERIMENTAL", publication: "PROVISIONAL", target_time: stamp, threshold_version: "test",
+      dry_gap_hours: 5, graph_version: "graph", upstream_status: "OK",
+      rainfall_excess_policy: { priority_level: revised ? "MONITOR" : "NOT_FLAGGED", policy_data_status: "OK" },
+      rainfall: { "1": rain, "3": rain, "6": rain },
+      excess: { value_mm: 0, threshold_mm: 0.5, exceeds: false },
+      upstream: revised ? [{ basin_id: "4121024750", window_hours: 3, window_end: stamp, ...rain }] : [],
+    } });
+  });
+  await page.goto("/?mode=live");
+  await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin);
+  const weather = page.getByRole("region", { name: "Thời tiết theo lưu vực" });
+  await expect(weather).toContainText("Mưa PDIR‑Now + mưa dư · Không gắn cờ");
+  revised = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("test-threshold-revision")));
+  await expect(weather).toContainText("Mưa PDIR‑Now + mưa dư · Theo dõi");
+  await expect(weather).toContainText(/4121024750 · 3 giờ.*Vượt ngưỡng/);
+});
+
 test("shows provisional weather before Gold and keeps it out of Replay", async ({ page }) => {
   const basin = "4121024750";
   const now = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000);

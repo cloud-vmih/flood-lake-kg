@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
 import {
-  discover, getRelease, loadBasins,
-  type BasinLayer, type Release, type ReleaseStatus, type RunMode,
+  discover, get, getRelease, loadBasins,
+  type BasinLayer, type Discovery, type Release, type ReleaseStatus, type RunMode,
 } from "../api/client";
 
 export interface PublishedView {
@@ -22,9 +22,9 @@ const LIVE_POLL_MS = 30_000;
 
 export function usePublishedView(
   mode: RunMode, scope: string, pinnedRelease: string, slot: string, refresh: number, active = true, hours = 3,
-  product = "CURRENT",
+  product = "CURRENT", history = false,
 ): ViewState {
-  const key = JSON.stringify([mode, scope, pinnedRelease, slot, active, hours, product]);
+  const key = JSON.stringify([mode, scope, pinnedRelease, slot, active, hours, product, history]);
   const [state, setState] = useState<ViewState>({ key, phase: "loading", view: null });
   const latestView = useRef<ViewState>(state);
 
@@ -43,7 +43,9 @@ export function usePublishedView(
     async function read() {
       const prior = latestView.current.key === key ? latestView.current.view : null;
       try {
-        const found = pinnedRelease
+        const found = history
+          ? await get<Discovery>("live/history/release", { scope_id: scope, target_time: slot }, signal)
+          : pinnedRelease
           ? await getRelease(pinnedRelease, signal)
           : await discover(scope, mode, signal, product);
         if (!found.release) {
@@ -51,7 +53,7 @@ export function usePublishedView(
           return;
         }
         const { release, status } = found;
-        if (release.scope_id !== scope || release.run_mode !== mode || release.product_view !== product) {
+        if (release.scope_id !== scope || (!history && release.run_mode !== mode) || release.product_view !== product) {
           throw new Error("Release không thuộc chế độ hoặc phạm vi đang chọn.");
         }
         const targets = [...release.target_times].sort((a, b) => Date.parse(a) - Date.parse(b));
@@ -63,7 +65,7 @@ export function usePublishedView(
           && Date.parse(prior.layer.target_time) === Date.parse(targetTime)
           ? prior.layer
           : await loadBasins({ release_id: release.release_id, target_time: targetTime }, signal, hours);
-        update({ phase: "ready", view: { release, status: layer.status === "STALE" ? "STALE" : status, layer } });
+        update({ phase: "ready", view: { release, status: !history && layer.status === "STALE" ? "STALE" : status, layer } });
       } catch (error) {
         const expired = prior && mode === "operational"
           && Date.now() >= Date.parse(prior.release.freshness_deadline);
@@ -72,7 +74,7 @@ export function usePublishedView(
           error: error instanceof Error ? error.message : "Kết nối API thất bại.",
         });
       } finally {
-        if (!signal.aborted && mode === "operational") timer = setTimeout(read, LIVE_POLL_MS);
+        if (!signal.aborted && mode === "operational" && !history) timer = setTimeout(read, LIVE_POLL_MS);
       }
     }
 
@@ -81,7 +83,7 @@ export function usePublishedView(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [key, mode, scope, pinnedRelease, slot, refresh, active, hours, product]);
+  }, [key, mode, scope, pinnedRelease, slot, refresh, active, hours, product, history]);
 
   if (!active) return { key, phase: "empty", view: null };
   return state.key === key ? state : { key, phase: "loading", view: null };

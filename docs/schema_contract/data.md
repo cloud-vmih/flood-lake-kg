@@ -1548,7 +1548,7 @@ ghim kỳ, policy nguồn, snapshot thời tiết, phiên bản basin và ngư�
 | --- | --- | --- |
 | `rain_p99` | 1, 3 và 6 giờ. `ALL` cho fit truyền thống hoặc `06-09` cho bộ đã chọn theo mùa. | `p99_mm` |
 | `soil_moisture_q33_q67` | Độ ẩm 0–7 cm, mẫu giờ, theo `DJF`, `MAM`, `JJA`, `SON` tại Việt Nam. | `q33_m3m3`, `q67_m3m3` |
-| `excess_p95` | `CURRENT` 3 giờ, `06-09`, ERA5-Land và CN II đúng phiên bản đã hiệu chỉnh. | `p95_mm` của mưa dư SCS–CN |
+| `excess_p95` | `CURRENT` 3 giờ, `06-09`. Hồ sơ ERA5-Land dùng cho thử nghiệm hồi cứu. Hồ sơ PDIR‑Now dùng cho thử nghiệm Live với CN II đúng phiên bản và khoảng khô 5 giờ. | `p95_mm` của mưa dư SCS–CN |
 | `surface_runoff_p95` | `CURRENT` 3 giờ, `06-09`, hồ sơ nguồn ERA5-Land. | `p95_mm` của runoff bề mặt |
 
 Bảng giữ `sample_count`, `expected_count`, `coverage_fraction` và
@@ -1559,7 +1559,12 @@ và mẫu ở phần đuôi (`independent_storm_count`, `tail_sample_count`,
 `reference_end` là điểm cuối kỳ fit. `selection_end` lưu điểm cuối kỳ dùng
 để chọn cách chia mùa. Với bộ mùa, Assessment đối chiếu nguồn và giờ địa
 phương rồi kiểm tra cả mốc lựa chọn trước khi dùng ngưỡng trong hồi cứu.
-[Hướng dẫn công bố bộ reference](../../src/flashflood_data/pipelines/gold_basin_flood_assessment/README.md)
+Bộ `live_pdir_experimental_v1` ghi P99 mưa và P95 mưa dư theo lưới
+PDIR‑Now đã hiệu chỉnh. Các chỉ tiêu chưa đạt có trạng thái `warning`
+và giá trị ngưỡng `NULL`. Audit giữ checksum hồ sơ, CN, mùa fit và
+mùa giữ riêng. Snapshot thời tiết là snapshot nền của chiến dịch fit
+từ archive PDIR.
+[Hướng dẫn công bố bộ reference](../../src/flashflood_data/pipelines/gold_scs_cn_reference/README.md)
 
 ### `gold.basin_flood_assessment` — một dòng / `assessment_id`
 

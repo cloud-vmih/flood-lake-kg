@@ -1,6 +1,7 @@
 """Read Raw grid receipts and compute provisional weather by basin."""
 
 import json
+import logging
 from datetime import UTC, datetime
 from time import monotonic
 
@@ -13,10 +14,13 @@ from flashflood_data.live.state import PROVISIONAL_TOPIC
 from flashflood_data.pipelines.silver_weather.config import load_weather_aggregation_config
 from flashflood_data.shared.basin_scope import assessment_scope_id
 
+_LOG = logging.getLogger(__name__)
+
 
 class GridWorker:
-    def __init__(self, runtime):
+    def __init__(self, runtime, trial=None):
         self.runtime = runtime
+        self.trial = trial
         self.config = load_weather_aggregation_config(
             runtime.root / "config/pipelines/silver/weather_aggregation.yaml"
         )
@@ -93,7 +97,8 @@ class GridWorker:
             "event_id": receipt.event_id, "status": "PROVISIONAL", "scope_id": scope,
             "weather_scope_id": grid.scope_id, "source": receipt.source_key,
             "product": row.product, "object_id": row.object_id, "sha256": row.checksum,
-            "basin_version": version, "weight_snapshot_id": weight_snapshot, "model_run_time": row.model_run_time,
+            "basin_version": version, "source_grid_version": grid.source_grid_version,
+            "weight_snapshot_id": weight_snapshot, "model_run_time": row.model_run_time,
             "available_at": row.available_at or row.retrieved_at.isoformat(),
             "detected_at": event.get("detected_at"),
             "generated_at": datetime.now(UTC).isoformat(), "windows": windows,
@@ -104,4 +109,13 @@ class GridWorker:
                 "event_type": PROVISIONAL_TOPIC, "kind": "grid", "scope_id": scope,
                 "source": receipt.source_key, "event_id": receipt.event_id,
             }).encode()).get(timeout=15)
+        if self.trial is not None:
+            started = monotonic()
+            try:
+                trial_status = self.trial.process(redis, document)
+            except (KeyError, TypeError, ValueError):
+                _LOG.exception("Live threshold rejected event=%s", receipt.event_id)
+            else:
+                _LOG.info("Live threshold event=%s status=%s seconds=%.2f",
+                          receipt.event_id, trial_status, monotonic() - started)
         return status

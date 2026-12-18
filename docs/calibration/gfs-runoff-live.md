@@ -69,6 +69,36 @@ ngưỡng trên mùa giữ riêng. Số lượt vượt ngưỡng ngoài hồ s�
 dùng để đo tải cảnh báo. Bước công bố phiên bản tham chiếu operational
 thực hiện sau khi đối chiếu kết quả với các đợt xác minh.
 
+### Kiểm tra độ phủ mùa mưa 2022–2024
+
+Lượt đo 16/12/2026 dùng 41 lô Parquet ngoại tuyến mỗi mùa, với 2.928 giờ
+đích cho mỗi lưu vực. Độ phủ là tỷ lệ giờ đích có đủ ba giá trị runoff
+liên tiếp từ cùng cycle trước hạn `giờ đích + 15 phút`. Thời điểm khả
+dụng được tái dựng từ index NOAA và giả định thêm 5 phút xử lý.
+
+| Mùa mưa | Vai trò | Độ phủ thấp nhất | Trung vị độ phủ | Basin đạt từ 75% |
+| --- | --- | ---: | ---: | ---: |
+| 2022 | Fit | 92,38% | 96,11% | 179/179 |
+| 2023 | Fit | 91,73% | 95,87% | 179/179 |
+| 2024 | Giữ riêng | 91,50% | 95,42% | 179/179 |
+
+Hai mùa fit có 1.006.653 mẫu basin–giờ hợp lệ. Lượt chạy
+`--coverage-only` xuất thống kê độ phủ và chưa duyệt ứng viên P95.
+Để tái lập, dùng Parquet trong `dataset/qa/weather_calibration/offline_weather`
+và các snapshot sau.
+
+```bash
+out=dataset/qa/weather_calibration/live-offline-20261216
+mkdir -p "$out"
+docker compose exec -T -w /opt/flashflood airflow-scheduler \
+  python -m tools.calibration.gfs_runoff_reference \
+  --trino http://trino:8080 --offline-weather dataset/qa/weather_calibration/offline_weather \
+  --weather-snapshot 5224125223518941405 --basin-snapshot 8428447966213941176 \
+  --basin-version basin-0a49319fd6108824 --source-objects-snapshot 3574882912225745593 \
+  --processing-minutes 5 --fit-year 2022 --fit-year 2023 --holdout-year 2024 \
+  --coverage-only --output "$out/gfs-runoff-coverage-2022-2024.json"
+```
+
 Chạy lại planner và Spark ở staging bằng
 [live_shadow.py](../../tools/calibration/live_shadow.py).
 

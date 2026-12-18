@@ -3,6 +3,43 @@ import type { FeatureCollection, Geometry, Position } from "geojson";
 import { get, type BasinGeometry } from "../../api/client";
 import type { Metric } from "./Overview";
 import rasters from "./rasters.json";
+import { trialLevels } from "./priority";
+
+type TrialLevel = keyof typeof trialLevels;
+interface TrialSurface {
+  status: "EXPERIMENTAL" | "DISABLED" | "NO_DATA" | "OUTSIDE_SCOPE" | "OUT_OF_SEASON" | "UNAVAILABLE";
+  publication?: "PROVISIONAL" | "DEMO";
+  basin_version?: string;
+  target_time?: string;
+  levels?: Record<string, TrialLevel>;
+}
+
+export function useTrialMap(geometry: BasinGeometry | null, version: string | undefined, scope_id: string,
+                            active: boolean, revision: string, demoTarget: string) {
+  const params: Record<string, string> = { scope_id };
+  if (demoTarget) params.demo_target = demoTarget;
+  const response = useLayer<TrialSurface>(active ? "live/threshold-map" : "", params, demoTarget ? 0 : 30000, revision);
+  const result = response?.data;
+  const mismatch = result?.basin_version && result.basin_version !== version;
+  const counts = {} as Partial<Record<TrialLevel, number>>;
+  const mapped = geometry && {
+    ...geometry,
+    features: geometry.features.map((feature) => {
+      const level: TrialLevel = mismatch ? "NO_DATA" : result?.status === "OUT_OF_SEASON" ? "OUT_OF_SEASON"
+        : result?.levels?.[feature.properties.basin_id] ?? "NO_DATA";
+      counts[level] = (counts[level] ?? 0) + 1;
+      return { ...feature, properties: { ...feature.properties, trial_level: level } };
+    }),
+  };
+  const message = mismatch ? "Khác phiên bản lưu vực"
+    : response?.error || result?.status === "UNAVAILABLE" ? "Không tải được đánh giá thử nghiệm"
+    : !response ? "Đang tải đánh giá…"
+    : result?.status === "DISABLED" ? "Chưa bật ngưỡng thử nghiệm"
+    : result?.status === "OUTSIDE_SCOPE" ? "Ngoài phạm vi Sơn La"
+    : result?.status === "OUT_OF_SEASON" ? "Chưa có ngưỡng áp dụng cho tháng hiện tại"
+    : result?.status === "NO_DATA" ? "Chưa có kết quả đánh giá ở mốc này" : "";
+  return { mapped, counts, result, message };
+}
 
 export const categories: Record<string, { title: string; color: string }> = {
   healthcare: { title: "Y tế", color: "#ff657e" },
@@ -19,10 +56,13 @@ export type Facilities = FeatureCollection<
 export const sourceNames: Record<string, string> = {
   rain: "Mưa mới nhất",
   gsmap_now: "GSMaP NOW",
+  gsmap_standard: "GSMaP Standard",
   pdir_now: "PDIR-Now",
   ifs_precip: "Dự báo IFS",
   gfs_surface: "Dự báo GFS",
   era5_land: "ERA5-Land · 0–7 cm",
+  era5_rain: "Mưa ERA5-Land",
+  era5_runoff: "Runoff bề mặt ERA5-Land",
 };
 interface Surface {
   basin_version?: string;
@@ -84,21 +124,27 @@ export function useThematicMap(
   forecastTime: string,
   revision: string,
   active: boolean,
+  historyAt = "",
 ) {
   const params: Record<string, string> = { scope_id };
   let path = "";
   if (metric === "soil_moisture" && (live || clock)) {
     path = "map/layers/moisture";
-    if (!live && clock) params.target_time = clock;
+    if (clock) params.target_time = clock;
   } else if (live && (metric === "rainfall_mm" || metric === "runoff_mm")) {
     path = "live/grid/map";
-    params.source = metric === "runoff_mm" ? "gfs_surface" : source;
-    if (["gfs_surface", "ifs_precip"].includes(params.source) && forecastTime) params.target_time = forecastTime;
+    params.source = metric === "runoff_mm" ? (historyAt ? "runoff" : "gfs_surface") : source;
+    if (historyAt) {
+      params.historical = "true";
+      params.target_time = historyAt;
+    } else if (["gfs_surface", "ifs_precip"].includes(params.source) && forecastTime) {
+      params.target_time = forecastTime;
+    }
   }
   const response = useLayer<Surface>(
     active ? path : "",
     params,
-    live ? (metric === "soil_moisture" ? 600000 : 30000) : 0,
+    live && !historyAt ? (metric === "soil_moisture" ? 600000 : 30000) : 0,
     path === "live/grid/map" ? revision : "",
   );
   const mismatch = response?.data?.basin_version && version && response.data.basin_version !== version;
@@ -111,8 +157,11 @@ export function useThematicMap(
   }, [expiry]);
   const expired = expiry > 0 && expiry <= Date.now();
   const surface = mismatch || expired ? undefined : response?.data;
+  const usePublished = !!historyAt && !!response && !Object.keys(surface?.values ?? {}).length && !!geometry &&
+    (metric === "rainfall_mm" || metric === "runoff_mm") &&
+    geometry.features.some(({ properties }) => Number.isFinite(properties[metric]));
   const mapped = useMemo(() => {
-    if (!geometry || !path) return geometry;
+    if (!geometry || !path || usePublished) return geometry;
     return {
       ...geometry,
       features: geometry.features.map((f) => ({
@@ -120,7 +169,7 @@ export function useThematicMap(
         properties: { ...f.properties, [metric]: surface?.values?.[f.properties.basin_id] ?? null },
       })),
     };
-  }, [geometry, path, surface, metric]);
+  }, [geometry, path, surface, metric, usePublished]);
   const values =
     isRaster(metric) || metric === "priority"
       ? []
@@ -132,7 +181,7 @@ export function useThematicMap(
     surface,
     count: values.length,
     max: Math.max(0, ...values),
-    message: expired ? "Bản tạm đã hết hạn" : !path
+    message: expired ? "Bản tạm đã hết hạn" : !path || usePublished
       ? ""
       : mismatch
         ? "Khác phiên bản lưu vực"

@@ -1,0 +1,165 @@
+{
+  "schema_version": "flood-evidence-review-v1",
+  "episode_id": "son-la-2025-07-26-27",
+  "evaluation_role": "development_case",
+  "review_period_local": ["2025-07-25T00:00:00+07:00", "2025-07-29T00:00:00+07:00"],
+  "unreported_windows": "unlabeled",
+  "basin_version": "basin-0a49319fd6108824",
+  "basin_snapshot_id": 8428447966213941176,
+  "observations": [
+    {
+      "id": "me-bon-arrival",
+      "place": "Mé Bon, xã Sông Mã",
+      "hazard": "flash_flood",
+      "evidence_role": "water_arrival",
+      "time_precision": "approximate_hour",
+      "observed_from_local": "2025-07-26T20:00:00+07:00",
+      "observed_to_local": "2025-07-26T20:00:00+07:00",
+      "spatial_status": "candidate_basin",
+      "basin_id": "4121027490",
+      "sources": ["https://sonlatv.vn/mua-lu-gay-thiet-hai-nang-ne-tai-son-la-28947.html"],
+      "spatial_evidence": "son-la-site-overlay-2025-07-26.json",
+      "note": "Nhân chứng ước khoảng 20h lũ bắt đầu đổ về. Basin được suy từ địa danh và suối."
+    },
+    {
+      "id": "huoi-sai-flood-present",
+      "place": "Huổi Sài, xã Chiềng Sơ",
+      "hazard": "flash_flood",
+      "evidence_role": "water_present",
+      "time_precision": "reported_hour",
+      "observed_from_local": "2025-07-26T21:00:00+07:00",
+      "observed_to_local": "2025-07-26T21:00:00+07:00",
+      "spatial_status": "candidate_basin",
+      "basin_id": "4121027490",
+      "sources": ["https://sonlatv.vn/huoi-sai-sau-con-lu-28997.html"],
+      "spatial_evidence": "son-la-site-overlay-2025-07-26.json",
+      "note": "Người dân thấy nước lũ đã về và di chuyển lên điểm trường lúc 21h. Giờ phát sinh tại đầu nguồn chưa rõ."
+    },
+    {
+      "id": "me-bon-road-inundation",
+      "place": "Mé Bon, xã Sông Mã",
+      "hazard": "flash_flood",
+      "evidence_role": "water_over_road",
+      "time_precision": "approximate_interval",
+      "observed_from_local": "2025-07-26T21:30:00+07:00",
+      "observed_to_local": "2025-07-26T22:00:00+07:00",
+      "spatial_status": "candidate_basin",
+      "basin_id": "4121027490",
+      "sources": [
+        "https://sonlatv.vn/mua-lu-gay-thiet-hai-nang-ne-tai-son-la-28947.html",
+        "https://dantri.com.vn/doi-song/hanh-dong-dut-khoat-cua-nguoi-hung-o-son-la-cuu-nguoi-bi-nuoc-lu-cuon-20250728083942996.htm"
+      ],
+      "spatial_evidence": "son-la-site-overlay-2025-07-26.json",
+      "note": "Hai lời kể xác nhận nước đã tràn đường hoặc có cứu người trong dòng lũ gần 22h. Cùng đợt với me-bon-arrival."
+    },
+    {
+      "id": "na-can-2-flash-flood",
+      "place": "Khu vực Nà Cần 2, xã Chiềng Sơ",
+      "hazard": "flash_flood",
+      "evidence_role": "flood_report",
+      "time_precision": "night_to_early_morning",
+      "spatial_status": "village_area",
+      "sources": [
+        "https://vov.vn/xa-hoi/tim-thay-thi-the-nan-nhan-bi-lu-quet-cuon-troi-tai-xa-chieng-so-son-la-post1218317.vov",
+        "https://congan.sonla.gov.vn/toa-sang-tinh-quan-dan-trong-lu-du/"
+      ],
+      "note": "Ghi nhận lũ cuốn người đêm 26 đến rạng sáng 27/07. Điểm tìm thấy nạn nhân cách vị trí bị cuốn hơn 4 km."
+    },
+    {
+      "id": "huoi-lech-flood",
+      "place": "Huổi Lếch, xã Mường Lầm",
+      "hazard": "flood",
+      "evidence_role": "flood_report",
+      "time_precision": "night_to_early_morning",
+      "spatial_status": "village_area",
+      "sources": ["https://mattran.sonla.gov.vn/content-1876-khan-truong-khac-phuc-thiet-hai-do-mua-lu.html"],
+      "note": "Báo cáo thiệt hại trong đợt mưa lũ đêm 26 đến rạng sáng 27/07. Giờ và điểm bị nước cuốn chưa rõ."
+    },
+    {
+      "id": "pung-hay-flash-flood",
+      "place": "Púng Hày, xã Huổi Một",
+      "hazard": "flash_flood",
+      "evidence_role": "flood_report",
+      "time_precision": "night",
+      "spatial_status": "village_area",
+      "sources": [
+        "https://dhtn.ttxvn.org.vn/tintuc/giai-a-giai-bua-liem-vang-lan-thu-x-nam-2025-dan-than-noi-tam-l-son-la-25213",
+        "https://sonlatv.vn/xa-huoi-mot-tap-trung-khac-phuc-hau-qua-do-mua-lu-28979.html"
+      ],
+      "note": "Lời kể hồi cứu ghi lũ quét đêm 26/07 ở bản. Báo địa phương ghi nhận bản còn bị cô lập sau đợt lũ."
+    },
+    {
+      "id": "dua-cat-flash-flood",
+      "place": "Đứa Cát, xã Chiềng Sơ",
+      "hazard": "flash_flood",
+      "evidence_role": "field_inspection",
+      "time_precision": "episode_only",
+      "spatial_status": "village_area",
+      "sources": ["https://congan.sonla.gov.vn/toa-sang-tinh-quan-dan-trong-lu-du/"],
+      "note": "Địa điểm lũ quét được ghi nhận trong chuyến kiểm tra sau đợt lũ. Chưa có giờ phát sinh tại bản."
+    },
+    {
+      "id": "xa-la-river-crest",
+      "place": "Trạm Xã Là, sông Mã",
+      "hazard": "river_flood",
+      "evidence_role": "river_stage_crest",
+      "time_precision": "official_hour",
+      "observed_from_local": "2025-07-27T02:00:00+07:00",
+      "observed_to_local": "2025-07-27T02:00:00+07:00",
+      "spatial_status": "river_gauge",
+      "stage_m": 282.96,
+      "above_alarm_level": 3,
+      "above_alarm_m": 1.46,
+      "sources": ["https://phongchongthientai.mard.gov.vn/Pages/bao-cao-nhanh-cong-tac-truc-ban-pctt-ngay-27-7-2025.aspx"],
+      "note": "Đỉnh mực nước trên sông chính, ghi theo báo cáo trực ban PCTT."
+    },
+    {
+      "id": "xa-la-river-recession",
+      "place": "Trạm Xã Là, sông Mã",
+      "hazard": "river_flood",
+      "evidence_role": "river_stage_recession",
+      "time_precision": "official_hour",
+      "observed_from_local": "2025-07-28T07:00:00+07:00",
+      "observed_to_local": "2025-07-28T07:00:00+07:00",
+      "spatial_status": "river_gauge",
+      "stage_m": 280.75,
+      "above_alarm_level": 2,
+      "above_alarm_m": 0.25,
+      "sources": ["https://phongchongthientai.mard.gov.vn/Pages/bao-cao-nhanh-cong-tac-truc-ban-pctt-ngay-27-7-2025.aspx"],
+      "note": "Mực nước còn cao và đang giảm vào sáng 28/07."
+    },
+    {
+      "id": "tan-yen-inundation-jul25",
+      "place": "Trụ sở xã và trường mầm non trung tâm Tân Yên",
+      "hazard": "local_inundation",
+      "evidence_role": "damage_report",
+      "time_precision": "report_cutoff_only",
+      "reported_by_local": "2025-07-25T11:00:00+07:00",
+      "spatial_status": "named_sites",
+      "sources": ["https://vov.vn/xa-hoi/kip-thoi-giup-dan-khac-phuc-hau-qua-mua-lu-tai-tinh-mien-nui-bien-gioi-son-la-post1217608.vov"],
+      "note": "Mốc 11h là mốc tổng hợp thiệt hại. Báo ghi nhận ngập cục bộ, chưa xác định giờ nước bắt đầu dâng."
+    },
+    {
+      "id": "huoi-co-landslide-jul25",
+      "place": "Huổi Co, xã Chiềng Khoong",
+      "hazard": "landslide",
+      "evidence_role": "damage_report",
+      "time_precision": "night_to_early_morning",
+      "reported_by_local": "2025-07-25T11:00:00+07:00",
+      "spatial_status": "village_area",
+      "sources": ["https://vov.vn/xa-hoi/kip-thoi-giup-dan-khac-phuc-hau-qua-mua-lu-tai-tinh-mien-nui-bien-gioi-son-la-post1217608.vov"],
+      "note": "Đất đá sạt từ taluy vào sau nhà trong đêm hoặc rạng sáng 25/07."
+    },
+    {
+      "id": "na-can-2-recovery-jul28",
+      "place": "Bờ sông Mã, khu vực Nà Cần 2",
+      "hazard": "flash_flood",
+      "evidence_role": "recovery_report",
+      "time_precision": "response_time_only",
+      "reported_by_local": "2025-07-28T13:30:00+07:00",
+      "spatial_status": "response_location",
+      "sources": ["https://vov.vn/xa-hoi/tim-thay-thi-the-nan-nhan-bi-lu-quet-cuon-troi-tai-xa-chieng-so-son-la-post1218317.vov"],
+      "note": "Khoảng 13h30 là giờ nhận tin phát hiện nạn nhân. Sự kiện lũ xảy ra đêm 26 đến rạng sáng 27/07."
+    }
+  ]
+}

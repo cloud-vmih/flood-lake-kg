@@ -4,7 +4,7 @@ import type { RunMode } from "./api/client";
 import { BasinPanel } from "./features/basins/BasinPanel";
 import { ImpactExplorer, useExplanation } from "./features/basins/ImpactExplorer";
 import { Overview, Summary, priorities, type Metric, type PriorityFilter } from "./features/basins/Overview";
-import { basinPriority, levels } from "./features/basins/priority";
+import { basinPriority, levels, trialLevels } from "./features/basins/priority";
 import { useLiveWeather } from "./features/basins/liveWeather";
 import { useBasinBase } from "./features/basins/useBasinBase";
 import { ReplayControls } from "./features/replay/ReplayControls";
@@ -13,12 +13,14 @@ import { ReplaySeries } from "./features/replay/ReplaySeries";
 import { useReplay } from "./features/replay/useReplay";
 import { RoutingPanel } from "./features/routing/RoutingPanel";
 import { useRouting } from "./features/routing/useRouting";
+import { useCandidatePoints } from "./features/routing/candidatePoints";
 import { PointForecast } from "./features/tomorrow/PointForecast";
 import { usePublishedView } from "./state/context";
 
 import {
   Activity,
   ArrowLeft,
+  BookOpen,
   CalendarClock,
   CircleHelp,
   Expand,
@@ -29,14 +31,18 @@ import {
   Network,
   PanelLeft,
   Radio,
+  Layers,
   Route,
   Waves,
   X,
 } from "lucide-react";
 import { MapThemes, ThemeLegend, ThemeCaption, AssetFilters, themes } from "./features/basins/MapThemes";
-import { useFacilities, useThematicMap } from "./features/basins/mapData";
+import { useFacilities, useThematicMap, useTrialMap } from "./features/basins/mapData";
 import { MapTools } from "./features/basins/MapTools";
 import { LivePanel } from "./features/basins/LivePanel";
+import { LiveHistory } from "./features/basins/LiveHistory";
+import { Methods } from "./features/basins/Methods";
+import { SonLa } from "./features/basins/SonLa";
 import { usePlaces, type ReferenceKey, type Focus } from "./features/basins/geography";
 
 const params = new URLSearchParams(window.location.search);
@@ -87,17 +93,26 @@ export default function App() {
   const [slot, setSlot] = useState(params.get("target") || "");
   const [selected, select] = useState(page === "basins" && /^\d+$/.test(recordId ?? "") ? recordId : "");
   const [hours, setHours] = useState(3);
+  const [trialOn, setTrialOn] = useState(params.get("threshold_demo") === "2025-07");
+  const [trialHour, setTrialHour] = useState(20);
   const [panel, setPanel] = useState<"basin" | "routing" | "impact">(
     page === "routing" ? "routing" : page === "impact" ? "impact" : "basin",
   );
-  const [workspace, setWorkspace] = useState<"overview" | "map" | "events">(
-    page === "events" ? "events" : page ? "map" : "overview",
+  const [workspace, setWorkspace] = useState<"overview" | "map" | "events" | "sonla" | "methods">(
+    page === "events" || page === "sonla" || page === "methods" ? page : page ? "map" : "overview",
   );
+  const analytical = workspace === "map" || workspace === "overview";
   const [metric, setMetric] = useState<Metric>("priority");
   const [filter, setFilter] = useState<PriorityFilter>("ALL");
   const [overlays, setOverlays] = useState<string[]>(["river", "facility", "road"]);
   const [product, setProduct] = useState<"CURRENT" | "PROJECTED">("CURRENT");
   const [horizon, setHorizon] = useState(1);
+  const [historyAt, setHistoryAt] = useState(() => {
+    const time = Date.parse(params.get("history") || "");
+    return Number.isFinite(time) && time <= Date.now()
+      ? new Date(Math.floor(time / 3600000) * 3600000).toISOString() : "";
+  });
+  const liveHistoryAt = mode === "operational" ? historyAt : "";
 
   const [refresh, setRefresh] = useState(0);
   const [replayId, setReplayId] = useState(page === "replay" ? (recordId ?? "") : params.get("replay") || "");
@@ -107,7 +122,7 @@ export default function App() {
   const replay = useReplay(
     scope,
     replayId,
-    mode === "retrospective" && workspace !== "events" && (!params.has("release") || Boolean(replayId)),
+    mode === "retrospective" && analytical && (!params.has("release") || Boolean(replayId)),
   );
   const timeline = replay.timeline;
   const index = slotIndex ?? Math.max(0, timeline?.slots.findIndex((item) => item.release_refs.length > 0) ?? 0);
@@ -120,11 +135,12 @@ export default function App() {
     mode,
     scope,
     mode === "retrospective" ? replayRef?.release_id || pinnedRelease : "",
-    mode === "retrospective" ? replayRef?.target_time || slot : "",
+    mode === "retrospective" ? replayRef?.target_time || slot : liveHistoryAt,
     refresh,
-    showRelease && workspace !== "events",
+    showRelease && analytical,
     hours,
-    mode === "operational" ? product : "CURRENT",
+    mode === "operational" && !liveHistoryAt ? product : "CURRENT",
+    Boolean(liveHistoryAt),
   );
   const layer = view?.layer ?? null;
   const replayReference =
@@ -133,13 +149,13 @@ export default function App() {
   const base = useBasinBase(
     scope,
     replayReference,
-    workspace !== "events" &&
+    analytical &&
       !layer &&
       ((mode === "operational" && phase !== "loading") || Boolean(replayReference)),
     refresh,
   );
-  const live = useLiveWeather(scope, selected, mode === "operational" && workspace !== "events", () =>
-    setRefresh((value) => value + 1),
+  const live = useLiveWeather(scope, selected, mode === "operational" && analytical, () =>
+    setRefresh((value) => value + 1), liveHistoryAt,
   );
   const geometry = layer ?? base;
   const basinOptions = geometry?.features.map(({ properties }) => properties.basin_id) ?? live?.basin_ids ?? [];
@@ -149,8 +165,14 @@ export default function App() {
   const routePanelOpen = panel === "routing";
   const stale = view?.status === "STALE";
   const routing = useRouting(target, routePanelOpen && !stale);
-  const explanation = useExplanation(target, basin, panel === "impact" && workspace !== "events");
-  const clock = replaySlot?.slot_time || target?.target_time;
+  const candidates = useCandidatePoints(routePanelOpen && !!target && !routing.loadingPoints &&
+    !routing.origins.some((point) => point.from_settlement_catalog));
+  const existingCandidates = new Set([...routing.origins, ...routing.destinations].map((p) => p.catalog_id));
+  const supplements = candidates.filter((p) => !existingCandidates.has(p.catalog_id));
+  const originMarkers = [...routing.origins, ...supplements.filter((p) => p.point_type === "settlement")];
+  const destinationMarkers = [...routing.destinations, ...supplements.filter((p) => p.point_type === "facility")];
+  const explanation = useExplanation(target, basin, panel === "impact" && analytical);
+  const clock = liveHistoryAt || replaySlot?.slot_time || target?.target_time;
   const counts = useMemo(() => {
     const totals = { PRIORITY_REVIEW: 0, MONITOR: 0, NOT_FLAGGED: 0, UNKNOWN: 0 };
     for (const feature of layer?.features ?? []) totals[basinPriority(feature.properties)]++;
@@ -173,7 +195,7 @@ export default function App() {
       setPinnedRelease(view.release.release_id);
       setSlot(view.layer.target_time);
     }
-    if (next === "operational") setSlotIndex(null);
+    if (next === "operational") { setSlotIndex(null); setHistoryAt(""); }
     setMode(next);
   }
 
@@ -192,6 +214,8 @@ export default function App() {
     "basins",
   ]);
   const [focus, setFocus] = useState<Focus | null>(null);
+  const [basemap, setBasemap] = useState<"dark" | "light" | "satellite">("dark");
+  const [opacity, setOpacity] = useState(0.65);
   const [wide, setWide] = useState(false);
   const [full, fullScreen] = useState(false);
   useEffect(() => {
@@ -211,9 +235,11 @@ export default function App() {
     ["impact", "Tác động", "Phơi nhiễm và KG", Network],
     ["routing", "Định tuyến", "So sánh tuyến", Route],
     ["events", "Sự kiện", "Sự kiện lịch sử", CalendarClock],
+    ["sonla", "Sơn La", "Thông tin Sơn La", Layers],
+    ["methods", "Phương pháp", "Phương pháp tính", BookOpen],
   ] as const;
   function navigate(key: (typeof nav)[number][0]) {
-    setWorkspace(key === "events" || key === "overview" ? key : "map");
+    setWorkspace(key === "events" || key === "overview" || key === "sonla" || key === "methods" ? key : "map");
     setPanel(key === "routing" || key === "impact" ? key : "basin");
     fullScreen(false);
     if (key === "overview") {
@@ -238,16 +264,21 @@ export default function App() {
     )
     .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
   const shownMetric = layer || themes.some(([key]) => key === metric) ? metric : "priority";
+  const demoTarget = isLive && params.get("threshold_demo") === "2025-07"
+    ? new Date(Date.UTC(2025, 6, 25, 17 + trialHour)).toISOString() : "";
+  const showTrial = isLive && !liveHistoryAt && panel === "basin" && trialOn && shownMetric === "priority";
   const [assets, toggleAssets] = useState(false);
   const [hidden, hide] = useState<string[]>([]);
   const [rainSource, setRainSource] = useState("rain");
   const [exactForecast, setExact] = useState(false);
   const version = view?.release.basin_version ?? base?.basin_version;
+  const trialMap = useTrialMap(geometry, version, scope, showTrial && analytical,
+                              live?.assessmentRevision ?? "", demoTarget);
   const referenceId = layer?.release_id ?? (!isLive ? replayReference : "");
   const inventory = useFacilities(
     scope,
     referenceId,
-    assets && workspace !== "events" && (isLive || !!referenceId),
+    assets && analytical && (isLive || !!referenceId),
   );
   const assetData = inventory?.data?.basin_version === version ? inventory?.data : undefined;
   const visibleAssets = useMemo(
@@ -263,14 +294,15 @@ export default function App() {
     scope,
     shownMetric,
     isLive,
-    isLive ? undefined : clock,
+    isLive && !liveHistoryAt ? undefined : clock,
     rainSource,
     forecastTime,
     live?.sources
       .filter((s) => s.status === "PROVISIONAL")
       .map((s) => s.event_id)
       .join(",") ?? "",
-    workspace !== "events",
+    analytical,
+    liveHistoryAt,
   );
   function chooseHorizon(n: number) {
     setExact(n !== 0);
@@ -302,7 +334,9 @@ export default function App() {
         ? "Chưa có timeline hồi cứu dùng GSMaP Standard hoặc ERA5-Land."
         : phase === "empty"
           ? isLive
-            ? product === "PROJECTED"
+            ? liveHistoryAt
+              ? "Giờ này chưa có tác động được công bố."
+              : product === "PROJECTED"
               ? "Chưa có release Gold dự phóng."
               : "Chưa có release Live cho Sơn La."
             : "Chưa có release hồi cứu cho phạm vi này."
@@ -353,7 +387,7 @@ export default function App() {
             <span>Hiện tại · UTC+7</span>
             <strong data-testid="current-time">{localTime(new Date(now).toISOString())}</strong>
           </div>
-          {workspace !== "events" && (
+          {analytical && (
             <>
               <div className="release-time">
                 <span>{!clock && sourceTime ? "Mốc nguồn" : "Giờ hiệu lực"} · UTC+7</span>
@@ -401,8 +435,18 @@ export default function App() {
             onReplay={openReplay}
             onChoose={setEventId}
           />
+        ) : workspace === "methods" ? <Methods /> : workspace === "sonla" ? (
+          <SonLa scope={scope} onMap={(section) => {
+            navigate("basin");
+            if (section === "facilities") toggleAssets(true);
+            if (section === "rivers" || section === "roads")
+              setReference((previous) => previous.includes(section) ? previous : [...previous, section]);
+          }} />
         ) : (
           <>
+            {isLive && !demoTarget && <LiveHistory target={liveHistoryAt} now={now} setTarget={(value) => {
+              setHistoryAt(value); setRainSource("rain");
+            }} releaseMode={view?.release.run_mode} />}
             {(phase === "error" || stale || replay.error) && (
               <div className="notice" role="alert">
                 <span>
@@ -425,13 +469,44 @@ export default function App() {
               <section className="map-panel" aria-label="Bản đồ lưu vực">
                 <MapThemes
                   metric={shownMetric}
-                  setMetric={chooseMetric}
+                  setMetric={(key) => { setTrialOn(false); chooseMetric(key); }}
                   assets={assets}
                   toggle={() => toggleAssets(!assets)}
+                  trial={showTrial}
+                  toggleTrial={isLive && !liveHistoryAt && panel === "basin"
+                    ? () => { setTrialOn(!showTrial); chooseMetric("priority"); } : undefined}
                 />
+                <div className="basemap-controls">
+                  <label>Nền bản đồ
+                    <select aria-label="Nền bản đồ" value={basemap}
+                            onChange={(event) => setBasemap(event.target.value as typeof basemap)}>
+                      <option value="dark">Địa hình tối</option><option value="light">Địa hình sáng</option>
+                      <option value="satellite">Vệ tinh Sentinel‑2</option>
+                    </select>
+                  </label>
+                  <label>Độ đậm lớp dữ liệu
+                    <input aria-label="Độ đậm lớp dữ liệu" type="range" min="0.05" max="0.95" step="0.05"
+                           value={opacity} onChange={(event) => setOpacity(Number(event.target.value))} />
+                  </label>
+                </div>
+                {showTrial && demoTarget && (
+                  <label className="map-tools">
+                    Mốc mô phỏng PDIR 26–28/07/2025
+                    <select aria-label="Mốc mô phỏng ngưỡng Live" value={trialHour}
+                            onChange={(event) => setTrialHour(Number(event.target.value))}>
+                      {Array.from({ length: 72 }, (_, index) => (
+                        <option key={index} value={index}>{localTime(new Date(Date.UTC(2025, 6, 25, 17 + index)).toISOString())}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <MapTools
                   facilities={visibleAssets}
+                  routingPoints={routePanelOpen ? routing.pickSide === "origin" ? originMarkers
+                    : routing.pickSide === "destination" ? destinationMarkers : [...originMarkers, ...destinationMarkers]
+                    : undefined}
                   live={isLive}
+                  historical={Boolean(liveHistoryAt)}
                   rainSource={rainSource}
                   setRainSource={setRainSource}
                   horizon={exactForecast ? horizon : 0}
@@ -461,33 +536,40 @@ export default function App() {
                 <div className="map-stage">
                   <Suspense fallback={<div className="map-canvas" />}>
                     <BasinMap
-                      layer={thematic.mapped}
+                      layer={showTrial ? trialMap.mapped : thematic.mapped}
                       facilities={visibleAssets}
                       version={version}
                       selected={basin}
                       onSelect={choose}
                       origin={routing.origin}
                       destination={routing.destination}
-                      route={routing.mapResult}
+                      route={showTrial ? undefined : routing.mapResult}
                       places={places}
                       focus={focus}
                       reference={reference}
-                      published={!!layer}
+                      basemap={basemap}
+                      opacity={opacity}
+                      published={showTrial ? Boolean(trialMap.result) : !!layer}
                       pickPoints={
                         routing.pickSide === "origin"
-                          ? routing.origins
+                          ? originMarkers
                           : routing.pickSide === "destination"
-                            ? routing.destinations
+                            ? destinationMarkers
                             : undefined
                       }
+                      mapPoints={panel === "routing" ? [...originMarkers, ...destinationMarkers] : undefined}
                       onPick={(id) => {
-                        if (routing.pickSide) routing.changePoint(routing.pickSide, id);
+                        if (!routing.pickSide) return;
+                        const point = typeof id === "string" ? supplements.find((p) => p.access_point_id === id) : null;
+                        if (point?.coordinates) routing.changePoint(routing.pickSide,
+                          { longitude: point.coordinates[0], latitude: point.coordinates[1] }, point.name);
+                        else routing.changePoint(routing.pickSide, id);
                       }}
                       metric={shownMetric}
-                      filter={layer ? filter : "ALL"}
+                      filter={!showTrial && layer ? filter : "ALL"}
                       overlays={overlays}
-                      overlay={explanation.data?.overlay}
-                      highlighted={explanation.focusedFeature}
+                      overlay={showTrial ? undefined : explanation.data?.overlay}
+                      highlighted={showTrial ? undefined : explanation.focusedFeature}
                     />
                   </Suspense>
                   <button
@@ -499,11 +581,14 @@ export default function App() {
                     {full ? <Minimize /> : <Expand />}
                   </button>
                   <div className="map-caption">
-                    {shownMetric !== "priority" ? (
+                    {showTrial ? (
+                      <>PDIR‑Now · {demoTarget ? "Mô phỏng lịch sử" : "Đánh giá Live thử nghiệm"}
+                        {trialMap.result?.target_time && " · " + localTime(trialMap.result.target_time)}</>
+                    ) : shownMetric !== "priority" ? (
                       <ThemeCaption
                         metric={shownMetric}
                         state={thematic}
-                        live={isLive}
+                        live={isLive && !liveHistoryAt}
                         hours={hours}
                         clock={clock}
                         localTime={localTime}
@@ -522,7 +607,10 @@ export default function App() {
                       "Phạm vi Sơn La"
                     )}
                   </div>
-                  {!layer && shownMetric === "priority" && (
+                  {showTrial && trialMap.message && (
+                    <div role="status" className="map-context">{trialMap.message}</div>
+                  )}
+                  {!showTrial && !layer && shownMetric === "priority" && (
                     <div role="status" className={base ? "map-context" : "map-message"}>
                       {mapMessage}
                     </div>
@@ -531,6 +619,7 @@ export default function App() {
                     {(
                       [
                         ["communes", "Xã, phường"],
+                        ["districts", "Huyện năm 2020"],
                         ["basins", "Lưu vực"],
                         ["roads", "Đường"],
                         ["rivers", "Sông, suối"],
@@ -550,11 +639,6 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                  {routing.pickSide && (
-                    <button className="pick-notice" onClick={() => routing.setPickSide(null)}>
-                      Chọn điểm {routing.pickSide === "origin" ? "đi" : "đến"} trên bản đồ <X />
-                    </button>
-                  )}
                   <div className="credits">
                     <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
                       © OpenStreetMap
@@ -563,10 +647,21 @@ export default function App() {
                     <a href="/geography/credits.txt" target="_blank" rel="noreferrer">
                       HydroSHEDS · Copernicus · ESA · Địa giới 2025
                     </a>
+                    {basemap === "satellite" && <>{" · "}<a href="https://cloudless.eox.at/" target="_blank" rel="noreferrer">
+                      EOxCloudless · Ảnh Copernicus Sentinel đã xử lý (2020)
+                    </a></>}
+                    {reference.includes("districts") && <>{" · "}<a href="https://www.geoboundaries.org/" target="_blank" rel="noreferrer">
+                      geoBoundaries · OCHA ROAP · Govt. of Viet Nam
+                    </a></>}
                   </div>
                 </div>
                 <div className="legend" aria-label="Chú giải bản đồ">
-                  {shownMetric !== "priority" ? (
+                  {showTrial ? (
+                    Object.entries(trialLevels).map(([key, item]) => {
+                      const count = trialMap.counts[key as keyof typeof trialLevels];
+                      return count ? <span key={key}><i style={{ background: item.color }} />{item.label} <b>{count}</b></span> : null;
+                    })
+                  ) : shownMetric !== "priority" ? (
                     <ThemeLegend state={thematic} metric={shownMetric} selected={basin} />
                   ) : layer ? (
                     <>
@@ -592,8 +687,8 @@ export default function App() {
               <div className="workspace-sidebar" key={screen + basin}>
                 {isLive && panel === "basin" && (
                   <>
-                    <PointForecast basin={selected} onSelectBasin={select} />
-                    <label className="product">
+                    {!liveHistoryAt && <PointForecast basin={selected} onSelectBasin={select} />}
+                    {!liveHistoryAt && <label className="product">
                       Sản phẩm
                       <select
                         value={product}
@@ -602,14 +697,17 @@ export default function App() {
                         <option value="CURRENT">Đánh giá hiện tại</option>
                         <option value="PROJECTED">Đánh giá dự phóng Gold</option>
                       </select>
-                    </label>
+                    </label>}
                     <LivePanel
                       now={now}
                       live={live}
+                      scope={scope}
                       selected={basin}
                       horizon={horizon}
                       setHorizon={chooseHorizon}
                       localTime={localTime}
+                      demoTarget={demoTarget}
+                      historyAt={liveHistoryAt}
                     />
                   </>
                 )}

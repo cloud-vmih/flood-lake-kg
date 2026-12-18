@@ -53,6 +53,13 @@ def pinned_release(repository: Repository, release_id: Identifier) -> dict:
     return _release_response(repository.get(release_id))
 
 
+@router.get("/live/history/release")
+def release_at_hour(repository: Repository, scope_id: Identifier, target_time: AwareDatetime) -> dict:
+    release = repository.at_hour(scope_id, target_time)
+    # Historical viewing deliberately pins a published fact even after its Live TTL.
+    return {"status": "PUBLISHED", "release": release.model_dump(mode="json")} if release else _release_response(None)
+
+
 @router.get("/map/layers/basins")
 def basin_map(
     repository: Repository, release_id: Identifier, target_time: AwareDatetime | None = None,

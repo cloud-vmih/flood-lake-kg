@@ -12,6 +12,7 @@ import pyarrow as pa
 from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, LessThanOrEqual
 
+from flashflood_data.live.threshold_policy import PDIR_DECISION_POLICY
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     ASSESSMENT_SIGNALS,
     HOUR,
@@ -57,7 +58,7 @@ def _timestamp(value):
     return None if value is None else value.astimezone(UTC)
 
 
-def _candidate(row):
+def _candidate(row, *, live_pdir=False):
     target = _timestamp(row["target_time"])
     cutoff = _timestamp(row.get("observation_cutoff"))
     if target is None or (cutoff is not None and cutoff > target):
@@ -68,6 +69,11 @@ def _candidate(row):
             raise ValueError(f"Gold assessment signal outside domain: {signal}")
     available = sum(row[signal] is not None for signal in ASSESSMENT_SIGNALS)
     status = "NO_DATA" if not available else "OK" if available == len(ASSESSMENT_SIGNALS) else "PARTIAL"
+    if live_pdir:
+        evidence = row["source_refs"]["classification"]
+        status = evidence["input_data_status"]
+        if evidence["policy_id"] != PDIR_DECISION_POLICY or status not in {"OK", "PARTIAL", "NO_DATA"}:
+            raise ValueError("invalid PDIR trial classification evidence")
     if row["data_status"] != status or row["quality_status"] not in {"passed", "warning"}:
         raise ValueError("Gold assessment status does not match signal availability")
     for name in ("cn_base", "cn_selected"):
@@ -87,7 +93,7 @@ def _candidate(row):
         **row,
         "target_time": target.isoformat(),
         "observation_cutoff": cutoff.isoformat() if cutoff is not None else None,
-        "reason_codes": sorted({*row["reason_codes"], "THRESHOLD_UNCALIBRATED"}),
+        "reason_codes": sorted(set(row["reason_codes"]) if live_pdir else {*row["reason_codes"], "THRESHOLD_UNCALIBRATED"}),
         "quality_status": "warning" if status != "OK" else row["quality_status"],
     }
 
@@ -118,6 +124,7 @@ def _rank_policy_results(rows):
 def prepare_sets(plan, candidates, *, thresholds=None, seasonal=None) -> tuple[AssessmentSet, ...]:
     """Hash the whole selected basin set, independently from order and snapshot metadata."""
     request = AssessmentRequest.model_validate(plan["request"])
+    live_pdir = "live_pdir" in plan
     if request.run_mode == "operational" and thresholds is not None and thresholds.validation_status == "experimental":
         thresholds = None
     expected_basins = set(plan["basin_ids"])
@@ -125,7 +132,7 @@ def prepare_sets(plan, candidates, *, thresholds=None, seasonal=None) -> tuple[A
     expected_groups = {(target, window) for target in request.targets for window in _plan_windows(plan)}
     groups = defaultdict(dict)
     for row in candidates:
-        selected = _candidate(row)
+        selected = _candidate(row, live_pdir=live_pdir)
         target = _timestamp(selected["target_time"])
         window = selected.get("window_hours", WINDOW_HOURS)
         basin = selected["basin_id"]
@@ -137,7 +144,7 @@ def prepare_sets(plan, candidates, *, thresholds=None, seasonal=None) -> tuple[A
             raise ValueError("Gold assessment candidate uses a different basin version")
         if seasonal is not None:
             selected = seasonal.apply_rain(selected, request)
-        if (seasonal is not None or thresholds is not None) and window == WINDOW_HOURS:
+        if not live_pdir and (seasonal is not None or thresholds is not None) and window == WINDOW_HOURS:
             selected = apply_policy_a(selected, plan, request, seasonal or thresholds, seasonal=seasonal is not None)
             if threshold_ref := plan.get("classification_threshold_ref"):
                 selected["source_refs"]["classification"]["threshold_sha256"] = threshold_ref["sha256"]
@@ -475,6 +482,7 @@ class AssessmentPublisher:
                         ),
                         **({"selection_end": plan["seasonal_reference"]["selection_end"]}
                            if "seasonal_reference" in plan else {}),
+                        **({"live_pdir": plan["live_pdir"]} if "live_pdir" in plan else {}),
                         **(
                             {"live_input_receipt": plan["live_input_receipt"]}
                             if "live_input_receipt" in plan else {}
@@ -500,6 +508,7 @@ class AssessmentPublisher:
                     "scope_id": batch.rows[0]["spatial_scope_id"],
                     "is_full_scope": plan["is_full_scope"],
                     "run_mode": batch.rows[0]["run_mode"],
+                    **({"graph_version": plan["live_pdir"]["graph_version"]} if "live_pdir" in plan else {}),
                 }
             )
         if audit_results:

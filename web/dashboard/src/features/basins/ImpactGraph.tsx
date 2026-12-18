@@ -36,7 +36,9 @@ function GraphCanvas({ rows, selected, choose }: { rows: Rows; selected?: string
     if (!root.current || !rows.length) return;
     const center = rows[0].root;
     const nodes = new Map(rows.map(({ node }) => [node.id, node]));
-    nodes.set(center.id, { ...center, label: center.key, kind: "BasinNode" });
+    for (const { root: basin } of rows) {
+      nodes.set(basin.id, { ...basin, label: basin.key, kind: "BasinNode" });
+    }
     const edges = new Map(rows.flatMap((row) => row.edges.map((edge) => [edge.id, edge] as const)));
     const graph = cytoscape({
       container: root.current,
@@ -148,7 +150,7 @@ export default function ImpactGraph({
 }: {
   rows: Rows;
   onSelect: (basin: string) => void;
-  onFocus: (key?: string) => void;
+  onFocus?: (key?: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [expanded, setExpanded] = useState(false);
@@ -158,7 +160,7 @@ export default function ImpactGraph({
   function choose(id?: string) {
     const node = rows.find((row) => row.node.id === id)?.node;
     setSelected(node?.id);
-    onFocus(node?.key);
+    onFocus?.(node?.key);
     if (node?.kind === "BasinNode") {
       dialog.current?.close();
       onSelect(node.key);

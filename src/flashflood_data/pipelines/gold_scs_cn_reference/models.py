@@ -22,6 +22,10 @@ SEASONAL_MONTHS = (6, 7, 8, 9)
 SEASONAL_EXCESS_KIND = "excess_p95"
 SEASONAL_RUNOFF_KIND = "surface_runoff_p95"
 SEASONAL_SOURCE_POLICY = "era5-land-exact-profile-v1"
+LIVE_PDIR_MODE = "publish_live_pdir_trial"
+LIVE_PDIR_KIND = "live_pdir_experimental_v1"
+LIVE_PDIR_ALGORITHM_VERSION = "scs-cn-reference-live-pdir-v1"
+LIVE_PDIR_SOURCE_POLICY = "pdir-now-exact-hourly-profile-v1"
 POLICY_PATH = "config/quality/gold_basin_scs_cn_reference.yaml"
 
 
@@ -76,3 +80,10 @@ class SeasonalPublishRequest(BaseModel):
     mode: Literal["publish_seasonal"]
     artifact_dir: str = Field(default="dataset/lakehouse/staging/seasonal-threshold-study-repaired", min_length=1)
     artifact_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class LivePdirPublishRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    mode: Literal["publish_live_pdir_trial"]
+    artifact_dir: str = Field(default="dataset/qa/weather_calibration/live-reference-20261216-5h", min_length=1)

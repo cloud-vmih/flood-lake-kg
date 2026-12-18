@@ -21,6 +21,32 @@ redis.call('SET', KEYS[4], ARGV[2], 'PXAT', expiry + 86400000)
 return 'LATEST'
 """
 
+_PUBLISH_TRIAL = """
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local expiry = tonumber(ARGV[1])
+if expiry <= now then return 'EXPIRED' end
+local target = redis.call('GET', KEYS[2])
+if target and target > ARGV[2] then return 'HISTORICAL' end
+local revision = redis.call('GET', KEYS[3])
+if revision == ARGV[3] then return 'REPLAY' end
+redis.call('SET', KEYS[1], ARGV[4], 'PXAT', expiry)
+redis.call('SET', KEYS[2], ARGV[2], 'PXAT', expiry)
+redis.call('SET', KEYS[3], ARGV[3], 'PXAT', expiry)
+return 'PUBLISHED'
+"""
+
+_RETAIN_TRIAL_RAIN = """
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+if tonumber(ARGV[1]) <= now then return 'EXPIRED' end
+local rank = redis.call('GET', KEYS[2])
+if rank and rank >= ARGV[2] then return 'REPLAY' end
+redis.call('SET', KEYS[1], ARGV[3], 'PXAT', ARGV[1])
+redis.call('SET', KEYS[2], ARGV[2], 'PXAT', ARGV[1])
+return 'RETAINED'
+"""
+
 
 def latest_key(scope, source):
     if source not in SOURCES:
@@ -45,4 +71,38 @@ def publish_grid(redis, document):
         _PUBLISH, 4, slot, f"{slot}:rank", key, f"{key}:rank",
         str(int(expiry.timestamp() * 1000)), rank,
         json.dumps(payload, separators=(",", ":"), allow_nan=False),
+    )
+
+
+def trial_key(scope):
+    return f"floodlake:live-threshold:v1:{scope}:latest"
+
+
+def hour_id(value):
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def trial_rain_keys(scope, end):
+    return f"floodlake:live-threshold:v1:{scope}:pdir:{hour_id(end)}"
+
+
+def retain_trial_rain(redis, document, window, expires_at):
+    """Retain exact hourly revisions independently of the Live weather display TTL."""
+    end = datetime.fromisoformat(window["window_end"])
+    key = trial_rain_keys(document["scope_id"], end)
+    rank = "/".join((hour_id(datetime.fromisoformat(document["available_at"])), document["event_id"]))
+    payload = {**document, "windows": [window]}
+    return redis.eval(
+        _RETAIN_TRIAL_RAIN, 2, key, f"{key}:rank",
+        str(int(expires_at.timestamp() * 1000)), rank,
+        json.dumps(payload, separators=(",", ":"), allow_nan=False),
+    )
+
+
+def publish_trial(redis, document, target, expires_at):
+    key = trial_key(document["scope_id"])
+    return redis.eval(
+        _PUBLISH_TRIAL, 3, key, f"{key}:target", f"{key}:revision",
+        str(int(expires_at.timestamp() * 1000)), hour_id(target), document["revision"],
+        json.dumps(document, separators=(",", ":"), allow_nan=False),
     )

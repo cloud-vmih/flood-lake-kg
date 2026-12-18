@@ -89,6 +89,43 @@ trực tiếp có bằng chứng từ header của các file chỉ mục NOAA. T
 lịch sử hiện tại vẫn được lưu riêng. PDIR‑Now là dữ liệu hồi cứu theo giờ
 hiệu lực và giờ tải, không suy đoán giờ có dữ liệu trong quá khứ.
 
+### Đo độ phủ trước khi chốt ngưỡng Live
+
+`tools.calibration.pdir_rain_coverage` đếm theo từng basin và lưới PDIR.
+Một cửa sổ chỉ được tính khi có đủ các giờ liên tiếp cùng lưới, mỗi giờ
+có lượng mưa hợp lệ và đạt độ phủ diện tích yêu cầu của Gold. JSON lưu
+số giờ hợp lệ, độ phủ và P99 thăm dò riêng cho các cửa sổ 1, 3 và 6 giờ
+trong từng mùa. Cột `role` phân biệt các mùa fit và mùa giữ riêng. P99
+trong báo cáo là thống kê theo giờ hiệu lực của archive.
+
+```bash
+out=dataset/qa/weather_calibration/live-offline-20261216
+mkdir -p "$out"
+docker compose exec -T -w /opt/flashflood airflow-scheduler \
+  python -m tools.calibration.pdir_rain_coverage \
+  --trino http://trino:8080 --offline-weather dataset/qa/weather_calibration/offline_weather \
+  --weather-snapshot 5224125223518941405 --basin-snapshot 8428447966213941176 \
+  --basin-version basin-0a49319fd6108824 --fit-year 2022 --fit-year 2023 --holdout-year 2024 \
+  --output "$out/pdir-rain-coverage-2022-2024.json"
+```
+
+Với GFS, dùng `tools.calibration.gfs_runoff_reference --coverage-only` để
+đo độ phủ cùng cách chia năm. Công cụ chọn từng cửa sổ 3 giờ từ một
+cycle GFS có đủ lead và khả dụng trước hạn của Gold. Sau khi bổ sung
+hồ sơ đợt mưa độc lập, dùng `--storms` để đánh giá ứng viên P95. Hai
+báo cáo độ phủ lưu dấu vết snapshot và checksum các lô Parquet đã đọc.
+
+Phép đo ngày 16/12/2026 dùng 179 lưu vực HydroBASINS L12. PDIR có độ phủ
+cửa sổ 3 giờ là 99,90% trong mùa mưa 2022 và 100% trong mùa mưa 2023.
+Sau khi hoàn tất cả 22 lô mùa giữ riêng 2024, độ phủ cửa sổ 1, 3 và 6 giờ
+đạt 100% trên cả 179 lưu vực. Xem
+[lượt hiệu chỉnh ngưỡng Live](son-la-live-rainy-reference-20261216.md)
+để theo dõi mưa dư, runoff và các ngưỡng ứng viên. Truy vấn Silver trên
+cùng giai đoạn chưa tìm thấy sự kiện hiện hành có thời điểm bắt đầu
+trong ba mùa mưa này. Báo cáo độ phủ chưa xác nhận khả năng phát hiện lũ.
+Các nguồn đối chiếu để bổ sung nhãn được lưu trong
+[hồ sơ rà soát sự kiện 2022–2024](son-la-live-event-review-2022-2024.md).
+
 ## Backfill tập hiệu chỉnh GFS và PDIR-Now
 
 Chạy [job backfill trực tiếp](../../tools/calibration/direct_weather_backfill.py)

@@ -279,6 +279,8 @@ class ImpactInputs:
                 if graph["basin_version"] != basin_version or graph["scope_id"] != meta["scope_id"]:
                     continue
                 version = graph["graph_version"]
+                if meta.get("live_pdir") and version != meta["live_pdir"]["graph_version"]:
+                    continue
                 if version not in scopes:
                     scopes[version] = self._graph_basins(graph, pins)
                 if scopes[version] == basin_ids:

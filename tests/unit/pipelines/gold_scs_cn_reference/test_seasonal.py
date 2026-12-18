@@ -2,6 +2,7 @@ import csv
 import json
 import shutil
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,8 +20,9 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
 )
 from flashflood_data.pipelines.gold_basin_flood_assessment.publish import AssessmentPublisher
 from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import AssessmentRuntime
-from flashflood_data.pipelines.gold_scs_cn_reference import models, seasonal
+from flashflood_data.pipelines.gold_scs_cn_reference import live_pdir, models, seasonal
 from flashflood_data.pipelines.gold_scs_cn_reference.runtime import ReferenceRuntime
+from flashflood_data.shared.basin_scope import assessment_scope_id
 
 ROOT = Path(__file__).resolve().parents[4]
 GRID = "era5-grid"
@@ -95,7 +97,8 @@ def runtime(tmp_path):
                                    submitter=SimpleNamespace(), checkpoint_root=tmp_path)
     audited = assessment._audited_snapshots
     sources = {BASIN: [(101, {"build_signature": "basis-basin"})],
-               CURVE_NUMBER: [(202, {"cn_build_version": "cn-v1"})], WEATHER: [(303, {})]}
+               CURVE_NUMBER: [(202, {"cn_build_version": "cn-v1"})],
+               WEATHER: [(303, {"published_at": "2026-12-09T00:00:00+00:00"})]}
     assessment._audited_snapshots = lambda name, **opts: sources[name] if name in sources else audited(name, **opts)
     assessment._basins = lambda request, cutoff, **kwargs: (101, "v1", ["1", "2"], True)
     assessment._curve_number = lambda request, version, cutoff, **kwargs: (202, "cn-v1")
@@ -237,3 +240,94 @@ def test_seasonal_replay_cannot_assess_selection_year_even_after_publication(run
     assert plan["seasonal_reference"]["selection_end"] == "2024-09-30T17:00:00+00:00"
     with pytest.raises(ValueError, match="seasonal model-selection cutoff"):
         runtime.assessment._with_request(plan, request)
+
+
+@pytest.fixture
+def live_request(runtime, monkeypatch):
+    root = runtime.assessment.root
+    folder = root / "live-study"
+    folder.mkdir()
+    config_path = Path("live-reference.json")
+    monkeypatch.setattr(live_pdir, "REFERENCE_PATH", config_path)
+    years = (2022, 2023, 2024)
+    profile = ["pdir_now", "pdir_now_hourly", "pdir-test-grid"]
+    parameters = {"warmup_hours": 48, "dry_gap_hours": 5, "initial_abstraction_ratio": 0.2,
+                  "minimum_weather_coverage": 0.8, "minimum_cn_coverage": 0.95, "cn_snapshot": 202,
+                  "basin_version": "v1", "cn_build_version": "cn-v1"}
+    receipt = {
+        **parameters, "cn_mode": "fixed_cn_ii", "clock": "archive_valid_time_only",
+        "signal_sha256": "a" * 64, "basin_snapshot": 101, "weather_snapshot": 303, "basin_count": 2,
+        "years": years, "periods": [[stamp.isoformat() for stamp in seasonal._study_period(year)] for year in years],
+    }
+    receipt_bytes = json.dumps(receipt).encode()
+    (folder / "pdir-signals.json").write_bytes(receipt_bytes)
+    thresholds = {
+        "1": {"rain_1h_mm": 10, "rain_3h_mm": 20, "rain_6h_mm": 35, "excess_3h_mm": 8},
+        "2": {"rain_1h_mm": 10, "rain_3h_mm": 20, "rain_6h_mm": 35, "excess_3h_mm": None},
+    }
+    rows = []
+    for basin, metrics in thresholds.items():
+        for signal, value in metrics.items():
+            _, width, quantile = live_pdir._METRICS[signal]
+            rows.append({
+                "basin_id": basin, "signal": signal, "window_hours": width, "quantile": quantile,
+                "source_id": profile[0], "source_product": profile[1], "source_grid_version": profile[2],
+                "candidate_mm": value, "fit_sample_count": 5500, "fit_independent_storm_count": 28,
+                "fit_tail_sample_count": 70, "fit_tail_storm_count": 5, "fit_eligible": True,
+                "stable_across_fit_seasons": value is not None, "fit_reference_coverage_fraction": 5500 / 5856,
+                "fit_coverage_by_year": {2022: 2750 / 2928, 2023: 2750 / 2928},
+            })
+    fit = {
+        **parameters, "version": "pdir-trial-test", "status": "experimental", "cn_mode": "fixed_cn_ii",
+        "validation": "coverage_and_workload_only", "eligible_for_operational_publish": False,
+        "pdir_receipt_sha256": sha256(receipt_bytes).hexdigest(), "pdir_signals_sha256": receipt["signal_sha256"],
+        "fit_years": years[:2], "holdout_year": years[-1], "months": [6, 7, 8, 9],
+        "maximum_fit_year_quantile_ratio": 2, "basin_results": rows,
+        "fit_quality_gate": {"minimum_samples": 240, "minimum_independent_storms": 10, "minimum_tail_samples": 10,
+                             "minimum_coverage_fraction": 0.75, "minimum_tail_storms": 3},
+    }
+    fit_bytes = json.dumps(fit).encode()
+    (folder / "experimental-reference.json").write_bytes(fit_bytes)
+    (root / config_path).write_text(json.dumps({
+        **parameters, "status": "experimental", "version": fit["version"], "months": fit["months"],
+        "scope_id": assessment_scope_id("v1", thresholds), "profiles": dict.fromkeys(thresholds["1"], profile),
+        "reference_sha256": sha256(fit_bytes).hexdigest(), "thresholds": thresholds,
+    }))
+    return models.LivePdirPublishRequest(mode=models.LIVE_PDIR_MODE, artifact_dir="live-study")
+
+
+def test_pdir_live_trial_is_audited_idempotent_and_has_its_own_reference_kind(runtime, live_request):
+    plan = runtime.plan(live_request)
+    result = runtime.publish(runtime.fit(plan), "first-pdir")
+    repeat = runtime.publish(runtime.fit(plan), "repeated-pdir")
+    assert repeat == {"reference_set_id": result["reference_set_id"],
+                      "snapshot_id": result["snapshot_id"], "status": "skipped"}
+    assert (result["usable_rows"], result["warning_rows"], result["missing_metrics"]) == (7, 1, 0)
+    snapshot, metadata = runtime.assessment._audited_snapshots(REFERENCE)[0]
+    assert snapshot == result["snapshot_id"]
+    assert metadata["reference_set_kind"] == models.LIVE_PDIR_KIND
+    assert metadata["reference_years"] == [2022, 2023] and metadata["holdout_year"] == 2024
+    assert metadata["eligible_for_operational_publish"] is False
+    assert plan["pins"] == {BASIN: 101, CURVE_NUMBER: 202, WEATHER: 303}
+    rows = runtime.assessment._table(REFERENCE).scan(snapshot_id=snapshot).to_arrow().to_pylist()
+    assert len(rows) == 8 and len({r["reference_id"] for r in rows}) == 8
+    assert {r["expected_count"] for r in rows} == {5856}
+    rejected, = [r for r in rows if r["quality_status"] == "warning"]
+    assert rejected["p95_mm"] is None and "UNSTABLE_FIT_SEASONS" in rejected["quality_flags_json"]
+
+    target = datetime(2025, 7, 15, tzinfo=UTC)
+    as_of = datetime.now(UTC) + timedelta(hours=1)
+    for mode in ("operational", "retrospective"):
+        request = AssessmentRequest(start=target, end=target + timedelta(hours=1), as_of_time=as_of, run_mode=mode,
+                                    reference_set_id=result["reference_set_id"])
+        with pytest.raises(ValueError, match="experimental PDIR references"):
+            runtime.assessment._reference(request, "v1", as_of, "cn-v1")
+
+
+def test_pdir_live_trial_rejects_changed_receipt(runtime, live_request):
+    plan = runtime.plan(live_request)
+    path = runtime.assessment.root / live_request.artifact_dir / "pdir-signals.json"
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("\n")
+    with pytest.raises(ValueError, match="checksums"):
+        runtime.publish(plan, "changed-pdir")

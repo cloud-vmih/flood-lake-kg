@@ -14,6 +14,13 @@ export function addReferenceLayers(map: MapLibreMap) {
     ],
   });
   map.addLayer({ id: "relief", type: "raster", source: "dem" }, "basin-fill");
+  map.addSource("satellite", {
+    type: "raster",
+    tiles: ["https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg"],
+    tileSize: 256, maxzoom: 14, bounds: [101.9, 19.7, 106.5, 22.9],
+  });
+  map.addLayer({ id: "satellite", type: "raster", source: "satellite",
+                 layout: { visibility: "none" } }, "basin-fill");
   const [west, south, east, north] = rasters.bounds;
   for (const id of ["landcover", "elevation"]) {
     map.addSource(id, {
@@ -37,9 +44,20 @@ export function addReferenceLayers(map: MapLibreMap) {
       "basin-fill",
     );
   }
-  for (const layer of ["communes", "roads", "rivers"]) {
+  for (const layer of ["communes", "districts", "roads", "rivers"]) {
     map.addSource(layer, { type: "geojson", data: "/geography/" + layer + ".geojson" });
   }
+  map.addLayer({
+    id: "district-area", type: "fill", source: "districts", paint: { "fill-opacity": 0 },
+  });
+  map.addLayer({
+    id: "district-casing", type: "line", source: "districts",
+    paint: { "line-color": "#211633", "line-width": 4.3, "line-opacity": 0.82 },
+  });
+  map.addLayer({
+    id: "districts", type: "line", source: "districts",
+    paint: { "line-color": "#e5baff", "line-width": 2.2, "line-dasharray": [5, 2] },
+  });
   map.addLayer({
     id: "commune-focus",
     type: "line",
@@ -108,9 +126,10 @@ export function addReferenceLayers(map: MapLibreMap) {
     type: "line",
     source: "roads",
     paint: {
-      "line-color": "#ffc467",
+      "line-color": ["match", ["get", "highway"],
+        ["trunk", "primary", "motorway"], "#ffb04a", "secondary", "#ffd080", "#ffead0"],
       "line-opacity": 1,
-      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 0.95, 12, 2.7],
+      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.45, 12, 3.3],
     },
   });
   map.addLayer({
@@ -184,9 +203,9 @@ export function addReferenceLayers(map: MapLibreMap) {
     filter: ["==", ["geometry-type"], "Point"],
     paint: {
       "circle-color": ["get", "color"],
-      "circle-stroke-width": 1.8,
+      "circle-stroke-width": 2.2,
       "circle-stroke-color": "#0d182b",
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 7, 4.5, 12, 7],
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 7, 5, 12, 8],
     },
   });
 }
@@ -200,6 +219,7 @@ export function addLabels(map: MapLibreMap, places: Place[]) {
   const labels = places.map((p) => {
     const label = document.createElement("span");
     label.className = "place rank-" + p.properties.rank;
+    if (p.properties.district) label.classList.add("district-name");
     label.textContent = p.properties.name;
     container.appendChild(label);
     return { label, coordinates: p.geometry.coordinates as [number, number], rank: p.properties.rank };

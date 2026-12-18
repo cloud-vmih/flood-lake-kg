@@ -28,6 +28,7 @@ cửa sổ. Các request đến máy chủ tạm dùng quyền truy cập công 
 ```dotenv
 WEATHER_GRID_STREAM_SOURCES=gfs_surface,pdir_now,gsmap_now
 WEATHER_INCREMENTAL_ENABLED=true
+DASHBOARD_LIVE_TRIAL_ENABLED=true
 ```
 
 Nếu `WEATHER_INCREMENTAL_ENABLED=true` đã được nạp trong scheduler, chỉ
@@ -70,9 +71,59 @@ cho dự báo. Khi không còn dự báo cho giờ chọn, kiểm tra giờ cu�
 thẻ GFS hoặc IFS. Nếu mưa đã cũ, kiểm tra thời điểm kết thúc cửa sổ, tình
 trạng collector, worker và lịch DAG nguồn cùng `silver_weather_incremental`.
 Khi đổi lưu vực, trạng thái đang tải, lỗi truy vấn và không có số liệu là
-ba trường hợp riêng. Bản tạm chỉ cập nhật thời tiết. Mức cảnh báo,
-tác động và tuyến đường vẫn theo cùng release Gold. Historical Replay
-dùng timeline đã ghim.
+ba trường hợp riêng. Với cờ `DASHBOARD_LIVE_TRIAL_ENABLED=true`, thẻ Live
+thử nghiệm dùng P99 mưa 1/3/6 giờ và P95 mưa dư SCS–CN 3 giờ của
+PDIR‑Now trong tháng 6–9 theo giờ Việt Nam. Worker giữ chuỗi mưa khoảng
+54 giờ trong Redis, bù giờ còn thiếu từ Silver đã audit và bổ sung bằng
+chứng P99 ở các lưu vực thượng nguồn trực tiếp từ Neo4j. Kết quả tạm hết
+hạn sau 3 giờ tính từ mốc hiệu lực. Thay đổi kết quả phát qua SSE
+`live_assessment.updated`. Nếu Redis chưa có kết quả tạm, API có thể
+trả phép đối chiếu từ Silver. Tác động và tuyến đường theo release Gold.
+Historical Replay dùng timeline đã ghim.
+
+Sau khi đổi cờ thử nghiệm hoặc cập nhật bộ ngưỡng, nạp lại grid worker
+và build lại API để hai tiến trình dùng cùng một phiên bản tham chiếu.
+Log worker có dòng `Live threshold` với ID receipt, trạng thái và thời
+gian xử lý. Ngoài mùa, API trả `OUT_OF_SEASON` và các thẻ thời tiết
+tiếp tục hiển thị số liệu gần nhất.
+
+### Ngưỡng đã công bố và release tác động
+
+Đặt `LIVE_PDIR_REFERENCE_SET_ID` trong `.env` bằng ID do DAG
+`gold_basin_scs_cn_reference` trả về ở chế độ `publish_live_pdir_trial`.
+Grid worker kiểm tra audit và cache ngưỡng từ snapshot Gold khi gặp cửa
+sổ trong mùa. Kết quả Redis trả kèm ID bộ ngưỡng và snapshot. Sau khi đổi
+ID, recreate grid worker và dashboard API để nạp cùng cấu hình.
+
+Để công bố tác động thử nghiệm, đặt thêm `LIVE_PDIR_GOLD_ENABLED=true`,
+nạp lại cấu hình Airflow và unpause `gold_live_pdir_assessment` cùng
+`gold_impact_and_publish`. DAG đầu kiểm Redis mỗi 5 phút trong tháng 6–9
+theo giờ Việt Nam. Nó dùng pool `gold_writer` và ghi một bộ `CURRENT`
+3 giờ đủ phạm vi, kèm kết quả so P99 ở 1/3/6 giờ và P95 mưa dư 3 giờ.
+Bộ đã có audit được bỏ qua. Asset truyền đúng `assessment_set_id` và
+`graph_version` cho Impact. KG, tác động và định tuyến dùng cả tập lưu
+vực tại cùng mốc giờ. Dashboard đọc màu thử nghiệm qua Redis và nạp
+release tác động sau khi Gold công bố.
+
+### Kiểm thử đợt 26–28/07/2025
+
+Gán `REFERENCE_SET_ID` bằng ID từ lần publish trên môi trường đang dùng.
+Lệnh phát lại dùng Parquet đã đối soát, chạy trên khóa Redis tách riêng
+và xuất 72 mốc cho dashboard.
+
+```bash
+docker compose exec -T -w /opt/flashflood airflow-scheduler \
+  python -m tools.calibration.replay_live_trial \
+  --reference-set-id "$REFERENCE_SET_ID" \
+  --parquet dataset/qa/weather_calibration/live-event-20250726/weather/pdir_now/2025/live_event_review_pdir_20250723T1700.parquet \
+  --labels - --output dataset/qa/weather_calibration/live-trial-dashboard \
+  < docs/calibration/son-la-flood-labels-2025-07-25-28.json
+```
+
+Mở <http://127.0.0.1:8097/?mode=live&threshold_demo=2025-07> và đổi mốc giờ
+trong lớp **Nguy cơ thử nghiệm**. Ca này kiểm tra receipt đến muộn, chống
+lặp và khả năng chuẩn bị bộ Gold đủ lưu vực. Giờ nhận được mô phỏng sau
+giờ hiệu lực 5 phút. Báo cáo thời gian xử lý đo riêng độ trễ của worker.
 
 GFS giữ từng cycle và chỉ trừ hai lead cùng gốc tích lũy. Thiếu lead trước,
 thiếu trọng số hoặc độ phủ thấp thì giá trị là null. Bảng ngưỡng operational

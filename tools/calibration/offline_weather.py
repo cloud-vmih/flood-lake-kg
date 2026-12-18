@@ -31,7 +31,7 @@ from flashflood_data.pipelines.weather_ingest.subset import validate_scoped_payl
 from flashflood_data.shared.contracts import SourceObjectRow
 from flashflood_data.shared.quality import load_quality_policy
 from flashflood_data.storage.atomic import atomic_target
-from tools.calibration.backfill_rainy_seasons import HOUR, timestamp
+from tools.calibration.backfill_rainy_seasons import HOUR, Batch, timestamp
 from tools.calibration.direct_weather_backfill import fetch_archive_item, season_batches
 from tools.smoke.flood_events_trino_review import literal, query
 
@@ -263,10 +263,14 @@ def _backfill(runtime, grid, batch, missing, policy, pins, weights, threshold, w
     return rows, errors
 
 
-def _resume(path, receipt_path, pins):
+def _resume(path, receipt_path, pins, batch=None):
     if not path.exists() or not receipt_path.exists():
         return {}, False
     receipt = json.loads(receipt_path.read_text())
+    if batch is not None and (receipt["batch_start"], receipt["batch_end"]) != (
+        batch.start.isoformat(), batch.end.isoformat(),
+    ):
+        raise ValueError(f"Calibration interval changed for {path.name}. Start a new output directory.")
     if receipt["pins"] != pins:
         raise ValueError(f"Calibration pins changed for {path.name}. Start a new output directory.")
     if sha256_file(path) != receipt["sha256"]:
@@ -285,7 +289,7 @@ def _prepare_batch(args, batch, runtime, grid, weights, policy, pins, threshold)
     folder.mkdir(parents=True, exist_ok=True)
     path, receipt_path = (folder / f"{batch.key}.{extension}" for extension in ("parquet", "json"))
     parts = folder / ".parts" / batch.key
-    current, complete = _resume(path, receipt_path, pins)
+    current, complete = _resume(path, receipt_path, pins, batch)
     if complete:
         if parts.exists():
             shutil.rmtree(parts)
@@ -380,10 +384,19 @@ def _prepare_source(args, source, policy, campaign):
         "grid_version": grid.source_grid_version, "scope": grid.scope_id, "cell_digest": grid.cell_selection_digest,
         "parser_version": runtime.config.parser_version, "minimum_coverage": threshold,
     }
-    batches = (
-        batch for year in dict.fromkeys(args.year or (2022, 2023)) for batch in season_batches(source, year)
-        if args.batch_start is None or batch.start == args.batch_start
-    )
+    if args.event_start is not None:
+        start, end = args.event_start, args.event_end
+        if source == "gfs_surface":
+            start = start.replace(hour=(start.hour // 6) * 6) - 12 * HOUR
+            end = end.replace(hour=(end.hour // 6) * 6) + 6 * HOUR
+        else:
+            start -= 48 * HOUR
+        batches = (Batch(source, start, end, campaign="live_event_review"),)
+    else:
+        batches = (
+            batch for year in dict.fromkeys(args.year or (2022, 2023)) for batch in season_batches(source, year)
+            if args.batch_start is None or batch.start == args.batch_start
+        )
     count, incomplete = 0, False
     for batch in batches:
         complete, processed = _prepare_batch(args, batch, runtime, grid, weights, policy, pins, threshold)
@@ -404,10 +417,20 @@ def main():
     parser.add_argument("--source", choices=_SOURCES, action="append")
     parser.add_argument("--year", type=int, choices=(2022, 2023, 2024), action="append")
     parser.add_argument("--batch-start", type=datetime.fromisoformat)
+    parser.add_argument("--event-start", type=datetime.fromisoformat)
+    parser.add_argument("--event-end", type=datetime.fromisoformat)
     parser.add_argument("--max-batches", type=int, help="Process at most this many pending batches per source")
     parser.add_argument("--fetch-workers", type=int, choices=range(1, 7),
                         help="Concurrent archive requests per source (default: 6 PDIR-Now, 3 GFS)")
     args = parser.parse_args()
+    if args.event_start is not None or args.event_end is not None:
+        if args.year or args.batch_start:
+            parser.error("event bounds are separate from seasonal batch selection")
+        bounds = (args.event_start, args.event_end)
+        if any(value is None or value.utcoffset() is None or value.minute or value.second or value.microsecond
+               for value in bounds) or args.event_start >= args.event_end:
+            parser.error("provide increasing timezone-aware hour-aligned event bounds")
+        args.event_start, args.event_end = (value.astimezone(UTC) for value in bounds)
     if args.max_batches is not None and args.max_batches < 1:
         parser.error("--max-batches must be positive")
     if args.batch_start:

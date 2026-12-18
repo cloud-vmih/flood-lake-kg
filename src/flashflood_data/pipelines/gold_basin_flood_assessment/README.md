@@ -71,7 +71,8 @@ Sơn La theo ERA5-Land. Airflow hiển thị ba bước sau.
 | Tên trên Airflow | Task ID | Công việc |
 | --- | --- | --- |
 | **Plan SCS-CN reference inputs** | `plan` | Kiểm tra cấu hình trigger, ghim các snapshot đầu vào và xác định `reference_set_id`. Với `publish_seasonal`, bước này kiểm tra thêm bộ artifact. |
-| **Fit percentiles or reuse frozen thresholds** | `fit` | Chạy Spark tính P99 và Q33/Q67 ở chế độ thông thường. Với `publish_seasonal`, chuyển kế hoạch chứa bộ ngưỡng đã khóa sang bước công bố. |
+| **Choose reference publication path** | `choose_fit` | Chuyển các bộ ngưỡng đã đóng băng đến thẳng bước công bố. |
+| **Fit percentiles with Spark** | `fit` | Chạy Spark tính P99 và Q33/Q67 ở chế độ thông thường. |
 | **Publish Gold references and record audit** | `publish` | Ghi các ngưỡng vào `gold.basin_scs_cn_reference`, lưu audit và trả `reference_set_id`. |
 
 Để công bố bộ ngưỡng offline, chuẩn bị `season-selection.json`,

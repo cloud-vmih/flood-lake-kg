@@ -1,5 +1,6 @@
 import type { FeatureCollection, MultiLineString } from "geojson";
 import {
+  LngLat,
   LngLatBounds,
   Map as MapLibreMap,
   Marker,
@@ -12,11 +13,11 @@ import { useEffect, useRef, useState } from "react";
 
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { BasinGeometry, RoutingPoint, RoutingResult } from "../../api/client";
-import { basinPriority, levels } from "./priority";
+import { basinPriority, levels, mapPriority, mapPriorityLabel, trialLevels } from "./priority";
 import { mapMetrics, type Metric, type PriorityFilter } from "./Overview";
 import { categories, colorScale, isRaster, rasterSampler, valueLabel, type Facilities } from "./mapData";
 import { addLabels, addReferenceLayers } from "./contextLayers";
-import type { Place, Focus, ReferenceKey } from "./geography";
+import { useDistrictPlaces, type Place, type Focus, type ReferenceKey } from "./geography";
 
 const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };
 const BASINS = "basins";
@@ -40,6 +41,9 @@ export default function BasinMap({
   facilities,
   focus,
   pickPoints,
+  mapPoints,
+  basemap,
+  opacity,
   onPick,
   highlighted,
   published,
@@ -49,6 +53,9 @@ export default function BasinMap({
   places: Place[];
   focus: Focus | null;
   pickPoints?: RoutingPoint[];
+  mapPoints?: RoutingPoint[];
+  basemap: "dark" | "light" | "satellite";
+  opacity: number;
   onPick: (id: string | { longitude: number; latitude: number }) => void;
   highlighted?: string;
   published: boolean;
@@ -65,6 +72,7 @@ export default function BasinMap({
   overlays: string[];
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const districtPlaces = useDistrictPlaces(reference.includes("districts"));
   const map = useRef<MapLibreMap | null>(null);
   const localLoaded = useRef(false);
   const lastFit = useRef("");
@@ -230,10 +238,10 @@ export default function BasinMap({
         source: "points",
         type: "circle",
         paint: {
-          "circle-radius": 6,
-          "circle-color": "#ffffff",
+          "circle-radius": ["interpolate", ["linear"], ["zoom"], 7, 3, 11, 6],
+          "circle-color": ["match", ["get", "point_type"], "settlement", "#64deff", "facility", "#ffd487", "#ffffff"],
           "circle-stroke-color": "#0275bd",
-          "circle-stroke-width": 2,
+          "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 7, 1, 11, 2],
         },
       });
       const tooltip = document.createElement("div");
@@ -263,10 +271,11 @@ export default function BasinMap({
                 "asset-pin",
                 "asset-area",
                 "asset-line",
+                "pick-points",
                 "context-facilities",
                 "context-rivers",
                 "basin-fill",
-                "commune-area",
+                "commune-area", "district-area",
                 "roads",
                 "local-roads",
                 "rivers",
@@ -276,6 +285,7 @@ export default function BasinMap({
         const area = hits.find((h) => h.layer.id === "commune-area")?.properties;
         outline(String(area?.code ?? ""));
         const commune = area?.name;
+        const district = hits.find((hit) => hit.layer.id === "district-area")?.properties?.name;
         const asset = hits.find((h) => h.layer.id.startsWith("asset-"))?.properties;
         const other = hits.find(
           (h) => h.layer.id === "pick-points" || h.layer.id.startsWith("context-"),
@@ -286,6 +296,7 @@ export default function BasinMap({
         if (other) info.push(other.name || other.label);
         if (asset) info.push(asset.name || asset.title, asset.name ? asset.title : "");
         if (commune) info.push(commune);
+        if (district) info.push(district + " · huyện năm 2020");
         if (basin) info.push("Lưu vực " + basin.basin_id);
         if (!pickPoints && isRaster(metric)) {
           const label = sampler.current?.(event.lngLat.lng, event.lngLat.lat);
@@ -298,8 +309,8 @@ export default function BasinMap({
                 ? "Thiếu dữ liệu"
                 : valueLabel(Number(basin[metric])) + " " + mapMetrics[metric].unit),
           );
-        } else if (basin && published) info.push(levels[basinPriority(basin)].label);
-        if (road) info.push("Đường OSM · " + road.highway);
+        } else if (basin && published) info.push(mapPriorityLabel(basin));
+        if (road) info.push([road.name || road.ref || "Đường OSM", road.highway].filter(Boolean).join(" · "));
         if (river) info.push("Sông suối · Bậc " + river.order);
         if (pickPoints && !other) {
           info.push(`Ghim tại ${event.lngLat.lat.toFixed(5)}, ${event.lngLat.lng.toFixed(5)}`);
@@ -346,9 +357,10 @@ export default function BasinMap({
         })[0];
         if (!pickPoints) {
           const area = instance.queryRenderedFeatures(event.point, { layers: ["commune-area"] })[0]?.properties;
+          const district = instance.queryRenderedFeatures(event.point, { layers: ["district-area"] })[0]?.properties;
           const sample = sampler.current?.(event.lngLat.lng, event.lngLat.lat);
-          if (area || sample) {
-            const details = [area?.name, sample].filter(Boolean).join(" · ");
+          if (area || sample || district) {
+            const details = [area?.name, district?.name ? district.name + " (huyện 2020)" : null, sample].filter(Boolean).join(" · ");
             popup.current = new Popup({ className: "asset-popup", closeOnClick: false })
               .setLngLat(event.lngLat)
               .setText(details)
@@ -382,7 +394,7 @@ export default function BasinMap({
               .filter(({ properties }) => filter === "ALL" || basinPriority(properties) === filter)
               .map((feature) => ({
                 ...feature,
-                properties: { ...feature.properties, display_priority: basinPriority(feature.properties) },
+                properties: { ...feature.properties, display_priority: mapPriority(feature.properties) },
               })),
           }
         : EMPTY,
@@ -397,6 +409,10 @@ export default function BasinMap({
         levels.MONITOR.color,
         "NOT_FLAGGED",
         levels.NOT_FLAGGED.color,
+        "UNCLASSIFIED",
+        trialLevels.UNCLASSIFIED.color,
+        "OUT_OF_SEASON",
+        trialLevels.OUT_OF_SEASON.color,
         levels.UNKNOWN.color,
       ]);
     } else if (!isRaster(metric)) {
@@ -506,6 +522,7 @@ export default function BasinMap({
       rivers: ["rivers", "river-casing"],
       roads: ["roads", "road-casing", "local-roads"],
       communes: ["communes", "commune-area", "commune-casing", "commune-focus"],
+      districts: ["districts", "district-area", "district-casing"],
       basins: ["basin-boundary"],
       places: [],
     };
@@ -514,9 +531,13 @@ export default function BasinMap({
         instance.setLayoutProperty(
           id,
           "visibility",
-          (key === "roads" ? showRoads : reference.includes(key)) ? "visible" : "none",
+          (key === "roads" ? showRoads : key === "relief" ? basemap !== "satellite" && reference.includes(key)
+            : reference.includes(key)) ? "visible" : "none",
         );
     }
+    instance.setLayoutProperty("satellite", "visibility", basemap === "satellite" ? "visible" : "none");
+    instance.setPaintProperty("background", "background-color", basemap === "light" ? "#d7ded4" : "#0b1827");
+    instance.setPaintProperty("relief", "raster-opacity", basemap === "light" ? 0.37 : 1);
     const loadLocal = () => {
       if (showRoads && instance.getZoom() >= 9 && !localLoaded.current) {
         localLoaded.current = true;
@@ -525,30 +546,71 @@ export default function BasinMap({
     };
     loadLocal();
     instance.on("zoomend", loadLocal);
-    const removeLabels = reference.includes("places") ? addLabels(instance, places) : null;
+    const labels = [
+      ...(reference.includes("districts") ? districtPlaces : []),
+      ...(reference.includes("places") ? places : []),
+    ];
+    const removeLabels = labels.length ? addLabels(instance, labels) : null;
     return () => {
       instance.off("zoomend", loadLocal);
       removeLabels?.();
     };
-  }, [ready, reference, places, !!pickPoints]);
+  }, [ready, reference, places, districtPlaces, !!pickPoints, basemap]);
 
   useEffect(() => {
     if (!ready || !map.current) return;
     map.current.getSource<GeoJSONSource>("points")?.setData({
       type: "FeatureCollection",
-      features: (pickPoints ?? []).flatMap((p) =>
+      features: (pickPoints ?? mapPoints ?? []).flatMap((p) =>
         p.coordinates
           ? [
               {
                 type: "Feature" as const,
-                properties: { name: p.name, id: p.access_point_id },
+                properties: { name: p.name, id: p.access_point_id, point_type: p.point_type },
                 geometry: { type: "Point" as const, coordinates: p.coordinates },
               },
             ]
           : [],
       ),
     });
-  }, [pickPoints, ready]);
+  }, [pickPoints, mapPoints, ready]);
+
+  useEffect(() => {
+    const instance = map.current;
+    if (!ready || !instance || !pickPoints) return;
+    let markers: Marker[] = [];
+    const clear = () => { markers.forEach((marker) => marker.remove()); markers = []; };
+    function draw() {
+      if (!instance) return;
+      clear();
+      const bounds = instance.getBounds();
+      const center = instance.getCenter();
+      const nearby = pickPoints!.flatMap((point) => point.coordinates && bounds.contains(point.coordinates)
+        ? [{ point, distance: center.distanceTo(LngLat.convert(point.coordinates)) }] : []);
+      const focused = focus?.routePointId;
+      const candidates = nearby.sort((a, b) => a.distance - b.distance).map(({ point }) => point);
+      const points = pickPoints!.length <= 30 ? pickPoints! : candidates.slice(0, 30);
+      const focusPoint = candidates.find((point) => point.access_point_id === focused);
+      if (focusPoint && !points.includes(focusPoint)) points.push(focusPoint);
+      for (const point of points) {
+        if (!point.coordinates) continue;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "route-candidate-pin " + point.point_type;
+        if (point.access_point_id === focused) button.classList.add("focused");
+        button.title = point.name;
+        button.setAttribute("aria-label", "Chọn trên bản đồ " + point.name);
+        button.onclick = (event) => {
+          event.stopPropagation();
+          interaction.current.onPick(point.access_point_id);
+        };
+        markers.push(new Marker({ element: button }).setLngLat(point.coordinates).addTo(instance));
+      }
+    }
+    draw();
+    instance.on("moveend", draw);
+    return () => { instance.off("moveend", draw); clear(); };
+  }, [ready, pickPoints, focus?.routePointId]);
 
   const applied = useRef<Focus | null>(null);
   useEffect(() => {
@@ -610,9 +672,9 @@ export default function BasinMap({
     map.current.setPaintProperty(
       "basin-fill",
       "fill-opacity",
-      isRaster(metric) ? 0 : metric !== "priority" ? 0.86 : published ? 0.58 : 0.19,
+      isRaster(metric) ? 0 : Math.min(opacity, metric !== "priority" ? 0.92 : published ? 1 : 0.24),
     );
-  }, [ready, published, metric]);
+  }, [ready, published, metric, opacity]);
   useEffect(() => {
     if (!ready || !map.current) return;
     popup.current?.remove();

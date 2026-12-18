@@ -480,6 +480,17 @@ class ReleaseRoadService:
                 for ref in route["ordered_edge_refs"]
                 if (detail := states.exceptions.get((ref["edge_id"], ref["direction"]), {})).get("field_status")
             ]
+            related = {}
+            for link in route["ordered_edge_refs"]:
+                for basin in warnings.get((link["edge_id"], link["direction"]), ()):
+                    edges = related.setdefault(basin, set())
+                    if len(edges) < 12:
+                        edges.add(link["edge_id"])
+            route["basin_evidence"] = [
+                {"basin_id": basin, "priority": basins[basin][0], "road_edge_ids": sorted(edges)}
+                for basin, edges in sorted(related.items(), key=lambda item: (basins[item[0]][0] != "PRIORITY_REVIEW",
+                                                                               item[0]))
+            ]
             route["terrain"] = {**terrain.summarize(route), "profile_samples": elevation_samples(route, samples)}
         return {
             "status": "NO_RELIABLE_ROUTE" if lookahead_missing else ("OK" if main else "NO_VERIFIED_ROUTE"),

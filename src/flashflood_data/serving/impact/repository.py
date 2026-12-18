@@ -107,6 +107,18 @@ class ReleaseRepository:
             raise ServingUnavailable("Release ID is duplicated")
         return Release.model_validate(rows[0])
 
+    def at_hour(self, scope_id: str, target: datetime) -> Release | None:
+        rows = self.trino.query(f"""
+            SELECT {_PROJECTION} FROM {_MANIFEST}
+            WHERE status = 'PUBLISHED' AND scope_id = {sql_text(scope_id)}
+              AND product_view = 'CURRENT'
+              AND contains(target_times, from_iso8601_timestamp({sql_text(target.isoformat())}))
+            ORDER BY CASE WHEN run_mode = 'operational' THEN 0 ELSE 1 END,
+                     generation DESC, published_at DESC, release_id
+            LIMIT 1
+        """, max_rows=1)
+        return Release.model_validate(rows[0]) if rows else None
+
     def replay_releases(self, release_ids: set[str], snapshot: int) -> dict[str, Release]:
         values = ", ".join(map(sql_text, sorted(release_ids)))
         rows = self.trino.query(f"""
@@ -236,7 +248,8 @@ class ReleaseRepository:
         for window in windows:
             raw_refs = window.pop("source_refs", None)
             source_refs = json.loads(raw_refs) if raw_refs else {}
-            signals = source_refs.get("classification", {}).get("signals", {})
+            classification = source_refs.get("classification", {})
+            signals = classification.get("signals", {})
             window["thresholds_mm"] = {
                 signal: ((signals.get(signal) or {}).get("threshold") or {}).get("value_mm")
                 for signal in ("excess_rainfall_mm", "runoff_mm")
@@ -249,6 +262,10 @@ class ReleaseRepository:
                 })
                 for signal in ("rainfall", "runoff")
             }
+            if classification.get("policy_id") == "pdir-rainfall-excess-trial-v1":
+                window["thresholds_mm"]["excess_rainfall_mm"] = classification["excess"]["threshold_mm"]
+                window["weather_sources"]["rainfall"] = [source_refs["weather_profile"][0]]
+                window["reference_set_id"] = classification["reference_set_id"]
         return {
             "impact": impact, "assessments": windows,
             "missing_window_hours": sorted({1, 3, 6} - {row["window_hours"] for row in windows}),

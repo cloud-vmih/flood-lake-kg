@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -124,9 +125,11 @@ def run_worker(bootstrap, redis_url):
     from redis import Redis
 
     workers = {}
-    with Redis.from_url(redis_url, decode_responses=True, socket_timeout=4) as redis, KafkaProducer(
-        bootstrap_servers=bootstrap, acks="all", max_block_ms=15000,
-    ) as producer:
+    with ExitStack() as stack:
+        redis = stack.enter_context(Redis.from_url(redis_url, decode_responses=True, socket_timeout=4))
+        producer = stack.enter_context(KafkaProducer(
+            bootstrap_servers=bootstrap, acks="all", max_block_ms=15000,
+        ))
 
         def rebuild_cache(consumer):
             if redis.exists(_RECOVERY_KEY):
@@ -142,7 +145,38 @@ def run_worker(bootstrap, redis_url):
         def handle(event):
             key = event["source_key"]
             if key not in workers:
-                workers[key] = GridWorker(grid_collector.source_runtime(key, read_only=True))
+                runtime = grid_collector.source_runtime(key, read_only=True)
+                trial = None
+                if key == "pdir_now" and os.getenv("DASHBOARD_LIVE_TRIAL_ENABLED", "false").lower() == "true":
+                    from neo4j import GraphDatabase
+
+                    from flashflood_data.live.threshold_policy import read_reference
+                    from flashflood_data.live.threshold_worker import TrialWorker
+                    from flashflood_data.serving.trino import TrinoReader
+
+                    client = stack.enter_context(httpx.Client(
+                        base_url=os.getenv("LIVE_TRINO_URL", "http://trino:8080"),
+                        headers={"X-Trino-User": "floodlakekg"},
+                    ))
+                    uri, password = os.getenv("NEO4J_URI"), os.getenv("NEO4J_PASSWORD")
+                    graph = stack.enter_context(GraphDatabase.driver(
+                        uri, auth=("neo4j", password), connection_timeout=3,
+                        connection_acquisition_timeout=4, max_transaction_retry_time=0,
+                    )) if uri and password else None
+                    reference = read_reference(runtime.root)
+                    reference_id = os.getenv("LIVE_PDIR_REFERENCE_SET_ID")
+
+                    def load_published_reference():
+                        from flashflood_data.live.gold_reference import load_gold_reference
+                        from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import build_runtime
+
+                        return load_gold_reference(build_runtime(runtime.root), reference, reference_id)
+
+                    trial = TrialWorker(
+                        reference, TrinoReader(client, query_timeout=8), graph,
+                        load_reference=load_published_reference if reference_id else None,
+                    )
+                workers[key] = GridWorker(runtime, trial)
             try:
                 status = workers[key].process(event, redis, producer)
             except (ValueError, KeyError, TypeError) as error:

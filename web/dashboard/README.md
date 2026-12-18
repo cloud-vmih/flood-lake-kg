@@ -1,7 +1,5 @@
 # FloodLakeKG Web GIS
 
-Trong **So sánh tuyến → Tìm thêm bản, trường học theo xã**, tìm có dấu hoặc không dấu và chọn A hoặc B. Các [địa danh bổ sung](../../docs/runbooks/road_access_study/README.md) được kiểm tra như ghim mô phỏng trên mạng đường của giờ đang xem. Có thể kết hợp với điểm gốc và ghim thủ công.
-
 Mở [dashboard Sơn La](http://127.0.0.1:8097/) sau khi bật các service phục vụ web.
 
 ```bash
@@ -13,10 +11,11 @@ docker compose --profile query up -d --build --wait dashboard-routing dashboard-
 ![Tổng quan 179 lưu vực Sơn La trong phiên phát lại lúc 01 giờ ngày 27/07/2025](../../docs/screenshots/dashboard-v2-son-la.png)
 
 1. Mở [Tổng quan](http://127.0.0.1:8097/) và nhấn **Theo dõi** để lọc đồng thời bản đồ và danh sách. Nhấn lại để bỏ lọc. Nút mũi tên trong bảng thứ hạng mở bảng đối chiếu tất cả lưu vực đang lọc.
-2. Gõ mã lưu vực hoặc địa danh như `Moc Chau`, chọn kết quả để đưa bản đồ đến vị trí đó. Bấm **Lớp bản đồ** để bật tắt địa giới xã, ranh lưu vực, địa hình, địa danh, sông và đường. Nút ngắm đưa về toàn vùng.
+2. Gõ mã lưu vực hoặc địa danh như `Moc Chau`, chọn kết quả để đưa bản đồ đến vị trí đó. Trong **Lớp bản đồ**, chọn nền tối, sáng hoặc ảnh vệ tinh Sentinel‑2 năm 2020, chỉnh độ đậm của lớp chuyên đề và bật các lớp tham chiếu. Nút ngắm đưa về toàn vùng.
 3. Chọn lưu vực, đổi cửa sổ và xem từng tín hiệu so với ngưỡng. Cuộn khung phải để mở biểu đồ. Chọn một mốc trên biểu đồ hoặc thanh phát lại để đồng bộ giờ trên bản đồ.
-4. Mở **Tác động** để phóng to, lọc đồ thị và xem bằng chứng của từng quan hệ. Trong **Định tuyến**, chọn A/B từ danh sách hoặc bấm nút ghim cạnh từng ô. Phóng to và chọn chấm có sẵn hoặc bấm trên đường. Có thể kết hợp cả hai cách. Khi đổi giờ, hệ thống đối chiếu lại điểm và ghim với mạng đường của bản công bố mới.
+4. Mở **Tác động** để phóng to, lọc đồ thị và xem bằng chứng của từng quan hệ. Trong **So sánh tuyến**, bật ghim A hoặc B rồi bấm lên một điểm có sẵn hoặc một đoạn đường. Có thể dùng ô tìm kiếm trên bản đồ để zoom đến địa điểm trước khi ghim. Mở phần đồ thị dưới kết quả tuyến để xem các quan hệ giữa đoạn đường và lưu vực. Khi đổi giờ, hệ thống đối chiếu lại điểm với mạng đường của bản công bố mới.
 5. Mở [Sự kiện](http://127.0.0.1:8097/events) để lọc hồ sơ theo năm, loại sự kiện hoặc **Có bản phát lại**. Với hồ sơ có phiên tương ứng, chọn **Mở phát lại trận này**.
+6. Mở [Thông tin Sơn La](http://127.0.0.1:8097/sonla) để xem dân số, sông, đường và công trình từ dữ liệu Silver đã công bố. Bảng dân số ghi độ phủ WorldPop theo từng xã, phường. Mở [Phương pháp](http://127.0.0.1:8097/methods) để đọc công thức và tài liệu tham khảo.
 
 ## Cách đọc dữ liệu
 
@@ -29,6 +28,7 @@ Khi đổi lưu vực, chờ thông báo đang tải biến mất. Nếu mốc n
 - **Sự kiện lịch sử** hiển thị hồ sơ, bằng chứng và liên kết tới các phiên **Phát lại lịch sử** tương ứng. Có thể phát, tạm dừng và tua từng giờ. Bản đồ, biểu đồ, tác động và tuyến cùng ghim theo mốc. Giờ thiếu release vẫn giữ ranh giới và hiện trạng thái thiếu đánh giá.
 - **So sánh tuyến** ghim A/B tại điểm nối vào mạng. Đường xanh là tuyến theo mức cảnh báo, tím là tuyến phụ khi có, nét chấm là tuyến ngắn nhất để đối chứng. Có thể bật chính sách bảo thủ và xét trước 1–6 giờ. Khi thiếu mốc xét trước, giao diện báo thiếu căn cứ cho tuyến theo rủi ro. Release thử nghiệm hiện nhãn **Mô phỏng**.
 - **Trực tiếp** theo dõi cập nhật qua SSE và kiểm tra định kỳ. Kết quả thời tiết tạm hoặc Silver có nhãn riêng. Phần CURRENT/PROJECTED hiển thị trạng thái chờ khi chưa có Gold tương ứng.
+- **Xem lại trong Trực tiếp** chọn ngày giờ hoặc lùi, tiến từng giờ theo UTC+7. Mưa và runoff đọc dữ liệu lưu tại giờ được chọn. Tác động dùng bản công bố đúng giờ nếu có. **Về hiện tại** tiếp tục nhận cập nhật trực tiếp.
 - **Dự báo mưa theo phút** trong chế độ Trực tiếp lấy dữ liệu Tomorrow.io tại điểm đã cấu hình. Chọn lưu vực và điểm, nhập mã `LIVE_MONITOR_OPERATOR_TOKEN` rồi bấm **Xem dự báo** để mở phiên 30 phút hoặc dùng lại phiên đang mở. Bản mới cập nhật trên biểu đồ qua SSE. Phần này hiển thị được khi chưa có release Gold.
 - Dùng `/events`, `/impact`, `/routing` hoặc `/basins/<basin_id>` để mở thẳng màn hình. Mở timeline cụ thể qua `?replay=<replay_run_id>`, release hồi cứu qua `?release=<release_id>` và Live qua `?mode=live`. Với release nhiều mốc, thêm `&target=<ISO-8601>`.
 
@@ -42,7 +42,27 @@ graph và thuật toán của panel định tuyến. Cả ba service chạy tron
 
 Đánh giá 1/6 giờ dùng để đối chiếu. Tác động và định tuyến vẫn theo đánh giá chính 3 giờ. Thời gian hiển thị theo UTC+7. Mô phỏng phục vụ nghiên cứu.
 
-Ghim tự chọn dùng cho mô phỏng. Mỗi ghim cần ghép được với một đoạn đường hợp lệ trong 100 m. Khi có nhiều đường ở khoảng cách tương đương, hãy ghim lại xa giao lộ. Sau khi tính tuyến, A/B nằm tại vị trí đã ghép. ETA chỉ tính quãng đường trên mạng. Điểm gốc thiếu tên được xếp cuối danh sách và ghi loại kèm tọa độ. [Độ phủ và cách kiểm tra](../../docs/runbooks/road_coverage_son_la.md).
+Ghim tự chọn và [địa danh bổ sung](../../docs/runbooks/road_access_study/README.md) dùng cho mô phỏng. Mỗi ghim cần ghép được với một đoạn đường hợp lệ trong 100 m. Khi có nhiều đường ở khoảng cách tương đương, hãy ghim lại xa giao lộ. Sau khi tính tuyến, A/B nằm tại vị trí đã ghép. ETA tính theo các đoạn mạng đường. [Độ phủ và cách kiểm tra](../../docs/runbooks/road_coverage_son_la.md).
+
+## Ngưỡng Live thử nghiệm
+
+Bật `DASHBOARD_LIVE_TRIAL_ENABLED=true` trong `.env` và chọn basin
+trong chế độ **Trực tiếp** để xem khung **Thử nghiệm ngưỡng Live**.
+Kết quả tạm thời từ Redis so mưa PDIR‑Now 1/3/6 giờ với P99 và mưa dư
+3 giờ với P95. Thẻ hiển thị mốc nhận và công bố cùng bằng chứng P99
+của lưu vực thượng nguồn trực tiếp từ KG. Bộ ngưỡng dùng CN II,
+khoảng khô 5 giờ và áp dụng tháng 6–9 theo giờ Việt Nam. Khi chưa
+có kết quả tạm, phép đối chiếu từ Silver có thêm dòng Policy A dùng
+runoff GFS. Mưa GSMaP NOW vẫn có thẻ thời tiết riêng.
+
+Chọn lớp **Nguy cơ thử nghiệm** để xem toàn bộ 179 lưu vực trong
+cùng một revision. Chú giải tách trạng thái thiếu dữ liệu, chưa đủ
+điều kiện phân loại và chưa có ngưỡng áp dụng. Có thể xem
+[mô phỏng 26–28/07/2025](http://127.0.0.1:8097/?mode=live&threshold_demo=2025-07)
+và đổi từng mốc giờ sau khi tạo hồ sơ kiểm thử theo
+[runbook Live](../../docs/runbooks/live_grid_weather.md).
+
+[Quy trình và kết quả hiệu chỉnh](../../docs/calibration/son-la-live-rainy-reference-20261216.md)
 
 ## Bản đồ chuyên đề
 
@@ -64,7 +84,7 @@ Bật **Công trình** trên bất kỳ lớp nào, chọn từng nhóm để �
 
 ## Lớp nền Sơn La
 
-Web đóng gói font và [các lớp tham khảo](public/geography/credits.txt) để trình duyệt không cần dịch vụ bản đồ bên ngoài. Nhãn chỉ địa điểm trong lưu vực. Ranh giới 75 xã, phường năm 2025 đã giản lược. Các lớp này độc lập với phạm vi HydroBASINS, dữ liệu phơi nhiễm và trạng thái đường theo từng giờ. Kiểm tra điều kiện phân phối dữ liệu địa giới trước khi công khai.
+Web đóng gói font, địa danh và [các lớp tham khảo](public/geography/credits.txt). Lớp ranh xã hiển thị 75 xã, phường năm 2025. Lớp ranh huyện hiển thị 12 huyện, thành phố theo địa giới năm 2020. Khi chọn nền vệ tinh, trình duyệt tải ảnh Sentinel‑2 năm 2020 từ EOX qua Internet.
 
 Không cần dựng lại lớp nền để chạy web. Khi cập nhật nguồn địa lý, từ gốc repo có đủ dữ liệu harmonized, chạy
 
