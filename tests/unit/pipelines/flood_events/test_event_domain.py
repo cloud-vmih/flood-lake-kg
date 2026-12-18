@@ -430,3 +430,36 @@ def test_cross_month_range_iso_date_and_explicit_damage_units():
     assert row["damage_value"] == 1_500_000_000 and row["damage_unit"] == "VND"
     ambiguous = mention("Ngày 12/8/2026, lũ quét xảy ra tại xã A, thiệt hại 20.")
     assert ambiguous["damage_value"] is None and ambiguous["review_status"] == "needs_review"
+
+
+def test_qualitative_damage_does_not_require_currency():
+    row = mention("Ngày 12/8/2026, lũ xảy ra tại xã A, gây thiệt hại về tài sản.")
+    assert row["review_status"] == "accepted"
+    assert row["damage_value"] is None and row["damage_unit"] is None
+
+
+def test_later_total_in_same_sentence_keeps_estimate():
+    row = mention(
+        "Ngày 12/8/2026, lũ xảy ra tại xã A gây thiệt hại nặng nề, "
+        "tổng giá trị thiệt hại khoảng 101 tỷ đồng."
+    )
+    assert row["damage_value"] == 101_000_000_000
+    assert row["damage_unit"] == "VND"
+    assert "khoảng 101 tỷ đồng" in row["raw_facts_json"]
+
+
+@pytest.mark.parametrize(
+    "amount",
+    [
+        "ban đầu khoảng 6,5 tỷ đồng",
+        "hơn 10 triệu đồng",
+        "5-10 tỷ đồng",
+        "ước tính 30",
+        "1 tỷ đồng đến 2 tỷ đồng",
+        "1 tỷ đồng, thiệt hại 2 tỷ đồng",
+    ],
+)
+def test_uncertain_damage_remains_for_review(amount):
+    row = mention(f"Ngày 12/8/2026, lũ xảy ra tại xã A, thiệt hại {amount}.")
+    assert row["damage_value"] is None
+    assert row["review_status"] == "needs_review"

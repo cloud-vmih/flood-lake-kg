@@ -4,8 +4,10 @@ import gzip
 import hashlib
 import json
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from flashflood_data.news import extractor
 from flashflood_data.news.seeds import canonicalize_url
@@ -25,6 +27,33 @@ def response_html(record, body):
         return decoded.decode("utf-8", "replace")
 
 
+class PublicationDate(HTMLParser):
+    """Read publisher timestamps, including from archives created before date extraction."""
+
+    raw = None
+    stamp = None
+    day = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "meta" or self.stamp is not None:
+            return
+        fields = dict(attrs)
+        if (
+            fields.get("property") != "article:published_time"
+            and fields.get("itemprop") != "datePublished"
+        ):
+            return
+        value = fields.get("content") or ""
+        try:
+            stamp = datetime.fromisoformat(value)
+        except ValueError:
+            return
+        zone = ZoneInfo("Asia/Ho_Chi_Minh")
+        self.raw = value
+        self.stamp = stamp.astimezone(zone) if stamp.tzinfo else stamp.replace(tzinfo=zone)
+        self.day = self.stamp.date()
+
+
 def verified_article(path, *, reextract=False):
     record = json.loads(path.read_text())
     body = (path.parent / "response.bin").read_bytes()
@@ -35,7 +64,12 @@ def verified_article(path, *, reextract=False):
     if reextract:
         if record["parser_version"] != PARSER_VERSION:
             raise ValueError("archive needs the current extractor version")
-        parsed = extractor.extract(response_html(record, body))
+        html = response_html(record, body)
+        parser = PublicationDate()
+        parser.feed(html)
+        record["published_at_raw"] = parser.raw
+        record["published_at"] = parser.stamp.astimezone(UTC) if parser.stamp else None
+        parsed = extractor.extract(html)
         if (record["content_text"], record["title"], record["extraction_scope"]) != (
             parsed["text"],
             parsed["title"],

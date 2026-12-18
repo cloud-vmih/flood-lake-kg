@@ -24,6 +24,8 @@ def submit_flood_application(plan, orchestrator_run_id):
 def make_flood_dag(pipeline):
     @dag(
         dag_id=pipeline,
+        # Each manual DAG is exported by its own file. Other DAGs reuse the tasks above.
+        auto_register=False,
         schedule=None,
         start_date=datetime(2026, 1, 1, tzinfo=UTC),
         catchup=False,

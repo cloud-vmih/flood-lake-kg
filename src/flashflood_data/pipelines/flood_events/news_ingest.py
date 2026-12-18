@@ -21,6 +21,7 @@ from flashflood_data.storage.object_store import ObjectPublisher
 SOURCE = "flood_news_web"
 VERSION = "news-web-v1"
 TABLE = "bronze.news_article_raw"
+BRONZE_VERSION = PARSER_VERSION + "-published-v1"
 
 
 def article_identity(record):
@@ -36,6 +37,10 @@ def article_identity(record):
         }
     )
     return asset, object_id
+
+
+def news_run_id(catalog_name, object_id, policy_id):
+    return "news-" + digest([catalog_name, object_id, BRONZE_VERSION, policy_id])
 
 
 def bronze_row(record, *, object_id, run_id):
@@ -60,8 +65,8 @@ def bronze_row(record, *, object_id, run_id):
         "title": record["title"],
         "article_text": record["content_text"],
         "text_checksum": record["content_text_checksum"],
-        "published_at_raw": None,
-        "published_at": None,
+        "published_at_raw": record.get("published_at_raw"),
+        "published_at": record.get("published_at"),
         "author_raw": None,
         "extraction_scope": record["extraction_scope"],
         "keyword_hits_json": "{}",
@@ -90,6 +95,7 @@ def ingest_article(path, *, catalog, tables, inventory, store, meta, root):
     try:
         result = _ingest_article(
             path,
+            record=record,
             catalog=catalog,
             tables=tables,
             inventory=inventory,
@@ -114,7 +120,7 @@ def ingest_article(path, *, catalog, tables, inventory, store, meta, root):
     return result
 
 
-def _ingest_article(path, *, catalog, tables, inventory, store, meta, root):
+def _ingest_article(path, *, record, catalog, tables, inventory, store, meta, root):
     # Contracts use catalog model types; defer until storage imports complete.
     from flashflood_data.shared.contracts import SourceObjectRow
 
@@ -129,10 +135,9 @@ def _ingest_article(path, *, catalog, tables, inventory, store, meta, root):
         or {r.rule_id: r.severity for r in policy.rules if r.enabled} != required
     ):
         raise ValueError("news Bronze policy differs from required integrity/review checks")
-    record = verified_article(Path(path))
     asset, object_id = article_identity(record)
-    signature = digest([catalog.name, object_id, PARSER_VERSION, policy.policy_id])
-    run_id = "news-" + signature
+    run_id = news_run_id(catalog.name, object_id, policy.policy_id)
+    signature = run_id.removeprefix("news-")
     row = bronze_row(record, object_id=object_id, run_id=run_id)
     publisher = ObjectPublisher(store, "raw")
     prefix = f"flood_events/news/{SOURCE}/{VERSION}/{object_id}"
@@ -230,9 +235,9 @@ def _ingest_article(path, *, catalog, tables, inventory, store, meta, root):
         run_id,
         "flood_news_to_bronze",
         signature,
-        digest([PARSER_VERSION, policy.policy_id]),
+        digest([BRONZE_VERSION, policy.policy_id]),
         policy.policy_id,
-        PARSER_VERSION,
+        BRONZE_VERSION,
         (PinnedSnapshot("meta.source_objects", batch.snapshot_id),),
         (TABLE,),
         now,

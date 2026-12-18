@@ -85,25 +85,103 @@ def normalize_time(text, timezone_name="Asia/Ho_Chi_Minh"):
     return None, None, "unknown", raw
 
 
+_NEWS_RANGE = re.compile(
+    r"\b(?:từ\s+|hai ngày\s+)(?:(?:ngày|sáng|chiều|đêm|tối)\s+)?"
+    r"(\d{1,2})(?:/(\d{1,2}))?\s+(?:đến|tới|và)\s+"
+    r"(?:(?:ngày|rạng sáng|sáng|chiều|đêm|tối)\s+)?(\d{1,2})/(\d{1,2})(?![\d/])",
+    re.IGNORECASE,
+)
+_RESPONSE_DATE = re.compile(
+    r"\b(?:sau mưa lũ|khắc phục hậu quả|cập nhật đến|ban hành công điện|năm ngoái|năm trước)\b",
+    re.IGNORECASE,
+)
+
+
+def news_time(text, published_at, timezone_name):
+    from flashflood_data.pipelines.flood_events.document_revision import utc_timestamp
+
+    original = normalize_time(text, timezone_name)
+    if original[2] != "unknown" or not published_at or _RESPONSE_DATE.search(text):
+        return original
+    if re.search(r"\b(?:19|20)\d{2}\b", text):
+        return original
+    period = _NEWS_RANGE.search(text)
+    match = period or _PARTIAL_DATE.search(text)
+    if not match:
+        return original
+    if not period and re.search(
+        r"\b(?:từ|đến|tới|trước|sau)\s*$", text[: match.start()], re.IGNORECASE
+    ):
+        return original
+    remaining = text[: match.start()] + " " + text[match.end() :]
+    if re.search(r"\b\d{1,2}/\d{1,2}\b", remaining):
+        return original
+    if period:
+        first, month, last, last_month = period.groups()
+        month = month or last_month
+    else:
+        first, month = match.groups()
+        last, last_month = first, month
+    zone = ZoneInfo(timezone_name)
+    publication = utc_timestamp(published_at).astimezone(zone).date()
+    # Only complete a recent, explicit day/month. Never use retrieval time.
+    year = publication.year
+    if publication.month == 1 and int(last_month) == 12:
+        year -= 1
+    try:
+        end = datetime(year, int(last_month), int(last), tzinfo=zone)
+        start_year = year - (int(month) == 12 and int(last_month) == 1)
+        start = datetime(start_year, int(month), int(first), tzinfo=zone)
+    except ValueError:
+        return original
+    if start > end or end.date() > publication or (publication - start.date()).days > 31:
+        return original
+    return (
+        start.astimezone(_UTC),
+        (end + timedelta(days=1)).astimezone(_UTC),
+        "range" if period else "day",
+        match.group(),
+    )
+
+
 def _number(text, pattern):
     values = {int(m.group(1)) for m in re.finditer(r"(?<![\d.,-])" + pattern, text, re.IGNORECASE)}
     return next(iter(values)) if len(values) == 1 else None
 
 
+_DAMAGE_AMOUNT = re.compile(
+    r"\bthiệt hại\s+(?:(?:ước tính|ước|khoảng|ước khoảng|ước tính khoảng|là)\s+)?"
+    r"(\d+(?:,\d+)?)\s*(nghìn|triệu|tỷ)\s*(?:đồng|VND)\b",
+    re.IGNORECASE,
+)
+_DAMAGE_UNCERTAIN = re.compile(
+    r"\bthiệt hại\s+(?:ban đầu|sơ bộ|hơn|trên|dưới|gần|từ|ít nhất|"
+    r"(?:(?:ước tính|ước|khoảng|là)\s+)*\d)",
+    re.IGNORECASE,
+)
+
+
 def normalize_damage(text):
-    raw = re.search(r"thiệt hại(?: ước tính)?\s+([^;.!?\n]+)", text, re.IGNORECASE)
-    if not raw:
+    description = re.search(r"\bthiệt hại\b", text, re.IGNORECASE)
+    if not description:
         return None, None, False, None
-    amount = re.match(
-        r"(\d+(?:,\d+)?)\s*(nghìn|triệu|tỷ)\s*(?:đồng|VND)\b", raw.group(1), re.IGNORECASE
-    )
-    if not amount:
-        return None, None, True, raw.group()
+    raw = text[description.start() :].strip()
+    amounts = list(_DAMAGE_AMOUNT.finditer(text))
+    # Do not turn preliminary figures, bounds, or conflicting totals into one fact.
+    unmatched = _DAMAGE_AMOUNT.sub("", text)
+    unparsed_number = re.search(r"\bthiệt hại\b[^,;.!?\n]*\d", unmatched, re.IGNORECASE)
+    if len(amounts) > 1 or _DAMAGE_UNCERTAIN.search(unmatched) or unparsed_number:
+        return None, None, True, raw
+    if not amounts:
+        return None, None, False, raw
+    amount = amounts[0]
+    if re.match(r"\s*(?:đến|tới|[-–])\s*\d", text[amount.end() :], re.IGNORECASE):
+        return None, None, True, raw
     value = (
         float(amount.group(1).replace(",", "."))
         * {"nghìn": 1e3, "triệu": 1e6, "tỷ": 1e9}[amount.group(2).lower()]
     )
-    return value, "VND", False, raw.group()
+    return value, "VND", False, amount.group()
 
 
 def mention_identity(mention):
@@ -138,7 +216,7 @@ class RuleMentionExtractor:
 
     def __init__(
         self,
-        version="rules-v7",
+        version="rules-v8",
         gazetteer_version="v2",
         timezone_name="Asia/Ho_Chi_Minh",
         reviewed_locations=(),
@@ -177,15 +255,17 @@ class RuleMentionExtractor:
                 continue
             start = span.start() + len(span.group()) - len(span.group().lstrip())
             end = start + len(evidence)
-            time_text = evidence
             if historical:
                 time_text = str(structured.get("source_valid_time") or observation)
-            date_start, date_end, precision, raw_date = normalize_time(
-                time_text, self.timezone_name
-            )
-            place_evidence = observation
-            places = list(_PLACE.finditer(place_evidence))
+                timing = normalize_time(time_text, self.timezone_name)
+            else:
+                timing = news_time(evidence, document.get("published_at"), self.timezone_name)
+            date_start, date_end, precision, raw_date = timing
+            places = list(_PLACE.finditer(observation))
             place = places[0].group(1).strip() if len(places) == 1 else None
+            if not historical and re.search(r"\b(?:xã|phường)\s+", observation, re.IGNORECASE):
+                # Keep all commune references, including those after a village and a comma.
+                place = observation
             if historical:
                 source_place = original.get("Xã/Địa điểm cụ thể")
                 if isinstance(source_place, str) and source_place.strip():
@@ -224,6 +304,12 @@ class RuleMentionExtractor:
                 "raw_facts_json": json.dumps(
                     {
                         "source_fields": structured,
+                        "year_from_publication": bool(
+                            not historical
+                            and date_start
+                            and raw_date
+                            and not re.search(r"\b\d{4}\b", raw_date)
+                        ),
                         "time_timezone": self.timezone_name,
                         "damage_raw": damage_raw,
                         "damage_ambiguous": damage_ambiguous,
