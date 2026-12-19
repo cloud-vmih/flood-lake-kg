@@ -74,6 +74,8 @@ class TextParser(HTMLParser):
                     "article__body",
                     "article__sapo",
                     "fck_detail",
+                    "maincontent",
+                    "content-detail-sapo",
                 }
             )
         )

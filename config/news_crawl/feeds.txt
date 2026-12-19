@@ -2,3 +2,15 @@
 https://tuoitre.vn/rss/thoi-su.rss
 # Báo Nhân Dân – Môi trường
 https://nhandan.vn/rss/moi-truong-1296.rss
+# VnExpress – Thời sự
+https://vnexpress.net/rss/thoi-su.rss
+# Dân trí – Thời sự
+https://dantri.com.vn/rss/thoi-su.rss
+# VOV – Xã hội
+https://vov.vn/rss/xa-hoi.rss
+# VietNamNet – Thời sự
+https://vietnamnet.vn/thoi-su.rss
+# VietnamPlus – Môi trường
+https://www.vietnamplus.vn/rss/moitruong-270.rss
+# Báo Sơn La – sitemap tin mới
+https://baosonla.vn/sitemap/news.xml

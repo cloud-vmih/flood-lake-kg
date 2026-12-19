@@ -61,7 +61,10 @@ chạy lại được).
 
 Chạy từ thư mục gốc của repo bằng `.venv/bin/python tools/news_crawl/discover_articles.py`.
 Danh sách mặc định nằm ở [feeds.txt](../config/news_crawl/feeds.txt), mỗi URL một dòng.
-Nguồn ban đầu gồm Tuổi Trẻ (Thời sự) và Báo Nhân Dân (Môi trường).
+DAG đọc RSS của Tuổi Trẻ, Nhân Dân, VnExpress, Dân trí, VOV, VietNamNet và VietnamPlus.
+Riêng Báo Sơn La cung cấp sitemap tin mới. Hệ thống lọc tiêu đề có từ khóa thiên tai
+và lấy ngày đăng từ mục sitemap khớp URL vì ngày trong mẫu HTML có thể bị sai.
+Các bài được chọn đều phải có cả từ khóa thiên tai và địa danh trong nội dung đã tải.
 Có thể truyền `--feed URL` nhiều lần để chọn nguồn riêng cho một lần chạy,
 hoặc `--feeds-file PATH` để dùng một danh sách khác.
 
@@ -74,7 +77,19 @@ Khi chạy CLI, kết quả dừng ở archive. DAG đọc toàn bộ manifest �
 những bài đã lưu thủ công trước đó.
 
 DAG Airflow `flood_news_collection` quét RSS lúc 07:00 hằng ngày theo giờ Việt Nam.
-DAG mới mặc định bật, dùng lại archive local và không chạy bù các ngày đã lỡ.
+DAG mặc định bật và không tạo lại từng lượt chạy đã lỡ. Trong lượt đầu và khi
+đã qua ít nhất 7 ngày kể từ lần quét lịch sử thành công, task `collect_rss` đọc
+thêm sitemap Nhân Dân trong 14 ngày tính cả ngày chạy theo giờ Việt Nam.
+Nếu máy tắt vào ngày đến hạn, lần chạy kế tiếp quét 14 ngày gần nhất.
+Khi ngừng quá 14 ngày, dùng `--since` để bổ sung phần cũ hơn.
+Trường `last_weekly_scan` trong manifest lưu ngày quét lịch sử thành công.
+Lỗi sitemap lịch sử giữ nguyên mốc cũ để thử lại. Lệnh thủ công với
+`--since` và `--until` không thay đổi mốc này. Dùng `--weekly-as-of YYYY-MM-DD`
+để mô phỏng lịch với một thư mục `--output` riêng.
+
+Lần chạy đầu với `news-html-v7` đọc lại bản HTML trong kho local và có thể
+nạp lại Bronze theo phiên bản bộ đọc mới. Các lần sau dùng lại bản đã lưu.
+DAG không bật `--refresh` định kỳ.
 Có thể theo dõi hoặc tạm dừng DAG trong Airflow UI. Máy triển khai cần chạy
 scheduler, DAG processor và API server của dự án. Lệnh chạy tay và DAG dùng chung
 khóa `.collect.lock` khi ghi vào cùng thư mục output.
@@ -101,10 +116,29 @@ kết quả từng bài. Với bài đọc được, log có tiêu đề, từ k
 Task `publish_news_bronze` ghi tiến độ từng bài cần nạp. Chạy CLI cũng in log
 thu thập ra terminal. File `acquisition.json` tổng hợp sau khi kết thúc lượt quét.
 
-Bộ trích xuất `rules-v8` đọc ngày đăng do báo cung cấp để bổ sung năm cho
+Bộ trích xuất `rules-v9` đọc ngày đăng do báo cung cấp để bổ sung năm cho
 ngày/tháng trong câu mô tả sự kiện, tối đa 31 ngày trước ngày đăng theo giờ
 Việt Nam. Xem `raw_facts_json.year_from_publication` để nhận biết năm suy ra.
-Khi thiếu ngày xảy ra hoặc có nhiều địa danh phù hợp, cần rà soát thêm.
+Các cụm như “đêm qua”, “rạng sáng nay” lấy ngày đăng làm mốc theo giờ Việt Nam.
+Nếu thiếu ngày đăng, hệ thống không dùng giờ tải bài để suy ra thời gian.
+Với mô tả thiệt hại nối tiếp cùng đoạn, trích dẫn giữ cả câu chứa ngày và xã
+để người đọc kiểm tra. `raw_facts_json` lưu dấu hiệu thời gian tương đối, địa danh,
+số người mất tích, bị thương, nhà hư hại và thông tin diện tích cây trồng nếu có.
+Tên xã trước sáp nhập được đối chiếu qua trường `a05_truocsn` của địa giới đang dùng.
+Trường hợp sáp nhập một phần, ngày ngoài hiệu lực địa giới hoặc trùng nhiều xã cần rà soát.
+
+### Gộp các bài cập nhật thiệt hại
+
+Silver so khớp loại lũ, đơn vị hành chính và khoảng thời gian xảy ra. Khi một bản tin
+cập nhật nêu rõ ngày của trận lũ, ngày đó được dùng để ghép thay cho ngày báo cáo.
+Mỗi lượt nhắc chỉ đóng góp một liên kết bằng chứng cho một phiên bản sự kiện.
+Nếu các số tiền khác nhau, hệ thống chỉ chọn tổng VND được nêu rõ ở bản tin mới hơn
+khi mọi báo cáo có thời gian đăng, tổng mới không thấp hơn các số trước và không
+có hai số khác nhau ở mốc mới nhất. Các giá trị cũ vẫn có trong
+`fact_resolution_json.damage_value.values`. Trường hợp chưa rõ giữ `needs_review`.
+Ví dụ, các bản tin lần lượt nêu thiệt hại 20, 50 và tổng cập nhật 100 tỷ đồng
+cho cùng đợt lũ sẽ cho kết quả 100 tỷ đồng. Sửa số liệu làm tăng `event_revision`
+trên cùng `flood_event_id`. Chạy lại với cùng dữ liệu giữ nguyên phiên bản.
 
 ### Lấy bổ sung bài cũ và tiếp tục quét RSS
 

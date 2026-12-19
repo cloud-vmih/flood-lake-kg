@@ -172,3 +172,93 @@ def test_progress_shows_feed_title_url_and_decision(tmp_path, capsys):
         collect([FEED], tmp_path, VOCABULARY, client)
         output = capsys.readouterr().out
         assert FEED in output and ARTICLE in output and f"[{decision}] Lũ Sơn La" in output
+
+
+def test_weekly_scan_inclusive_window_retry_catchup_and_manual_isolation(tmp_path, monkeypatch):
+    from datetime import date
+
+    from flashflood_data.news import discovery
+
+    scans = []
+
+    def scan(start, end, *args, **kwargs):
+        scans.append((start.isoformat(), end.isoformat()))
+        return {}, {"sitemap": "unavailable"} if len(scans) == 1 else {}
+
+    monkeypatch.setattr(discovery, "discover_history", scan)
+    client = Publisher()
+
+    def run(day):
+        return collect([FEED], tmp_path, VOCABULARY, client, weekly_as_of=date(2027, 1, day))
+
+    assert run(2)["last_weekly_scan"] is None
+    assert run(2)["last_weekly_scan"] == "2027-01-02"
+    assert scans == [("2026-12-20", "2027-01-02")] * 2
+    assert run(8)["history_window"] is None
+    assert run(9)["history_window"] == ["2026-12-27", "2027-01-09"]
+    assert run(9)["history_window"] is None
+    manual = collect(
+        [FEED], tmp_path, VOCABULARY, client, history_window=(date(2026, 1, 1), date(2026, 1, 5))
+    )
+    assert manual["last_weekly_scan"] == "2027-01-09"
+    assert run(19)["history_window"] == ["2027-01-06", "2027-01-19"]
+    assert client.calls.count(ARTICLE) == 1
+
+
+def test_local_news_sitemap_limits_host_and_uses_item_date(tmp_path):
+    from flashflood_data.news.archive import verified_article
+    from flashflood_data.news.discovery import SON_LA_NEWS
+
+    class Local(Publisher):
+        def get(self, url):
+            if url != SON_LA_NEWS:
+                return super().get(url)
+            items = "".join(
+                f"<url><loc>https://{host}/bai</loc><news:news><news:title>Lũ quét</news:title>"
+                "<news:publication_date>2026-07-18T06:00:00+07:00</news:publication_date>"
+                "</news:news></url>"
+                for host in ("baosonla.org.vn", "baosonla.vn", "other.example")
+            )
+            return FetchResult(
+                ok=True, html=f'<urlset xmlns="urn:map" xmlns:news="urn:news">{items}</urlset>'
+            )
+
+    client = Local()
+    client.body = '<meta itemprop="datePublished" content="2022-07-03">' + client.body
+    report = collect([SON_LA_NEWS], tmp_path, VOCABULARY, client)
+    assert client.calls == ["https://baosonla.vn/bai"]
+    assert report["new_articles"] == 1
+    article = verified_article(Path(report["results"][0]["path"]), reextract=True)
+    assert article["published_at"].isoformat() == "2026-07-17T23:00:00+00:00"
+
+
+def test_upgrade_closed_feed_from_cached_raw(tmp_path):
+    from flashflood_data.news.archive import PARSER_VERSION
+
+    client = Publisher()
+    report = collect([FEED], tmp_path, VOCABULARY, client)
+    path = Path(report["results"][0]["path"])
+    report.pop("parser_version")
+    (tmp_path / "acquisition.json").write_text(json.dumps(report))
+    old = json.loads(path.read_text())
+    old["parser_version"] = "old"
+    path.write_text(json.dumps(old))
+    # Older versions have different revision directories.
+    folder = path.parent.parent / ("a" * 64)
+    path.parent.rename(folder)
+    (folder.parent.parent / "latest.json").write_text(json.dumps({"revision": folder.name}))
+    client.urls = []
+    report = collect([FEED], tmp_path, VOCABULARY, client)
+    assert report["parser_version"] == PARSER_VERSION
+    assert client.calls.count(ARTICLE) == 1
+    assert (
+        json.loads(Path(report["results"][0]["path"]).read_text())["parser_version"]
+        == PARSER_VERSION
+    )
+
+
+def test_hoa_lu_is_not_a_flood_candidate():
+    from flashflood_data.news.discovery import rss_candidates
+
+    xml = f"<rss><channel><item><title>Du lịch Hoa Lư</title><link>{ARTICLE}</link></item></channel></rss>"
+    assert not list(rss_candidates(xml, VOCABULARY))

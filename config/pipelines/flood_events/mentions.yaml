@@ -13,8 +13,8 @@ mention_table: silver.flood_event_mention
 document_version_policy: normalized_content_and_source_revision_v1
 revision_policy_version: v1
 extractor_name: rules
-extractor_version: rules-v8
-gazetteer_version: v2
+extractor_version: rules-v9
+gazetteer_version: v3
 batch_size: 100
 observed_events_only: true
 quality_policy_path: config/quality/silver_flood_events.yaml

@@ -18,6 +18,16 @@ def admin_record(row, config):
             if isinstance(fields.get(name), str) and fields[name].strip()
         }
     )
+    # Use only complete administrative names from the pinned boundary feature.
+    # The resolver still checks validity dates and rejects multiple matching units.
+    former = fields.get("a05_truocsn") or fields.get("predecessors_text")
+    if names and isinstance(former, str) and "mot phan" not in normalized_name(former):
+        aliases = {
+            part.strip()
+            for part in former.split(",")
+            if part.strip().casefold().startswith(("xã ", "phường ", "thị trấn "))
+        }
+        names = sorted(set(names) | aliases)
     return {
         "admin_id": row["source_id"] + ":" + row["source_feature_id"],
         "aliases": names,

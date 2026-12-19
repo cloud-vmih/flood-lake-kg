@@ -97,14 +97,60 @@ _RESPONSE_DATE = re.compile(
 )
 
 
+_RELATIVE = re.compile(
+    r"\b(?:đêm qua|tối qua|hôm qua|hôm nay|rạng sáng nay|sáng nay|chiều nay|trưa nay)\b",
+    re.IGNORECASE,
+)
+_UPDATE = re.compile(
+    r"\b(?:tổng (?:giá trị )?thiệt hại|thiệt hại (?:tăng lên|cập nhật|điều chỉnh lên))\b",
+    re.IGNORECASE,
+)
+_PREVENTION = re.compile(
+    r"\b(?:nếu (?:mưa )?lũ|dễ phát sinh|đề phòng|phòng chống|trước mùa (?:mưa )?lũ|"
+    r"chưa ghi nhận|chưa có (?:mưa )?lũ|có khả năng|dự kiến|kịch bản|diễn tập)\b",
+    re.IGNORECASE,
+)
+
+
 def news_time(text, published_at, timezone_name):
     from flashflood_data.pipelines.flood_events.document_revision import utc_timestamp
 
+    # A dated report may explicitly identify an earlier flood. Only the event
+    # date belongs in the match key, even if the reporting date includes a year.
+    event_dates = re.findall(
+        r"\b(?:trận |đợt |vụ )?(?:mưa )?lũ(?: quét| ống)? (?:xảy ra )?"
+        r"(?:vào )?(ngày \d{1,2}/\d{1,2}(?:/\d{4})?)(?![\d/])",
+        text,
+        re.IGNORECASE,
+    )
+    if _UPDATE.search(text):
+        if len(event_dates) == 1 and len(_FLOOD.findall(text)) == 1:
+            text = event_dates[0]
+        elif re.search(
+            r"\b(?:tính đến|cập nhật|thống kê|báo cáo|sau (?:trận |đợt )?(?:mưa )?lũ)\b",
+            text,
+            re.IGNORECASE,
+        ) and not re.search(r"\b(?:xảy ra|tràn về|xuất hiện)\b", text, re.IGNORECASE):
+            return None, None, "unknown", text
     original = normalize_time(text, timezone_name)
     if original[2] != "unknown" or not published_at or _RESPONSE_DATE.search(text):
         return original
     if re.search(r"\b(?:19|20)\d{2}\b", text):
         return original
+    zone = ZoneInfo(timezone_name)
+    publication = utc_timestamp(published_at).astimezone(zone).date()
+    relative = list(_RELATIVE.finditer(text))
+    if relative:
+        if len(relative) != 1 or re.search(r"\b\d{1,2}[/-]\d{1,2}\b", text):
+            return original
+        token = relative[0]
+        if re.search(
+            r"\b(?:đến|tới|tính đến|trước|sau|từ)\s*$", text[: token.start()], re.IGNORECASE
+        ):
+            return original
+        day = publication - timedelta(days=int(token.group().casefold().endswith("qua")))
+        start = datetime(day.year, day.month, day.day, tzinfo=zone).astimezone(_UTC)
+        return start, start + timedelta(days=1), "day", token.group()
     period = _NEWS_RANGE.search(text)
     match = period or _PARTIAL_DATE.search(text)
     if not match:
@@ -122,8 +168,6 @@ def news_time(text, published_at, timezone_name):
     else:
         first, month = match.groups()
         last, last_month = first, month
-    zone = ZoneInfo(timezone_name)
-    publication = utc_timestamp(published_at).astimezone(zone).date()
     # Only complete a recent, explicit day/month. Never use retrieval time.
     year = publication.year
     if publication.month == 1 and int(last_month) == 12:
@@ -150,7 +194,7 @@ def _number(text, pattern):
 
 
 _DAMAGE_AMOUNT = re.compile(
-    r"\bthiệt hại\s+(?:(?:ước tính|ước|khoảng|ước khoảng|ước tính khoảng|là)\s+)?"
+    r"\bthiệt hại\s+(?:(?:tăng lên|điều chỉnh lên|cập nhật|ước tính|ước|khoảng|ước khoảng|ước tính khoảng|là)\s+)?"
     r"(\d+(?:,\d+)?)\s*(nghìn|triệu|tỷ)\s*(?:đồng|VND)\b",
     re.IGNORECASE,
 )
@@ -211,13 +255,74 @@ def _forecast_only(text):
     return bool(_FORECAST.search(text))
 
 
+def _continuation(text, start, observation, mentions):
+    """Only carry context within the same paragraph and a short damage enumeration."""
+    if not mentions or not re.search(
+        r"^(?:mưa )?lũ (?:cũng |còn )?(?:làm|gây|cuốn)|^[\d.,]+\s*ha\b", observation, re.IGNORECASE
+    ):
+        return None
+    anchor = mentions[-1]
+    if start - anchor["evidence_start"] > 550 or anchor["quality_rule_ids"]:
+        return None
+    if anchor["time_precision"] not in {"range", "day"} or not anchor["place_text"]:
+        return None
+    gap = text[anchor["evidence_end"] : start]
+    if len(gap) > 160 or re.search(
+        r"[.!?\n]|\d+/\d+|\b(?:xã|phường|ngày|huyện|tỉnh|tại|ở|hôm|nay|sáng|đêm|chiều|trước đó|sau đó|lũ)\b",
+        gap,
+        re.IGNORECASE,
+    ):
+        return None
+    if re.search(
+        r"\b(?:xã|phường|huyện|tỉnh|trước đó|hôm|sáng|đêm|chiều|sau đó|nay|khác|ngày)\b|\d+[/.-]\d+",
+        observation,
+        re.IGNORECASE,
+    ):
+        return None
+    if re.search(r"\b(?:tại|ở)\s+(?!bản\b)", observation, re.IGNORECASE):
+        return None
+    if not re.search(r"\b(?:xã|phường)\s+", anchor["place_text"], re.IGNORECASE):
+        return None
+    return anchor
+
+
+def _local_places(text):
+    result = []
+    for match in re.finditer(r"\b(?:bản|huyện|thị trấn)\s+", text, re.IGNORECASE):
+        parts = []
+        words = re.match(r"\w+(?: +\w+){0,3}", text[match.end() :])
+        if not words:
+            continue
+        for token in words.group().split():
+            if not token[0].isupper():
+                break
+            parts.append(token)
+        if parts:
+            result.append(match.group().strip() + " " + " ".join(parts))
+    return result
+
+
+def _impact_details(text):
+    return {
+        "local_places": _local_places(text),
+        "missing": _number(text, r"(\d+)\s+(?:người|nạn nhân)\s+(?:bị\s+)?mất tích"),
+        "injured": _number(text, r"(\d+)\s+người\s+(?:bị\s+)?thương"),
+        "damaged_houses": _number(
+            text, r"(\d+)\s+(?:ngôi |căn )?nhà\s+(?:bị\s+)?(?:hư hại|hư hỏng|sập|cuốn trôi)"
+        ),
+        "crop_losses": re.findall(
+            r"\b\d+(?:,\d+)?\s*ha\s+(?:lúa|ngô|sắn|hoa màu)\b", text, re.IGNORECASE
+        ),
+    }
+
+
 class RuleMentionExtractor:
     name = "rules"
 
     def __init__(
         self,
-        version="rules-v8",
-        gazetteer_version="v2",
+        version="rules-v9",
+        gazetteer_version="v3",
         timezone_name="Asia/Ho_Chi_Minh",
         reviewed_locations=(),
     ):
@@ -251,7 +356,10 @@ class RuleMentionExtractor:
             flood = _FLOOD.search(observation) or _FLOOD.search(source_event_type)
             if not flood or _forecast_only(observation) or _forecast_only(source_event_type):
                 continue
-            if not historical and not _OBSERVED.search(evidence):
+            if not historical and (
+                not (_OBSERVED.search(evidence) or _UPDATE.search(evidence))
+                or _PREVENTION.search(evidence)
+            ):
                 continue
             start = span.start() + len(span.group()) - len(span.group().lstrip())
             end = start + len(evidence)
@@ -263,7 +371,9 @@ class RuleMentionExtractor:
             date_start, date_end, precision, raw_date = timing
             places = list(_PLACE.finditer(observation))
             place = places[0].group(1).strip() if len(places) == 1 else None
-            if not historical and re.search(r"\b(?:xã|phường)\s+", observation, re.IGNORECASE):
+            if not historical and re.search(
+                r"\b(?:xã|phường|thị trấn)\s+", observation, re.IGNORECASE
+            ):
                 # Keep all commune references, including those after a village and a comma.
                 place = observation
             if historical:
@@ -272,7 +382,33 @@ class RuleMentionExtractor:
                     # Keep the whole source field, including multiple places;
                     # the gazetteer must not pick a convenient single commune.
                     place = source_place.strip()
+            context_start = None
+            if not historical and precision == "unknown" and not raw_date:
+                anchor = _continuation(text, start, observation, mentions)
+                if (
+                    anchor
+                    and anchor["event_type"] == "flood"
+                    and not re.search(r"lũ (ống|quét)", observation, re.IGNORECASE)
+                ):
+                    context_start = anchor["evidence_start"]
+                    place = anchor["place_text"]
+                    date_start, date_end = anchor["start_time"], anchor["end_time"]
+                    precision, raw_date = anchor["time_precision"], anchor["time_text"]
+                    start = context_start
+                    evidence = text[start:end]
             damage, damage_unit, damage_ambiguous, damage_raw = normalize_damage(observation)
+            news_facts = {}
+            if not historical:
+                from flashflood_data.pipelines.flood_events.document_revision import utc_timestamp
+
+                published = utc_timestamp(document.get("published_at"))
+                news_facts = {
+                    "published_at": published.isoformat() if published else None,
+                    "damage_total_update": bool(damage is not None and _UPDATE.search(observation)),
+                    "relative_time": bool(raw_date and _RELATIVE.fullmatch(raw_date)),
+                    "context_start": context_start,
+                    **_impact_details(observation),
+                }
             mention = {
                 "document_id": document["document_id"],
                 "document_version": document["document_version"],
@@ -303,6 +439,7 @@ class RuleMentionExtractor:
                 "damage_unit": damage_unit,
                 "raw_facts_json": json.dumps(
                     {
+                        **news_facts,
                         "source_fields": structured,
                         "year_from_publication": bool(
                             not historical

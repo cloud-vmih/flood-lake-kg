@@ -7,12 +7,13 @@ from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from flashflood_data.news import extractor
 from flashflood_data.news.seeds import canonicalize_url
 
-PARSER_VERSION = "news-html-v6"
+PARSER_VERSION = "news-html-v7"
 
 
 def sha256(data):
@@ -34,16 +35,45 @@ class PublicationDate(HTMLParser):
     stamp = None
     day = None
 
+    _json_ld = False
+
     def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == "script":
+            self._json_ld = fields.get("type") == "application/ld+json"
         if tag != "meta" or self.stamp is not None:
             return
-        fields = dict(attrs)
         if (
             fields.get("property") != "article:published_time"
             and fields.get("itemprop") != "datePublished"
+            and fields.get("name") != "pubdate"
         ):
             return
-        value = fields.get("content") or ""
+        self.set_date(fields.get("content"))
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self._json_ld = False
+
+    def handle_data(self, data):
+        if not self._json_ld or self.stamp is not None:
+            return
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            return
+        items = payload if isinstance(payload, list) else [payload]
+        if isinstance(payload, dict) and isinstance(payload.get("@graph"), list):
+            items = items + payload["@graph"]
+        for item in items:
+            if isinstance(item, dict) and item.get("@type") in ("Article", "NewsArticle"):
+                self.set_date(item.get("datePublished"))
+                if self.stamp:
+                    break
+
+    def set_date(self, value):
+        if not isinstance(value, str):
+            return
         try:
             stamp = datetime.fromisoformat(value)
         except ValueError:
@@ -66,7 +96,11 @@ def verified_article(path, *, reextract=False):
             raise ValueError("archive needs the current extractor version")
         html = response_html(record, body)
         parser = PublicationDate()
-        parser.feed(html)
+        if urlsplit(record["canonical_url"]).hostname == "baosonla.vn":
+            # CMS templates can contain a placeholder date from another article.
+            parser.set_date(record.get("sitemap_published_at"))
+        else:
+            parser.feed(html)
         record["published_at_raw"] = parser.raw
         record["published_at"] = parser.stamp.astimezone(UTC) if parser.stamp else None
         parsed = extractor.extract(html)
@@ -79,7 +113,7 @@ def verified_article(path, *, reextract=False):
     return record
 
 
-def archive_article(url, *, directory, fetcher, refresh=False):
+def archive_article(url, *, directory, fetcher, refresh=False, sitemap_published_at=None):
     canonical = canonicalize_url(url)
     article_key = sha256(canonical.encode())
     folder = Path(directory) / article_key
@@ -96,6 +130,7 @@ def archive_article(url, *, directory, fetcher, refresh=False):
             raise ValueError("archive URL identity mismatch")
         if record["parser_version"] == PARSER_VERSION:
             return {"status": "reused", "article_key": article_key, "path": str(path)}
+        sitemap_published_at = sitemap_published_at or record.get("sitemap_published_at")
         body = (path.parent / "response.bin").read_bytes()
         html = response_html(record, body)
         fetched = SimpleNamespace(
@@ -139,6 +174,8 @@ def archive_article(url, *, directory, fetcher, refresh=False):
         "parser_version": PARSER_VERSION,
         "review_status": "pending_independent_review",
     }
+    if sitemap_published_at:
+        record["sitemap_published_at"] = sitemap_published_at
     if len(record["content_text"]) < 200:
         rejected = folder / "rejected" / raw_checksum
         rejected.mkdir(parents=True, exist_ok=True)

@@ -28,9 +28,16 @@ from flashflood_data.pipelines.flood_events.runtime import build_flood_silver_ru
 def flood_news_collection():
     @task(retries=1, retry_delay=timedelta(minutes=10))
     def collect_rss():
-        command = [sys.executable, "tools/news_crawl/discover_articles.py"]
+        context = get_current_context()
+        day = pendulum.instance(context["dag_run"].run_after).in_timezone("Asia/Ho_Chi_Minh")
+        command = [
+            sys.executable,
+            "tools/news_crawl/discover_articles.py",
+            "--weekly-as-of",
+            day.to_date_string(),
+        ]
         # Retry partial acquisition once before publishing the usable archive.
-        if get_current_context()["ti"].try_number > 1:
+        if context["ti"].try_number > 1:
             command.append("--allow-partial")
         subprocess.run(
             command,

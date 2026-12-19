@@ -53,8 +53,32 @@ def match_event(mention, current_events, *, auto_match_threshold=0.9, auto_new_t
     return EventMatchDecision("auto_new", None, 0.0)
 
 
+def _updated_total(mentions):
+    """Use a later, explicit cumulative total only when chronology is unambiguous."""
+    amounts = []
+    for mention in mentions:
+        value = mention.get("damage_value")
+        if value is None:
+            continue
+        facts = json.loads(mention.get("raw_facts_json") or "{}")
+        if mention.get("damage_unit") != "VND" or not facts.get("published_at"):
+            return None
+        published = utc_timestamp(facts["published_at"])
+        if published < utc_timestamp(mention["start_time"]):
+            return None
+        amounts.append((published, value, facts.get("damage_total_update") is True))
+    latest = max(t for t, _, _ in amounts)
+    totals = {v for t, v, _ in amounts if t == latest}
+    if len(totals) != 1 or not any(t == latest and updated for t, _, updated in amounts):
+        return None
+    total = next(iter(totals))
+    if total < max(v for _, v, _ in amounts):
+        return None
+    return total, latest.isoformat()
+
+
 def consolidate_event(
-    mentions, previous=None, *, merge_policy_version="v1", match_policy_version="v1"
+    mentions, previous=None, *, merge_policy_version="v2", match_policy_version="v2"
 ):
     if not mentions:
         raise ValueError("event requires mention evidence")
@@ -70,6 +94,11 @@ def consolidate_event(
             "status": "conflict" if len(values) > 1 else "agreed" if values else "unknown",
             "values": values,
         }
+    if resolution["damage_value"]["status"] == "conflict" and facts["damage_unit"] == "VND":
+        update = _updated_total(ordered)
+        if update:
+            facts["damage_value"], published_at = update
+            resolution["damage_value"].update(status="updated_total", published_at=published_at)
     starts = [utc_timestamp(m["start_time"]) for m in ordered if m.get("start_time")]
     ends = [utc_timestamp(m["end_time"]) for m in ordered if m.get("end_time")]
     # Prefer verified footprint, then point, then administrative reference.
@@ -124,11 +153,15 @@ def consolidate_event(
 def consolidate_scope(mentions, previous_events=(), *, config=None):
     """Spark grouped adapter; deterministic clustering, evidence and review output."""
     current = {e["flood_event_id"]: e for e in previous_events if e.get("is_current", True)}
-    groups, review = {}, []
+    previous_by_id = current.copy()
+    groups, review, seen = {}, [], set()
     # First match existing events, then match newly formed anchors as the scope is scanned.
     for mention in sorted(
         mentions, key=lambda m: (str(m.get("start_time") or ""), m["mention_id"])
     ):
+        if mention["mention_id"] in seen:
+            continue
+        seen.add(mention["mention_id"])
         kwargs = (
             {}
             if config is None
@@ -143,16 +176,29 @@ def consolidate_scope(mentions, previous_events=(), *, config=None):
             continue
         event_id = decision.flood_event_id or digest(["flood-event", mention["mention_id"]])
         groups.setdefault(event_id, []).append(mention)
-        seed = next((e for e in previous_events if e["flood_event_id"] == event_id), None)
-        current[event_id] = consolidate_event(
-            groups[event_id],
-            seed,
-            merge_policy_version=config.merge_policy_version if config else "v1",
-            match_policy_version=config.match_policy_version if config else "v1",
-        )
+        # Keep the previous interval through matching. Recomputing from the first
+        # shorter report can split an existing multi-day event on a retry.
+        start = utc_timestamp(mention["start_time"])
+        end = utc_timestamp(mention["end_time"])
+        if event_id in current:
+            start = min(start, utc_timestamp(current[event_id]["start_time"]))
+            end = max(end, utc_timestamp(current[event_id]["end_time"]))
+        current[event_id] = {
+            "flood_event_id": event_id,
+            "admin_id": mention["admin_id"],
+            "event_type": mention["event_type"],
+            "start_time": start,
+            "end_time": end,
+        }
     events, evidence = [], []
     for event_id in sorted(groups):
-        event = current[event_id]
+        event = consolidate_event(
+            groups[event_id],
+            previous_by_id.get(event_id),
+            merge_policy_version=config.merge_policy_version if config else "v2",
+            match_policy_version=config.match_policy_version if config else "v2",
+        )
+        event["flood_event_id"] = event_id
         events.append(event)
         for mention in groups[event_id]:
             evidence.append(

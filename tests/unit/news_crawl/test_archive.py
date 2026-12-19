@@ -149,3 +149,20 @@ def test_metadata_without_article_text_is_not_a_successful_archive(tmp_path):
     diagnostic = Path(result["diagnostic_path"])
     assert diagnostic.exists() and (diagnostic.parent / "response.bin").read_bytes() == empty.body
     assert not list(tmp_path.glob("*/latest.json"))
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<meta name="pubdate" content="2026-07-05T20:00:00Z">',
+        '<script type="application/ld+json">{"@graph":[{"@type":"NewsArticle","datePublished":"2026-07-05T20:00:00Z"}]}</script>',
+    ],
+)
+def test_new_publishers_date_and_article_body(markup):
+    from flashflood_data.news.archive import PublicationDate
+
+    parser = PublicationDate()
+    parser.feed(markup)
+    assert parser.day.isoformat() == "2026-07-06"
+    html = '<div class="maincontent main-content">Bản tin thật</div><article>Tin khác</article>'
+    assert extractor.extract(html)["text"] == "Bản tin thật"

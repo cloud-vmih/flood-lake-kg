@@ -43,7 +43,14 @@ def main():
         action="store_true",
         help="Continue with archived articles if some sources failed",
     )
+    parser.add_argument(
+        "--weekly-as-of",
+        type=date.fromisoformat,
+        help="Scan the last 14 days if the previous weekly scan is at least 7 days old",
+    )
     args = parser.parse_args()
+    if args.weekly_as_of and (args.since or args.until):
+        parser.error("--weekly-as-of cannot be combined with --since or --until")
     if args.until and not args.since:
         parser.error("--until requires --since")
     end = args.until or datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date()
@@ -63,6 +70,7 @@ def main():
             vocabulary,
             PoliteFetcher(timeout=15, retries=2),
             refresh=args.refresh,
+            weekly_as_of=args.weekly_as_of,
             history_window=(args.since, end) if args.since else None,
         )
     print(
