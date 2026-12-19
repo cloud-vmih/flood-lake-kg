@@ -1,0 +1,192 @@
+.simulation {
+  grid-column: 1 / -1;
+  gap: 10px;
+}
+.sim-banner, .sim-play, .sim-row, .sim-chips, .sim-open, .sim-confirm {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.sim-banner, .sim-play, .sim-chips, .simulation .map-tools {
+  flex-wrap: wrap;
+}
+.sim-banner {
+  color: #ffda96;
+  background: #392b1d;
+  border: 1px solid #71502b;
+  gap: 8px 20px;
+  padding: 12px 16px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.sim-banner strong {
+  letter-spacing: 0.04em;
+}
+.sim-banner b, .simulation .map-tools span {
+  margin-left: auto;
+}
+.sim-play button, .sim-open button, .sim-fields button, .sim-row button, .simulation .map-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  color: #bee3f7;
+  border-radius: 7px;
+  padding: 9px 11px;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 560;
+}
+.sim-play svg {
+  width: 15px;
+  height: 15px;
+}
+.sim-play span {
+  color: #ffda96;
+  font-size: 13px;
+}
+.simulation button:disabled {
+  opacity: 0.48;
+}
+.simulation button.sim-primary {
+  color: #092234;
+  background: #61cefb;
+  font-weight: 680;
+}
+.simulation button:hover:enabled {
+  background: #21506c;
+  color: white;
+}
+.sim-controls, .sim-fields, .sim-preview, .sim-fields label:not(.sim-confirm), .sim-hours > div, .sim-pair {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.sim-controls {
+  padding: 16px;
+  gap: 14px;
+  font-size: 13px;
+}
+.sim-fields label:not(.sim-confirm), .sim-hours > div {
+  gap: 5px;
+}
+.sim-fields label, .sim-hours span {
+  color: var(--muted);
+}
+.sim-open {
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--border);
+}
+.sim-open input {
+  flex: 1;
+}
+.simulation input:not([type=checkbox]), .sim-fields select {
+  border: 1px solid #314860;
+  border-radius: 7px;
+  background: #0d1b2c;
+  color: #edf5ff;
+  padding: 8px;
+}
+.sim-pair {
+  grid-template-columns: 1fr 1fr;
+}
+.sim-confirm {
+  line-height: 1.5;
+}
+.sim-row {
+  justify-content: space-between;
+}
+.sim-row code, .sim-controls small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sim-row button {
+  flex-shrink: 0;
+}
+.sim-chips span {
+  display: flex;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.sim-chips span:has([aria-pressed=true]) {
+  outline: 1px solid var(--accent);
+}
+.sim-chips button {
+  background: transparent;
+  padding: 6px;
+}
+.sim-hours {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px 6px;
+}
+.sim-hours > div {
+  text-align: center;
+  font-size: 12px;
+}
+.sim-hours input[type=number] {
+  padding: 6px;
+  appearance: textfield;
+  text-align: center;
+}
+.sim-hours input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.sim-hours input[type=checkbox] {
+  justify-self: center;
+  width: 16px;
+  height: 16px;
+}
+.sim-controls .window-tabs button {
+  flex: 1;
+  padding: 8px 4px;
+}
+.sim-controls table {
+  border-collapse: collapse;
+}
+.sim-controls :is(th,td) {
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  padding: 9px 4px;
+}
+.sim-controls :is(th,td):first-child {
+  text-align: left;
+}
+.sim-controls th {
+  color: var(--muted);
+  font-weight: 500;
+}
+.sim-hit {
+  color: #ffcf76;
+}
+@media (max-width: 1400px) {
+  .with-simulation .project { display: none; }
+}
+@media (max-width: 1120px) {
+  .with-simulation .modes button { padding: 7px; gap: 4px; }
+}
+@media (max-width: 970px), (max-height: 640px) {
+  .sim-banner { position: sticky; top: 0; z-index: 9; padding: 9px; font-size: 12px; }
+  .sim-banner b { margin-left: 0; }
+  .simulation .map-tools span { margin-left: 0; }
+  .simulation .map-panel { height: clamp(360px, 50dvh, 650px); }
+}
+@media (max-width: 370px) {
+  .with-simulation .modes button { padding: 6px 5px; }
+  .sim-controls .window-tabs button { font-size: 11px; }
+}
+.sim-exposure {
+  padding: 14px 16px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.sim-exposure .sim-chips { max-height: 110px; overflow: auto; }
+.sim-exposure .sim-chips button[aria-pressed="true"] { border-color: #ffcf76; }
+.sim-exposure dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 0;
+  border-bottom: 1px solid #29414a;
+}
+.sim-exposure dd { margin: 0; font-weight: 600; text-align: right; }

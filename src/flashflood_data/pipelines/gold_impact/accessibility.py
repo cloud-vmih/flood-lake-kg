@@ -1,5 +1,8 @@
 """Evaluate whole-network access with multi-destination reverse searches."""
 
+import logging
+from dataclasses import dataclass, field
+
 from flashflood_data.pipelines.gold_impact.exposure import iceberg_ref
 from flashflood_data.pipelines.gold_road_accessibility.runtime import point_ref
 from flashflood_data.serving.routing.graph import Network
@@ -91,6 +94,45 @@ def _verdict(
     return "REACHABLE", "VERIFIED_PATH_AVAILABLE"
 
 
+class RoutingCache:
+    """One immutable graph per serial compute worker. Never cache incident state."""
+
+    def __init__(self):
+        self.key = self.value = None
+
+    def get(self, key, factory):
+        if self.value is None or key != self.key:
+            self.value = None
+            self.value = factory()
+            self.key = key
+        else:
+            logging.getLogger(__name__).info("impact_checkpoint_hit kind=routing_network")
+        return self.value
+
+
+@dataclass
+class PreparedNetwork:
+    roads: tuple
+    network: Network
+    origins: list
+    gateways: list
+    destinations: dict
+    nodes: dict
+    baseline_unknown: set
+    baselines: dict = field(default_factory=dict)
+
+
+def prepare_network(roads, access_rows, destination_groups):
+    roads = tuple(roads)
+    points, origins, gateways, destinations = _destinations(access_rows, destination_groups)
+    network = Network(roads, points)
+    nodes = {point.point_id: network.node(point) for point in origins}
+    baseline_unknown = {
+        arc.key for outgoing in network.outgoing.values() for arc in outgoing if arc.access_unknown
+    }
+    return PreparedNetwork(roads, network, origins, gateways, destinations, nodes, baseline_unknown)
+
+
 def build_accessibility(
     *,
     release_id,
@@ -103,16 +145,15 @@ def build_accessibility(
     comparison_metric,
     access_build_version,
     input_snapshots,
+    prepared=None,
 ):
     """Compare the same graph, vehicle profile, and metric before and after impact."""
     metric = _METRICS[comparison_metric]
-    points, origins, gateways, destinations = _destinations(access_rows, destination_groups)
-    network = Network(roads, points)
-    nodes = {point.point_id: network.node(point) for point in origins}
+    state = prepared or prepare_network(roads, access_rows, destination_groups)
+    network, nodes, origins = state.network, state.nodes, state.origins
+    destinations, gateways = state.destinations, state.gateways
+    baseline_unknown = state.baseline_unknown
     adverse = impact.closed_arcs | impact.avoid_arcs
-    baseline_unknown = {
-        arc.key for outgoing in network.outgoing.values() for arc in outgoing if arc.access_unknown
-    }
     uncertainty = (impact.unknown_arcs | baseline_unknown) - adverse
     strict = adverse | uncertainty
     gateway_distances, _, _ = network.distances_to(gateways, closed=adverse)
@@ -123,7 +164,13 @@ def build_accessibility(
         missing_destinations = not group_destinations or any(
             network.node(point) is None for point in group_destinations
         )
-        baseline = network.distances_to(group_destinations, metric=metric, closed=baseline_unknown)
+        key = group, metric
+        if key not in state.baselines:
+            paths = network.distances_to(group_destinations, metric=metric, closed=baseline_unknown)
+            reachable = network.distances_to(group_destinations)[0]
+            state.baselines[key] = paths, frozenset(nodes.values()).intersection(reachable)
+            del reachable
+        baseline, baseline_possible = state.baselines[key]
         candidate = network.distances_to(
             group_destinations,
             metric=metric,
@@ -131,7 +178,6 @@ def build_accessibility(
             penalties=weights,
         )
         possible, _, _ = network.distances_to(group_destinations, closed=adverse)
-        baseline_possible, _, _ = network.distances_to(group_destinations)
         before_measures = _route_measurements(nodes.values(), baseline, {}, strict)
         after_measures = _route_measurements(nodes.values(), candidate, impact.multipliers, set())
         for origin in origins:

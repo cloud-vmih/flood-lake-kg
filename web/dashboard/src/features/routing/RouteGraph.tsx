@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import type { BasinExplanation, RoutingResult } from "../../api/client";
+import { assertTarget, isPreview, readPreview, simulationHeaders, type BasinExplanation, type RoutingResult } from "../../api/client";
 
 const ImpactGraph = lazy(() => import("../basins/ImpactGraph"));
 
@@ -12,25 +12,31 @@ export function RouteGraph({ result }: { result: RoutingResult }) {
   const [state, setState] = useState<{
     key: string; graph?: BasinExplanation["graph"]; error?: boolean;
   }>();
-  const { release_id, target_time, graph_version } = result;
+  const { release_id, target_time, graph_version, simulation_id } = result;
   const targetBasin = selected?.basin_id;
   const routeEdges = (path?.ordered_edge_refs ?? []).map(({ edge_id }) => edge_id);
   const sampleSize = Math.min(12, routeEdges.length);
   const sample = Array.from({ length: sampleSize }, (_, index) => routeEdges[Math.floor(index * routeEdges.length / sampleSize)]);
   const roads = [...new Set(selected?.road_edge_ids ?? sample)].join(",");
-  const key = [release_id, target_time, targetBasin, roads].join("/");
+  const key = [simulation_id, release_id, target_time, graph_version, targetBasin, roads].join("/");
   useEffect(() => {
     if (!open || !roads) return;
     const controller = new AbortController();
     const query = new URLSearchParams({ release_id, target_time });
     roads.split(",").forEach((road) => query.append("road_edge_ids", road));
     const root = targetBasin ? "basins/" + encodeURIComponent(targetBasin) + "/" : "";
-    fetch("/api/v1/impact/" + root + "route-graph?" + query, { signal: controller.signal })
+    const target = { release_id, target_time, graph_version, simulation_id };
+    const pending = isPreview(target) ? readPreview<BasinExplanation>(target, {
+      action: "route-graph", basin_id: targetBasin, road_edge_ids: roads.split(","),
+    }, controller.signal) : fetch("/api/v1/impact/" + root + "route-graph?" + query, { signal: controller.signal, headers: simulationHeaders(simulation_id) })
       .then((response) => {
         if (!response.ok) throw new Error("Không đọc được đồ thị theo tuyến");
         return response.json();
-      })
-      .then(({ graph }) => {
+      });
+    pending
+      .then(data => {
+        assertTarget({ release_id, target_time, simulation_id }, data);
+        const { graph } = data;
         if (graph_version && graph.graph_version !== graph_version) throw new Error("Khác phiên bản đồ thị");
         if (!controller.signal.aborted) setState({ key, graph });
       })

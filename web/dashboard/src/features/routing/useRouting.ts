@@ -29,7 +29,9 @@ function pin(endpoint: RouteEndpoint, label?: string): RoutingPoint | undefined 
 export function useRouting(target: ReleaseTarget | null, active: boolean) {
   const releaseId = target?.release_id;
   const timestamp = target?.target_time;
-  const key = JSON.stringify([releaseId, timestamp]);
+  const simulation_id = target?.simulation_id;
+  const graph_version = target?.graph_version;
+  const key = JSON.stringify([releaseId, timestamp, simulation_id, graph_version]);
   const [available, setAvailable] = useState<{
     key: string;
     points: RoutingPoint[];
@@ -53,7 +55,7 @@ export function useRouting(target: ReleaseTarget | null, active: boolean) {
   useEffect(() => {
     if (!active || !releaseId || !timestamp) return;
     const controller = new AbortController();
-    loadRoutingPoints({ release_id: releaseId, target_time: timestamp }, controller.signal)
+    loadRoutingPoints({ release_id: releaseId, target_time: timestamp, simulation_id, graph_version }, controller.signal)
       .then((points) => {
         if (!controller.signal.aborted) {
           setAvailable({ key, points: points.filter((point) => point.coordinates !== null) });
@@ -122,7 +124,7 @@ export function useRouting(target: ReleaseTarget | null, active: boolean) {
     const controller = new AbortController();
     setSearch({ key: searchKey, loading: true });
     compareReleaseRoute(
-      { release_id: releaseId, target_time: timestamp },
+      { release_id: releaseId, target_time: timestamp, simulation_id, graph_version },
       originId,
       destinationId,
       controller.signal,

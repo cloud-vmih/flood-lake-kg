@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 import pyarrow as pa
 from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
-from pyiceberg.expressions import And, EqualTo
+from pyiceberg.expressions import And, EqualTo, IsNull
 
 from flashflood_data.pipelines.gold_impact.coverage import (
     DIRECTIONS,
@@ -21,6 +21,7 @@ from flashflood_data.pipelines.gold_impact.coverage import (
     coverage_keys,
     verified_coverage,
 )
+from flashflood_data.pipelines.gold_impact.models import ReleaseInputs, check_mode
 from flashflood_data.shared.gold_impact_tables import (
     ACCESSIBILITY,
     BASIN_IMPACT,
@@ -108,6 +109,8 @@ def _encode_row(table_id, source, schema=None):
 
 def _manifest_document(row):
     result = dict(row)
+    if result.get("simulation_id") is None:
+        result.pop("simulation_id", None)
     for field in _JSON_FIELDS & result.keys():
         result[field] = json.loads(result[field])
     for field in _TIMES:
@@ -273,14 +276,28 @@ class ImpactPublisher:
         self.registry_rows = tuple(registry_rows)
         self.coverage = ObjectPublisher(object_store, coverage_bucket)
 
-    def get_release(self, release_id):
+    def get_release(self, release_id, *, simulation_id=None):
         row = self._find_release(release_id)
-        return _manifest_document(row) if row is not None else None
+        if row is None:
+            return None
+        check_mode(row["run_mode"], row.get("simulation_id"))
+        return _manifest_document(row) if row.get("simulation_id") == simulation_id else None
+
+    def _existing(self, inputs):
+        check_mode(inputs["run_mode"], inputs.get("simulation_id"))
+        if inputs.get("simulation_id"):
+            ReleaseInputs.model_validate(inputs)
+        row = self._find_release(inputs["release_id"])
+        if row is None:
+            return None
+        self._check_existing(inputs, row)
+        return _manifest_document(row)
 
     @staticmethod
     def _check_existing(inputs, row):
         identity_fields = ("fact_digest", *_CONTEXT, "graph_version", "road_version")
-        if any(row[field] != inputs[field] for field in identity_fields):
+        if (any(row[field] != inputs[field] for field in identity_fields)
+                or row.get("simulation_id") != inputs.get("simulation_id")):
             raise ValueError("Gold Impact release ID was reused for different facts")
 
     def _find_release(self, release_id, table=None):
@@ -328,7 +345,12 @@ class ImpactPublisher:
             input_snapshots=tuple(PinnedSnapshot(name, pin) for name, pin in sorted(pins.items())),
             required_outputs=tuple(_table_name(table) for table in IMPACT_TABLES),
             started_at=datetime.now(UTC),
-            build_metadata={"release_id": release, "graph_version": inputs["graph_version"]},
+            build_metadata={
+                "release_id": release, "graph_version": inputs["graph_version"],
+                **({key: inputs[key] for key in ("simulation_id", "sequence", "revision", "run_mode",
+                                                  "assessment_set_ids", "target_times", "as_of_time")}
+                   if inputs.get("simulation_id") else {}),
+            },
         )
 
     def _commit_output(self, table_id, payload, release_id, audited_pin=None):
@@ -378,9 +400,8 @@ class ImpactPublisher:
 
     def commit_impacts(self, inputs, outputs, coverage, *, orchestrator_run_id=None):
         release_id = inputs["release_id"]
-        existing = self.get_release(release_id)
+        existing = self._existing(inputs)
         if existing is not None:
-            self._check_existing(inputs, existing)
             return {"release_id": release_id, "existing": True}
         audit_request = self._audit_request(inputs, orchestrator_run_id)
         prior = self._prior_run(release_id)
@@ -468,9 +489,8 @@ class ImpactPublisher:
 
     def publish_release(self, inputs, receipt):
         release_id = inputs["release_id"]
-        existing = self.get_release(release_id)
+        existing = self._existing(inputs)
         if existing is not None:
-            self._check_existing(inputs, existing)
             return existing
         if receipt.get("release_id") != release_id or receipt.get("input_digest") != _digest(inputs):
             raise ValueError("Gold Impact publication receipt belongs to different inputs")
@@ -498,7 +518,11 @@ class ImpactPublisher:
 
     def _append_manifest(self, inputs, receipt):
         table = self.tables.ensure_table(RELEASE)
-        context = And(*(EqualTo(name, inputs[name]) for name in _CONTEXT))
+        session = inputs.get("simulation_id")
+        context = And(
+            EqualTo("simulation_id", session) if session else IsNull("simulation_id"),
+            *(EqualTo(name, inputs[name]) for name in _CONTEXT),
+        )
         for _ in range(3):
             table.refresh()
             existing = self._find_release(inputs["release_id"], table)

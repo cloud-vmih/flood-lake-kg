@@ -78,7 +78,9 @@ def routing_handler(service, static, release_roads=None):
                     if any(len(values) != 1 for values in args.values()):
                         raise ValueError("Duplicate release road query parameter")
                     read = release_roads.states if url.path.endswith("-states") else release_roads.points
-                    self._json(read({name: values[0] for name, values in args.items()}))
+                    sid = self.headers.get("X-Simulation-ID")
+                    self._json(read({name: values[0] for name, values in args.items()},
+                                    **({"simulation_id": sid} if sid is not None else {})))
                 else:
                     self._json({"detail": "Không tìm thấy tài nguyên."}, HTTPStatus.NOT_FOUND)
             except (KeyError, ValueError):
@@ -89,7 +91,12 @@ def routing_handler(service, static, release_roads=None):
 
         def do_POST(self):
             path = urlsplit(self.path).path
-            if path == "/api/v1/routing/compare":
+            if path == "/api/v1/routing/preview" and release_roads:
+                from flashflood_data.serving.routing.preview import serve_preview
+
+                compare = partial(serve_preview, release_roads)
+                request_error = "Mốc mô phỏng hoặc dữ liệu định tuyến tạm chưa hợp lệ."
+            elif path == "/api/v1/routing/compare":
                 compare = service.compare
                 request_error = "Kiểm tra kịch bản, điểm đi và điểm đến."
             elif path == "/api/v1/routing/release-compare" and release_roads:
@@ -103,7 +110,9 @@ def routing_handler(service, static, release_roads=None):
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 1 <= size <= 8192:
                     raise ValueError("Nội dung yêu cầu vượt giới hạn hoặc bị thiếu.")
-                self._json(compare(json.loads(self.rfile.read(size))))
+                sid = self.headers.get("X-Simulation-ID")
+                options = {"simulation_id": sid} if sid is not None and path.endswith("release-compare") else {}
+                self._json(compare(json.loads(self.rfile.read(size)), **options))
             except (ValueError, TypeError, TimeoutError):
                 self._json({"detail": request_error}, HTTPStatus.BAD_REQUEST)
             except Exception:  # noqa: BLE001 - HTTP boundary hides backend details.

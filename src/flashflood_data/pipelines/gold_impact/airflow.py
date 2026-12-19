@@ -9,7 +9,12 @@ from airflow.timetables.assets import AssetOrTimeSchedule
 from airflow.timetables.trigger import CronTriggerTimetable
 
 from flashflood_data.core.paths import ProjectPaths
-from flashflood_data.pipelines.gold_impact.models import JOB, ImpactRequest, load_impact_config
+from flashflood_data.pipelines.gold_impact.models import (
+    JOB,
+    ImpactRequest,
+    SimulationImpactRequest,
+    load_impact_config,
+)
 
 ASSESSMENT_UPDATED = Asset(
     name="flood_assessment_published", uri="iceberg://flood_lakehouse/gold/flood_assessment_published",
@@ -33,6 +38,12 @@ def impact_schedule(config):
     return ASSESSMENT_UPDATED if os.getenv("LIVE_PDIR_GOLD_ENABLED") == "true" else None
 
 
+def _simulation_request(run):
+    from flashflood_data.pipelines.gold_basin_flood_assessment.simulation import manual_frame
+
+    return manual_frame(run.run_type, getattr(run, "conf", None), request_type=SimulationImpactRequest)
+
+
 @task(retries=2, retry_exponential_backoff=True)
 def plan_impact():
     from flashflood_data.pipelines.gold_impact.runtime import impact_runtime
@@ -40,13 +51,23 @@ def plan_impact():
     context = get_current_context()
     run = context["dag_run"]
     manual = run.run_type == "manual"
-    if manual:
+    if simulation := _simulation_request(run):
+        from flashflood_data.pipelines.gold_basin_flood_assessment.simulation import (
+            simulation_redis,
+        )
+        from flashflood_data.pipelines.gold_impact.simulation import verify_assessment
+
+        with simulation_redis() as redis:
+            verify_assessment(redis, simulation)
+        requests = [simulation]
+    elif manual:
         requests = [ImpactRequest.model_validate(run.conf or {})]
     else:
         events = context.get("triggering_asset_events") or {}
         sets = [
             item for entries in events.values() for event in entries for item in (event.extra or {}).get("sets", ())
-            if item.get("run_mode") == "operational" and item.get("is_full_scope")
+            if item.get("run_mode") == "operational" and item.get("simulation_id") is None
+            and item.get("is_full_scope")
             and item.get("window_hours", 3) == 3
             and (_CONFIG.enable_operational_schedule or item.get("graph_version"))
         ]
@@ -91,12 +112,33 @@ def commit_impacts(computed):
 def publish_release(committed):
     from flashflood_data.pipelines.gold_impact.worker import run_remote
 
+    if _simulation_request(get_current_context()["dag_run"]):
+        raise AirflowSkipException("Simulation does not emit a Live release asset")
     published = [run_remote("publish", {"result": result}) for result in committed]
+    if any(item["run_mode"] not in {"operational", "retrospective"}
+           or item.get("simulation_id") is not None for item in published):
+        raise ValueError("Simulation cannot emit an operational asset")
     releases = [{key: release[key] for key in (
         "release_id", "scope_id", "target_times", "generation", "published_at",
     )} for release in published]
     get_current_context()["outlet_events"][RELEASE_PUBLISHED].extra = {"releases": releases}
     return {"releases": releases}
+
+
+@task(retries=2, retry_exponential_backoff=True, pool="gold_writer")
+def publish_simulation_release(committed):
+    from flashflood_data.pipelines.gold_basin_flood_assessment.simulation import simulation_redis
+    from flashflood_data.pipelines.gold_impact.simulation import record_release, verify_assessment
+    from flashflood_data.pipelines.gold_impact.worker import run_remote
+
+    request = _simulation_request(get_current_context()["dag_run"])
+    if request is None:
+        raise AirflowSkipException("No simulation release requested")
+    result, = committed
+    with simulation_redis() as redis:
+        verify_assessment(redis, request)
+        release = run_remote("publish", {"result": result})
+        return record_release(redis, request, release)
 
 
 @dag(
@@ -110,7 +152,9 @@ def publish_release(committed):
     tags=["gold", "impact", "kg", "iceberg"],
 )
 def gold_impact_dag():
-    publish_release(commit_impacts(query_kg_and_compute(plan_impact())))
+    committed = commit_impacts(query_kg_and_compute(plan_impact()))
+    publish_release(committed)
+    publish_simulation_release(committed)
 
 
 gold_impact_and_publish = gold_impact_dag()

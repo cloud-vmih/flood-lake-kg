@@ -10,6 +10,7 @@ from neo4j.exceptions import DriverError, Neo4jError
 from pydantic import AwareDatetime
 
 from flashflood_data.serving.impact.api import BasinId, Identifier, Repository
+from flashflood_data.serving.simulation_scope import identity
 from flashflood_data.serving.trino import ServingUnavailable, sql_text
 from flashflood_data.shared.graph_identity import identifier
 
@@ -82,6 +83,11 @@ def route_sample_graph(request: Request, repository: Repository, release_id: Ide
     release = repository.get(release_id)
     target = release.target(target_time)
     driver = getattr(request.app.state, "kg_driver", None)
+    graph = sample_graph(driver, release, road_edge_ids)
+    return {**identity(getattr(release, "simulation_id", None)), "release_id": release.release_id, "target_time": target.isoformat(), "graph": graph}
+
+
+def sample_graph(driver, release, road_edge_ids):
     graph = {"status": "UNAVAILABLE", "graph_version": release.graph_version, "rows": []}
     if driver is not None:
         try:
@@ -96,7 +102,7 @@ def route_sample_graph(request: Request, repository: Repository, release_id: Ide
             graph.update(status="OK", rows=[row.data() for row in rows])
         except (DriverError, Neo4jError):
             pass
-    return {"release_id": release.release_id, "target_time": target.isoformat(), "graph": graph}
+    return graph
 
 
 @router.get("/basins/{basin_id}/route-graph")
@@ -106,7 +112,7 @@ def route_graph(request: Request, repository: Repository, basin_id: BasinId, rel
     target = release.target(target_time)
     graph = graph_neighbours(getattr(request.app.state, "kg_driver", None), release, basin_id,
                              "nearby", 1, road_edge_ids)
-    return {"release_id": release.release_id, "target_time": target.isoformat(), "graph": graph}
+    return {**identity(getattr(release, "simulation_id", None)), "release_id": release.release_id, "target_time": target.isoformat(), "graph": graph}
 
 
 def road_overlay(repository, release, target, basin_id):
@@ -165,6 +171,25 @@ def _features(rows, kind):
     ]
 
 
+def published_facilities(repository, release, ids):
+    """Use all exposure IDs, independently of graph traversal mode and its display limit."""
+    labels = {key: key for key in ids}
+    features = []
+    keys = sorted(labels)
+    for start in range(0, len(keys), 250):
+        values = ", ".join(sql_text(key) for key in keys[start:start + 250])
+        records = repository.trino.query(f"""
+            SELECT facility_id AS id, name AS label,
+                   to_geojson_geometry(ST_GeomFromBinary(geometry_wkb)) AS geometry_json
+            FROM lakehouse.silver.dim_facility FOR VERSION AS OF {release.snapshot("silver.dim_facility")}
+            WHERE is_current AND crs='EPSG:4326' AND facility_id IN ({values})
+        """, max_rows=250)
+        for record in records:
+            labels[record["id"]] = record["label"] or record["id"]
+        features.extend(_features(records, "facility"))
+    return [{"id": key, "label": labels[key]} for key in keys], features
+
+
 @router.get("/basins/{basin_id}/explain")
 def explain(
     request: Request, repository: Repository, basin_id: BasinId, release_id: Identifier,
@@ -186,8 +211,17 @@ def explain(
         features.extend(related_overlay(repository, release, graph))
     except ServingUnavailable:
         warnings.append("RELATED_GEOMETRY_UNAVAILABLE")
+    ids = impact.get("facility_ids") or []
+    try:
+        facilities, locations = published_facilities(repository, release, ids)
+        shown = {f["properties"].get("id") for f in features if f["properties"]["kind"] == "facility"}
+        features.extend(f for f in locations if f["properties"]["id"] not in shown)
+    except ServingUnavailable:
+        facilities = [{"id": key, "label": key} for key in ids]
+        warnings.append("FACILITY_GEOMETRY_UNAVAILABLE")
     return {
-        "release_id": release.release_id, "target_time": target.isoformat(), "basin_id": basin_id,
+        "facilities": facilities,
+        **identity(getattr(release, "simulation_id", None)), "release_id": release.release_id, "target_time": target.isoformat(), "basin_id": basin_id,
         "impact": impact, "graph": graph, "warnings": warnings,
         "roads": [{key: value for key, value in row.items() if key != "geometry_json"} for row in roads],
         "overlay": {"type": "FeatureCollection", "features": features},

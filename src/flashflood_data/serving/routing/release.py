@@ -34,6 +34,7 @@ from flashflood_data.serving.routing.exposure import basin_exposure
 from flashflood_data.serving.routing.graph import AccessPoint, Network, project_geometry
 from flashflood_data.serving.routing.pins import PinIndex
 from flashflood_data.serving.routing.terrain import RoadTerrain, elevation_samples, less_steep_route
+from flashflood_data.serving.simulation_scope import identity, matches
 from flashflood_data.shared.gold_impact_tables import RELEASE
 from flashflood_data.shared.release_routing import MapPoint, ReleaseRoadContext, ReleaseRouteRequest
 from flashflood_data.shared.routing_policy import (
@@ -103,6 +104,18 @@ class RoadStates:
             raise ValueError("Road state counts differ from the published release")
         return cls(tuple(sorted(graph)), covered, exceptions)
 
+    @classmethod
+    def from_impact(cls, impact):
+        """Validate the same direction and coverage invariants before publication."""
+        def keys(rows):
+            return {(edge, side) for _, edge, side, _ in rows}
+
+        def exceptions():
+            for row in impact.rows:
+                yield {**row, "evidence_refs": json.dumps(row["evidence_refs"]) if row["field_status"] else None}
+
+        return cls.reconstruct(keys(impact.graph_keys), keys(impact.covered_keys), exceptions(), impact.summary)
+
     def routing_status(self, key, warnings):
         detail = self.exceptions.get(key, {})
         if detail.get("field_status") == "CONFIRMED_CLOSED":
@@ -139,9 +152,16 @@ class ReleaseRoadService:
         self.coverage = ObjectPublisher(store, coverage_bucket)
         self.read_exceptions = read_exceptions
         self._load = lru_cache(maxsize=1)(self._load_state)
-        self._route_data = lru_cache(maxsize=1)(self._load_route_data)
+        self._network_key = self._network_data = None
         self._warning_basins = lru_cache(maxsize=1)(self._load_warning_basins)
         self._load_lock = Lock()
+
+    def _check_scope(self, manifest, simulation_id):
+        if not matches(manifest["run_mode"], manifest.get("simulation_id"), simulation_id):
+            raise ValueError("Release scope mismatch")
+        # Cleanup can withdraw a simulated manifest while the road graph stays cached.
+        if simulation_id and self._manifest(manifest["release_id"]).get("simulation_id") != simulation_id:
+            raise ValueError("Simulation is unavailable")
 
     def _manifest(self, release_id):
         try:
@@ -158,9 +178,11 @@ class ReleaseRoadService:
             self.catalog, pin, row_filter=expression, selected_fields=fields,
         ).to_arrow().to_pylist()
 
-    def _roads_and_profiles(self, manifest, vehicle, *, routing=False):
+    def _roads_and_profiles(self, manifest, vehicle, *, routing=False, edge_ids=None):
         refs = manifest["input_snapshot_refs"]
         version = EqualTo("road_version", manifest["road_version"])
+        if edge_ids is not None:
+            version = And(version, In("road_edge_id", edge_ids))
         roads = self._read(
             PinnedSnapshot(ROAD, _snapshot(refs, ROAD)), version,
             (*_ROAD_FIELDS, "geometry_wkb", "highway_class", "bridge", "tunnel", "osm_layer") if routing else _ROAD_FIELDS,
@@ -218,11 +240,12 @@ class ReleaseRoadService:
             raise RuntimeError("Release road graph, exceptions or coverage are unverifiable") from exc
         return manifest, states
 
-    def states(self, params):
+    def states(self, params, *, simulation_id=None):
         query = ReleaseRoadRequest.model_validate(params)
         target = query.target_time.astimezone(UTC)
         with self._load_lock:
             manifest, states = self._load(query.release_id, target, query.vehicle_profile_id)
+            self._check_scope(manifest, simulation_id)
             warnings, _ = self._route_warnings(manifest, states, target)
         total = len(states.graph_keys)
         next_offset = query.offset + query.limit
@@ -231,15 +254,31 @@ class ReleaseRoadService:
             "vehicle_profile_id": query.vehicle_profile_id, "road_version": manifest["road_version"],
             "graph_version": manifest["graph_version"], "routing_policy_id": manifest["routing_policy_id"],
             "route_selection_policy": _ROUTE_SELECTION_POLICY,
-            "run_mode": manifest["run_mode"], "freshness_deadline": manifest["freshness_deadline"].isoformat(),
+            **identity(simulation_id), "run_mode": manifest["run_mode"], "freshness_deadline": manifest["freshness_deadline"].isoformat(),
             "is_stale": manifest["run_mode"] == "operational"
             and datetime.now(UTC) >= manifest["freshness_deadline"],
             "total": total, "offset": query.offset, "next_offset": next_offset if next_offset < total else None,
             "rows": list(states.page(query.offset, query.limit, warnings)),
         }
 
-    def _load_route_data(self, release_id, vehicle):
-        manifest = self._manifest(release_id)
+    def _route_data(self, release_id, vehicle):
+        return self.network_for(self._manifest(release_id), vehicle)
+
+    def network_for(self, manifest, vehicle):
+        """Share only static network data, under _load_lock, across compatible hours."""
+        refs = manifest["input_snapshot_refs"]
+        key = (
+            vehicle, manifest["road_version"], manifest["routing_profile_version"],
+            manifest["access_build_version"], manifest["routing_policy_id"],
+            *(_snapshot(refs, name, optional=name == TERRAIN) for name in (ROAD, PROFILE, ACCESS, TERRAIN)),
+        )
+        if self._network_key != key:
+            self._network_key = self._network_data = None
+            self._network_data = self._prepare_network(manifest, vehicle)
+            self._network_key = key
+        return self._network_data
+
+    def _prepare_network(self, manifest, vehicle):
         refs = manifest["input_snapshot_refs"]
         road_version = manifest["road_version"]
         roads, profiles = self._roads_and_profiles(manifest, vehicle, routing=True)
@@ -284,10 +323,11 @@ class ReleaseRoadService:
         ), key=lambda row: (not row["has_source_name"], row["name"], row["access_point_id"]))
         return network, points, terrain, terrain_version if terrain_snapshot else None, selectable
 
-    def points(self, params):
+    def points(self, params, *, simulation_id=None):
         query = ReleaseRoadContext.model_validate(params)
         with self._load_lock:
             manifest = self._manifest(query.release_id)
+            self._check_scope(manifest, simulation_id)
             self._target_coverage(manifest, query.target_time.astimezone(UTC), query.vehicle_profile_id)
             selectable = self._route_data(query.release_id, query.vehicle_profile_id)[-1]
         if manifest["routing_policy_id"] == EXPERIMENTAL_BASIN_EXCLUSION:
@@ -306,19 +346,30 @@ class ReleaseRoadService:
         ):
             return {}
 
+        simulation = None
+        fields = DECISION_FIELDS
+        if manifest["run_mode"] == "simulation":
+            simulation = {"simulation_id": manifest["simulation_id"], "graph_version": manifest["graph_version"]}
+            fields += ("run_mode", "simulation_id")
         decisions = self._read(PinnedSnapshot(ASSESSMENT, assessment_pin), And(
             In("assessment_set_id", manifest["assessment_set_ids"]), EqualTo("target_time", target),
             EqualTo("basin_version", manifest["basin_version"]), EqualTo("assessment_type", "CURRENT"),
             EqualTo("window_hours", 3),
-        ), DECISION_FIELDS)
+        ), fields)
         flagged = {}
         for row in decisions:
-            result = current_assessment(row, allow_experimental_routing=policy == EXPERIMENTAL_BASIN_EXCLUSION)
+            result = current_assessment(row, simulation=simulation, allow_experimental_routing=policy == EXPERIMENTAL_BASIN_EXCLUSION)
             if result["routing_ready"] and result["priority_level"] in {"MONITOR", "PRIORITY_REVIEW"}:
                 flagged[result["basin_id"]] = result["priority_level"]
         if not flagged or len({row["basin_id"] for row in decisions}) != len(decisions):
             return {}
 
+        return self.warning_geometries(manifest, flagged)
+
+    def warning_geometries(self, manifest, flagged):
+        if not flagged:
+            return {}
+        basin_pin = _snapshot(manifest["input_snapshot_refs"], BASINS)
         rows = self._read(PinnedSnapshot(BASINS, basin_pin), And(
             EqualTo("basin_version", manifest["basin_version"]), In("basin_id", flagged),
         ), ("basin_id", "geometry_wkb", "crs"))
@@ -335,7 +386,7 @@ class ReleaseRoadService:
             basins[row["basin_id"]] = flagged[row["basin_id"]], project_geometry(shape)
         return basins if basins.keys() == flagged.keys() else {}
 
-    def _route_warnings(self, manifest, states, target):
+    def _route_warnings(self, manifest, states, target, *, geometries=None):
         candidates = {
             key: detail["contributing_basin_ids"]
             for key, detail in states.exceptions.items()
@@ -344,7 +395,9 @@ class ReleaseRoadService:
             and "BASIN_AVOID_POLICY" in detail["reason_codes"]
             and "VERIFIED_FOOTPRINT" not in detail["reason_codes"]
         }
-        basins = self._warning_basins(manifest["release_id"], target) if candidates else {}
+        basins = geometries
+        if basins is None:
+            basins = self._warning_basins(manifest["release_id"], target) if candidates else {}
         warnings = {
             key: tuple(sorted(affected))
             for key, basin_ids in candidates.items()
@@ -381,7 +434,7 @@ class ReleaseRoadService:
                 factors[key] = factor
         return factors
 
-    def compare(self, body):
+    def compare(self, body, *, simulation_id=None):
         query = ReleaseRouteRequest.model_validate(body)
         vehicle = query.vehicle_profile_id
         target = query.target_time.astimezone(UTC)
@@ -389,6 +442,7 @@ class ReleaseRoadService:
         future_states = []
         with self._load_lock:
             manifest, states = self._load(query.release_id, target, vehicle)
+            self._check_scope(manifest, simulation_id)
             network, points, terrain, terrain_version, _ = self._route_data(query.release_id, vehicle)
             warnings, basins = self._route_warnings(manifest, states, target)
             if query.lookahead_hours:
@@ -397,6 +451,16 @@ class ReleaseRoadService:
                 lookahead_missing = [stamp.isoformat() for stamp in requested if stamp not in targets]
                 if not lookahead_missing:
                     future_states = [self._load(query.release_id, stamp, vehicle)[1] for stamp in requested]
+        return self.compare_network(
+            query, manifest, states, (network, points, terrain, terrain_version), warnings, basins,
+            simulation_id=simulation_id, lookahead_missing=lookahead_missing, future_states=future_states,
+        )
+
+    def compare_network(self, query, manifest, states, route_data, warnings, basins, *,
+                        simulation_id=None, lookahead_missing=(), future_states=()):
+        network, points, terrain, terrain_version = route_data
+        vehicle = query.vehicle_profile_id
+        target = query.target_time.astimezone(UTC)
         submitted = query.model_dump(mode="json")
         pins, resolved = {}, []
         for side in ("origin", "destination"):
@@ -499,7 +563,7 @@ class ReleaseRoadService:
             "graph_version": manifest["graph_version"], "routing_aoi_version": manifest["routing_aoi_version"],
             "routing_profile_version": manifest["routing_profile_version"],
             "access_build_version": manifest["access_build_version"], "terrain_version": terrain_version,
-            "routing_policy_id": manifest["routing_policy_id"], "run_mode": manifest["run_mode"],
+            "routing_policy_id": manifest["routing_policy_id"], **identity(simulation_id), "run_mode": manifest["run_mode"],
             "route_selection_policy": _ROUTE_SELECTION_POLICY,
             "policy_mode": query.policy_mode, "lookahead_hours": query.lookahead_hours,
             "lookahead_missing": lookahead_missing, "excluded_direction_count": len(closed),

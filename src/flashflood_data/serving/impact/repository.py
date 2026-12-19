@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, Json
 
+from flashflood_data.serving.simulation_scope import matches
 from flashflood_data.serving.trino import ServingUnavailable, TrinoReader, sql_text
 from flashflood_data.shared.basin_scope import assessment_scope_id
 
@@ -38,7 +39,8 @@ class SnapshotRef(BaseModel):
 class Release(BaseModel):
     release_id: str
     scope_id: str
-    run_mode: Literal["operational", "retrospective"]
+    run_mode: Literal["operational", "retrospective", "simulation"]
+    simulation_id: str | None = None
     product_view: str
     generation: int
     target_times: tuple[AwareDatetime, ...] = Field(min_length=1)
@@ -79,13 +81,16 @@ class Release(BaseModel):
 
 
 class ReleaseRepository:
-    def __init__(self, trino: TrinoReader):
+    def __init__(self, trino: TrinoReader, simulation_id: str | None = None):
+        self.simulation_id = simulation_id
         self.trino = trino
 
     def ready(self) -> None:
         self.trino.query(f"SELECT release_id FROM {_MANIFEST} LIMIT 1", max_rows=1)
 
     def latest(self, scope_id: str, run_mode: str, product_view: str) -> Release | None:
+        if self.simulation_id is not None or run_mode not in ("operational", "retrospective"):
+            raise UnknownRelease("Unavailable release mode")
         rows = self.trino.query(f"""
             SELECT {_PROJECTION} FROM {_MANIFEST}
             WHERE status = 'PUBLISHED' AND scope_id = {sql_text(scope_id)}
@@ -96,22 +101,39 @@ class ReleaseRepository:
         return Release.model_validate(rows[0]) if rows else None
 
     def get(self, release_id: str) -> Release:
+        if self.simulation_id is not None:
+            return self.get_simulation(self.simulation_id, release_id)
+        return self._pinned(release_id, None)
+
+    def get_simulation(self, simulation_id: str, release_id: str) -> Release:
+        if not matches("simulation", simulation_id, simulation_id):
+            raise UnknownRelease("Simulation unavailable")
+        return self._pinned(release_id, simulation_id)
+
+    def _pinned(self, release_id, sid):
+        projection = _PROJECTION
+        scope = "run_mode IN ('operational', 'retrospective')"
+        if sid is not None:
+            projection += ", simulation_id"
+            scope = f"run_mode = 'simulation' AND simulation_id = {sql_text(sid)}"
         rows = self.trino.query(f"""
-            SELECT {_PROJECTION} FROM {_MANIFEST}
-            WHERE status = 'PUBLISHED' AND release_id = {sql_text(release_id)}
+            SELECT {projection} FROM {_MANIFEST}
+            WHERE status = 'PUBLISHED' AND release_id = {sql_text(release_id)} AND {scope}
             LIMIT 2
         """, max_rows=2)
-        if not rows:
+        if not rows or not matches(rows[0]["run_mode"], rows[0].get("simulation_id"), sid):
             raise UnknownRelease("Release ID is unavailable")
         if len(rows) > 1:
             raise ServingUnavailable("Release ID is duplicated")
         return Release.model_validate(rows[0])
 
     def at_hour(self, scope_id: str, target: datetime) -> Release | None:
+        if self.simulation_id is not None:
+            raise UnknownRelease("Select a simulation frame explicitly")
         rows = self.trino.query(f"""
             SELECT {_PROJECTION} FROM {_MANIFEST}
             WHERE status = 'PUBLISHED' AND scope_id = {sql_text(scope_id)}
-              AND product_view = 'CURRENT'
+              AND run_mode IN ('operational', 'retrospective') AND product_view = 'CURRENT'
               AND contains(target_times, from_iso8601_timestamp({sql_text(target.isoformat())}))
             ORDER BY CASE WHEN run_mode = 'operational' THEN 0 ELSE 1 END,
                      generation DESC, published_at DESC, release_id
@@ -123,10 +145,11 @@ class ReleaseRepository:
         values = ", ".join(map(sql_text, sorted(release_ids)))
         rows = self.trino.query(f"""
             SELECT {_PROJECTION} FROM {_MANIFEST} FOR VERSION AS OF {snapshot}
-            WHERE status = 'PUBLISHED' AND release_id IN ({values}) LIMIT 73
+            WHERE status = 'PUBLISHED' AND run_mode = 'retrospective' AND release_id IN ({values}) LIMIT 73
         """, max_rows=73)
         releases = {row["release_id"]: Release.model_validate(row) for row in rows}
-        if len(releases) != len(rows) or releases.keys() != release_ids:
+        if (len(releases) != len(rows) or releases.keys() != release_ids
+                or any(row.run_mode != "retrospective" for row in releases.values())):
             raise ServingUnavailable("Replay releases do not match the pinned manifest")
         return releases
 
@@ -213,7 +236,7 @@ class ReleaseRepository:
     def basin_detail(self, release: Release, target: datetime, basin_id: str) -> dict:
         impact_rows = self.trino.query(f"""
             SELECT i.basin_id, i.assessment_id, i.impact_status, i.population_estimate,
-                   i.population_coverage_ratio, i.facility_count, i.crossing_count, i.road_length_m,
+                   i.population_coverage_ratio, i.facility_count, i.facility_ids, i.crossing_count, i.road_length_m,
                    i.reason_codes, i.coverage_summary, i.evidence_refs
             FROM lakehouse.{_IMPACT} FOR VERSION AS OF {release.snapshot(_IMPACT, output=True)} i
             WHERE {self._impact_filter(release, target)} AND i.basin_id = {sql_text(basin_id)}
@@ -262,6 +285,14 @@ class ReleaseRepository:
                 })
                 for signal in ("rainfall", "runoff")
             }
+            if release.run_mode == "simulation":
+                if (classification.get("simulation_id") != release.simulation_id
+                        or classification.get("graph_version") != release.graph_version):
+                    raise ServingUnavailable("Mismatched simulation evidence")
+                window["thresholds_mm"]["excess_rainfall_mm"] = classification["excess"]["threshold_mm"]
+                window["weather_sources"]["rainfall"] = [classification["source"]]
+                window["threshold_version"] = classification["threshold_version"]
+                window["reference_status"] = classification["reference_status"]
             if classification.get("policy_id") == "pdir-rainfall-excess-trial-v1":
                 window["thresholds_mm"]["excess_rainfall_mm"] = classification["excess"]["threshold_mm"]
                 window["weather_sources"]["rainfall"] = [source_refs["weather_profile"][0]]

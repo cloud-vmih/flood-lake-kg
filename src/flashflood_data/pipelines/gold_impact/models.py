@@ -7,6 +7,7 @@ from typing import Literal
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from flashflood_data.pipelines.gold_basin_flood_assessment.models import SimulationAssessmentRequest
 from flashflood_data.shared.routing_policy import (
     EXPERIMENTAL_BASIN_EXCLUSION,
     STRICT_BASIN_EXCLUSION,
@@ -20,6 +21,24 @@ ROAD_IMPACT = "gold.road_segment_impact"
 ACCESSIBILITY = "gold.release_settlement_accessibility"
 MANIFEST = "meta.risk_release_manifest"
 OUTPUT_TABLES = (BASIN_IMPACT, ROAD_IMPACT, ACCESSIBILITY)
+
+
+def check_mode(run_mode: str, simulation_id: str | None) -> None:
+    if run_mode not in {"operational", "retrospective", "simulation"}:
+        raise ValueError("unknown mode")
+    if run_mode == "simulation":
+        if not isinstance(simulation_id, str) or not simulation_id.strip():
+            raise ValueError("simulation_id required")
+    elif simulation_id is not None:
+        raise ValueError("unexpected simulation_id")
+
+
+class SimulationImpactRequest(SimulationAssessmentRequest):
+    assessment_set_id: str = Field(pattern=r"^assessment-set-[a-f0-9]{64}$")
+
+    @property
+    def road_status_time(self):
+        return self.as_of_time
 
 
 class ImpactRequest(BaseModel):
@@ -100,7 +119,8 @@ class ReleaseInputs(BaseModel):
     release_id: str = Field(pattern=r"^[a-z0-9-]+$")
     fact_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     scope_id: str
-    run_mode: Literal["operational", "retrospective"]
+    run_mode: Literal["operational", "retrospective", "simulation"]
+    simulation_id: str | None = None
     product_view: Literal["CURRENT"]
     target_times: tuple[AwareDatetime, ...] = Field(min_length=1)
     as_of_time: AwareDatetime
@@ -119,6 +139,24 @@ class ReleaseInputs(BaseModel):
 
     @model_validator(mode="after")
     def require_consistent_scope(self):
+        check_mode(self.run_mode, self.simulation_id)
+        if self.simulation_id:
+            if len(self.target_times) != 1 or len(self.assessment_set_ids) != 1:
+                raise ValueError("Simulation release requires one frame and assessment set")
+            SimulationImpactRequest(
+                run_mode=self.run_mode, simulation_id=self.simulation_id,
+                sequence=self.model_extra.get("sequence"), revision=self.model_extra.get("revision"),
+                target_time=self.target_times[0], as_of_time=self.as_of_time,
+                graph_version=self.graph_version, assessment_set_id=self.assessment_set_ids[0],
+            )
+            from flashflood_data.core.paths import ProjectPaths
+            from flashflood_data.live.threshold_policy import read_reference
+
+            approved = read_reference(ProjectPaths.discover().root)
+            if (self.road_status_time != self.as_of_time or len(self.expected_basin_keys) != 179
+                    or {key[1] for key in self.expected_basin_keys} != set(approved["thresholds"])
+                    or self.basin_version != approved["basin_version"] or self.scope_id != approved["scope_id"]):
+                raise ValueError("Simulation requires full scope at the pinned evidence cutoff")
         expected = self.expected_basin_keys
         if len(set(expected)) != len(expected) or {key[0] for key in expected} != set(self.target_times):
             raise ValueError("expected basin keys must cover each release target exactly by basin")

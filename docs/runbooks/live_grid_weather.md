@@ -96,7 +96,7 @@ sổ trong mùa. Kết quả Redis trả kèm ID bộ ngưỡng và snapshot. Sa
 ID, recreate grid worker và dashboard API để nạp cùng cấu hình.
 
 Để công bố tác động thử nghiệm, đặt thêm `LIVE_PDIR_GOLD_ENABLED=true`,
-nạp lại cấu hình Airflow và unpause `gold_live_pdir_assessment` cùng
+nạp lại cấu hình Airflow và unpause `gold_live_assessment` cùng
 `gold_impact_and_publish`. DAG đầu kiểm Redis mỗi 5 phút trong tháng 6–9
 theo giờ Việt Nam. Nó dùng pool `gold_writer` và ghi một bộ `CURRENT`
 3 giờ đủ phạm vi, kèm kết quả so P99 ở 1/3/6 giờ và P95 mưa dư 3 giờ.

@@ -1,7 +1,8 @@
 import cytoscape from "cytoscape";
 import { Expand, Maximize2, Minus, Plus, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 
+import { SimulationNotice } from "./useSimulation";
 import type { BasinExplanation } from "../../api/client";
 
 type Rows = BasinExplanation["graph"]["rows"];
@@ -152,6 +153,7 @@ export default function ImpactGraph({
   onSelect: (basin: string) => void;
   onFocus?: (key?: string) => void;
 }) {
+  const notice = useContext(SimulationNotice);
   const dialog = useRef<HTMLDialogElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [kind, setKind] = useState("");
@@ -228,6 +230,7 @@ export default function ImpactGraph({
     <>
       {!expanded && content}
       <dialog className="graph-dialog" aria-label="Đồ thị quan hệ" ref={dialog} onClose={() => setExpanded(false)}>
+        {expanded && notice && <strong className="sim-banner">{notice}</strong>}
         {expanded && content}
       </dialog>
     </>

@@ -28,6 +28,7 @@ export default function BasinMap({
   layer,
   version,
   selected,
+  selectedBasins,
   onSelect,
   origin,
   destination,
@@ -62,6 +63,7 @@ export default function BasinMap({
   layer: BasinGeometry | null;
   version?: string;
   selected: string;
+  selectedBasins?: string[];
   onSelect: (basin: string) => void;
   origin?: RoutingPoint;
   destination?: RoutingPoint;
@@ -467,8 +469,10 @@ export default function BasinMap({
   }, [ready, overlay, overlays]);
 
   useEffect(() => {
-    if (ready) map.current?.setFilter("basin-selected", ["==", ["get", "basin_id"], selected]);
-  }, [ready, selected]);
+    if (ready) map.current?.setFilter("basin-selected", selectedBasins?.length
+      ? ["in", ["get", "basin_id"], ["literal", selectedBasins]]
+      : ["==", ["get", "basin_id"], selected]);
+  }, [ready, selected, selectedBasins]);
 
   useEffect(() => {
     if (!ready || !map.current) return;

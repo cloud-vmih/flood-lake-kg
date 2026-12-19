@@ -149,7 +149,7 @@ và gán `LIVE_PDIR_REFERENCE_SET_ID` bằng ID thực do
 `gold_basin_scs_cn_reference` công bố ở chế độ `publish_live_pdir_trial`.
 Nạp lại Airflow và chạy lại lệnh ở bước 2–3 sau khi đổi cấu hình.
 
-Unpause `kg_graph_sync`, `gold_live_pdir_assessment` và
+Unpause `kg_graph_sync`, `gold_live_assessment` và
 `gold_impact_and_publish`. Kiểm tra [graph đã READY](kg_graph_sync.md).
 Gold kiểm tra bản PDIR-Now trong Redis mỗi 5 phút **chỉ trong tháng 6–9**
 theo giờ Việt Nam. Ngoài mùa, `OUT_OF_SEASON` là trạng thái dự kiến.

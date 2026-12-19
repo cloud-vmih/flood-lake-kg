@@ -63,11 +63,49 @@ Giữ `.env` và dữ liệu lakehouse ở máy local.
 | `make lakehouse-up` | Build Airflow và MinIO rồi bật PostgreSQL, MinIO, Polaris và Airflow. |
 | `make lakehouse-smoke` | Kiểm tra các service cơ sở, bucket, catalog và Airflow. |
 | `make spark-up` | Bật stack cơ sở và Spark master, worker, submit gateway. |
-| `make lakehouse-all-up` | Bật stack cơ sở, Spark, Trino, CloudBeaver và Neo4j. |
+| `make lakehouse-all-up` | Bật stack cơ sở, Spark, Trino, CloudBeaver, Neo4j và worker Gold Impact. |
+| `make simulation-up` | Bật dashboard cùng API, worker và dispatcher mô phỏng sau khi [cấu hình mô phỏng](docs/runbooks/live_simulation.vi.md). |
 | `make lakehouse-kg-up` | Bật Neo4j cho `kg_graph_sync` và worker tính Gold Impact. [README KG](src/flashflood_data/pipelines/knowledge_graph/README.md) · [Runbook KG](docs/runbooks/kg_graph_sync.md) |
-| `make lakehouse-all-down` | Dừng toàn bộ stack và giữ image, volume, file dữ liệu. |
+| `make lakehouse-all-down` | Dừng stack cơ sở và các profile `query`, `query-ui`, `spark`, `kg`. Giữ image và volume. |
 
 Lần đầu dùng Spark, chạy `make spark-build` trước khi bật stack có Spark.
+
+#### Bật dashboard, streaming và mô phỏng
+
+Chạy từ thư mục gốc sau khi đã cấu hình [Tomorrow.io](docs/tomorrow_pilot_manual.vi.md)
+và [GSMaP NOW, PDIR-Now, GFS](docs/runbooks/live_grid_weather.md).
+
+```bash
+make lakehouse-all-up && \
+docker compose --profile '*' up -d --wait \
+  kafka redis live-api \
+  tomorrow-collector tomorrow-relay tomorrow-stream \
+  grid-weather-collector grid-weather-worker grid-weather-archive \
+  spark-maintenance-gateway \
+  dashboard-routing dashboard-api dashboard-web
+```
+
+Để hiện thêm tab [Mô phỏng](http://localhost:8097/?mode=simulation), sau khi
+[cấu hình mô phỏng](docs/runbooks/live_simulation.vi.md), chạy thêm lệnh sau.
+Sau `compose down`, có thể dùng riêng lệnh này nếu chỉ cần mô phỏng.
+
+```bash
+make simulation-up
+```
+
+Kiểm tra trạng thái rồi mở [dashboard Live](http://localhost:8097/?mode=live).
+
+```bash
+docker compose --profile '*' ps
+```
+
+Để tắt tất cả dịch vụ và giữ lại các volume dữ liệu, chạy lệnh sau.
+
+```bash
+docker compose --profile '*' down
+```
+
+#### Cập nhật image
 
 Sau khi pull hoặc merge bản có cập nhật image và dependencies, để các task đang
 chạy hoàn tất rồi build image trước khi bật lại stack:
@@ -352,9 +390,15 @@ hiển thị mưa và runoff tạm tính theo basin, còn Airflow nhận file đ
 để ghi Iceberg. [Bật và kiểm tra luồng](docs/runbooks/live_grid_weather.md).
 
 Lớp **Nguy cơ thử nghiệm** vẽ kết quả PDIR‑Now theo một revision Redis
-cho toàn bộ Sơn La. `gold_live_pdir_assessment` công bố cùng bộ đánh giá
+cho toàn bộ Sơn La. `gold_live_assessment` công bố cùng bộ đánh giá
 vào Gold khi bật cấu hình, ghim graph cho Impact và định tuyến.
 [Cách xem mô phỏng 26–28/07/2025](docs/runbooks/live_grid_weather.md).
+
+Chế độ [Mô phỏng Live](docs/runbooks/live_simulation.vi.md) mặc định tắt.
+Dùng mưa tự tạo hoặc bản sao PDIR-Now để thử ngưỡng giả định ngoài mùa.
+Có thể chọn giờ cần công bố Gold, xem tác động qua KG và so sánh tuyến.
+Profile `simulation` dùng Redis riêng. Hai DAG xử lý là `gold_live_assessment`
+và `gold_impact_and_publish`.
 
 Dashboard v2 có tổng quan theo cửa sổ 1/3/6 giờ, bản đồ chuyên đề, chi tiết
 lưu vực, giải thích phơi nhiễm qua KG, so sánh tuyến và hồ sơ sự kiện. API
@@ -420,7 +464,7 @@ dùng cùng `AIRFLOW_API_SECRET_KEY` và recreate đồng thời ba service Airf
 - **Repair theo AOI.** Audit phạm vi trước rồi xử lý đúng nguồn và cửa sổ thiếu.
   Các mốc thời gian của máy khác cần lấy từ dữ liệu đã ingest trên máy đó.
   [Runbook coverage repair](docs/runbooks/aoi_coverage_repair.md)
-- **Tắt bình thường.** `make lakehouse-all-down` giữ dữ liệu để bật lại.
+- **Tắt bình thường.** `docker compose --profile '*' down` tắt cả dashboard và streaming, giữ dữ liệu để bật lại.
   Trạng thái mặc định nằm ở `dataset/lakehouse/`. Có thể cấu hình đường dẫn qua
   `LAKEHOUSE_DATA_ROOT`.
 

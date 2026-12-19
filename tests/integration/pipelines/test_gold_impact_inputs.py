@@ -144,3 +144,20 @@ def test_retrospective_uses_road_status_time_of_the_historical_slot(planner):
     assert result["run_mode"] == "retrospective"
     assert result["road_status_time"] == (TARGET - timedelta(days=1)).isoformat()
     assert result["evidence_ids"] == []
+
+
+@pytest.mark.parametrize("mode", ["simulation", "operational"])
+def test_explicit_regular_request_cannot_use_simulation_assessment_even_with_mixed_tags(planner, mode):
+    store = IcebergTableStore(planner.catalog)
+    name = "gold.basin_flood_assessment"
+    scope = assessment_scope_id("b-v1", ["a", "b"])
+    pin = _append(store, name, [
+        {"assessment_set_id": "sim-set", "basin_id": basin, "basin_version": "b-v1", "target_time": TARGET,
+             "assessment_type": "CURRENT", "window_hours": 3, "run_mode": mode, "simulation_id": "sim-a",
+             "spatial_scope_id": scope, "as_of_time": TARGET} for basin in ["a", "b"]
+    ])
+    _audit(store, "gold_basin_flood_assessment", "sim-set", [(name, pin)], PUBLISHED,
+           build_metadata={"assessment_set_id": "sim-set", "is_full_scope": True,
+                               "target_time": TARGET.isoformat(), "run_mode": mode, "scope_id": scope})
+    with pytest.raises(ValueError, match="audited.*assessment"):
+        planner.plan(_request(assessment_set_id="sim-set"))

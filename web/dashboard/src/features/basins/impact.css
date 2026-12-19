@@ -156,3 +156,17 @@
     grid-template-rows: auto 44% 1fr;
   }
 }
+.impact-panel details { margin-top: 12px; }
+.impact-panel details summary { cursor: pointer; color: #9bdaf6; }
+.impact-panel details ul { padding: 0; list-style: none; max-height: 250px; overflow: auto; }
+.impact-panel details li button {
+  background: transparent;
+  color: inherit;
+  width: 100%;
+  padding: 9px 4px;
+  border: 0;
+  border-bottom: 1px solid #29414a;
+  text-align: left;
+  cursor: pointer;
+}
+.impact-panel details li button:hover { color: #61d2ff; background: #153149; }

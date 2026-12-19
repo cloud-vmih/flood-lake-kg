@@ -1,7 +1,7 @@
 import "./impact.css";
 import { lazy, Suspense, useEffect, useState } from "react";
 
-import { explainBasin, type BasinExplanation, type GraphMode, type ReleaseTarget } from "../../api/client";
+import { explainBasin, isPreview, type BasinExplanation, type GraphMode, type ReleaseTarget } from "../../api/client";
 
 const ImpactGraph = lazy(() => import("./ImpactGraph"));
 export function useExplanation(target: ReleaseTarget | null, basin: string, active: boolean) {
@@ -11,11 +11,13 @@ export function useExplanation(target: ReleaseTarget | null, basin: string, acti
   const id = target?.release_id;
   const time = target?.target_time;
   const [result, setResult] = useState<{ key: string; data?: BasinExplanation; error?: string } | null>(null);
-  const key = JSON.stringify([id, time, basin, mode, hops]);
+  const simulation_id = target?.simulation_id;
+  const graph_version = target?.graph_version;
+  const key = JSON.stringify([id, time, basin, mode, hops, simulation_id, graph_version]);
   useEffect(() => {
     if (!id || !time || !basin || !active) return;
     const controller = new AbortController();
-    explainBasin({ release_id: id, target_time: time }, basin, mode, hops, controller.signal)
+    explainBasin({ release_id: id, target_time: time, simulation_id, graph_version }, basin, mode, hops, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) setResult({ key, data });
       })
@@ -95,7 +97,7 @@ export function ImpactExplorer({
       )}
       {data && (
         <>
-          <dl className="impact-values">
+          {!isPreview(target) && <><dl className="impact-values">
             <div>
               <dt>Dân số ước tính</dt>
               <dd>
@@ -117,7 +119,7 @@ export function ImpactExplorer({
               </dd>
             </div>
           </dl>
-          <p className="muted">Ước tính phơi nhiễm theo cửa sổ chính. Chưa xác nhận thiệt hại.</p>
+          <p className="muted">Ước tính phơi nhiễm theo cửa sổ chính. Chưa xác nhận thiệt hại.</p></>}
           <p className="muted">
             Phiên bản đồ thị <code title={data.graph.graph_version}>{data.graph.graph_version.slice(-12)}</code>
           </p>
@@ -132,16 +134,25 @@ export function ImpactExplorer({
             </Suspense>
           )}
           {data.graph.status !== "OK" ? (
-            <p role="status">Chưa đọc được phiên bản đồ thị này. Số liệu phơi nhiễm đang hiển thị từ Gold.</p>
+            <p role="status">Chưa đọc được phiên bản đồ thị này. Vẫn có thể xem số liệu phơi nhiễm.</p>
           ) : data.graph.rows.length === 0 ? (
             <p className="muted">Không có quan hệ trong phạm vi truy vấn.</p>
           ) : null}
+          {!!data.facilities?.length && <details>
+            <summary>Danh sách công trình ({data.facilities.length})</summary>
+            <ul>{data.facilities.map(item => <li key={item.id}>
+              <button onClick={() => explanation.onFocus(item.id)}>{item.label}</button>
+            </li>)}</ul>
+          </details>}
           {data.roads.length > 0 && (
             <details>
-              <summary>Đoạn đường ghi nhận trong Gold ({data.roads.length})</summary>
+              <summary>{isPreview(target) ? "Đoạn đường tạm tính" : "Đoạn đường ghi nhận trong Gold"} ({data.roads.length} chiều)</summary>
+              {data.total_road_edges != null && data.road_sample_limit != null && data.total_road_edges > data.road_sample_limit &&
+                <p className="muted">Hiển thị tối đa {data.road_sample_limit} trong {data.total_road_edges} đoạn giao lưu vực. Định tuyến xét toàn mạng.</p>}
               <ul>
                 {data.roads.map((road) => (
                   <li key={road.road_edge_id + road.direction}>
+                    <button title={road.road_edge_id} onClick={() => explanation.onFocus(road.road_edge_id)}>
                     {road.highway_class ?? "Đường"} · {road.road_edge_id.slice(-8)} ·{" "}
                     {road.direction === "forward" ? "Chiều thuận" : "Chiều ngược"}
                     {road.field_status === "CONFIRMED_CLOSED"
@@ -151,6 +162,7 @@ export function ImpactExplorer({
                         : road.hazard_flags.includes("AVOID_BY_POLICY")
                           ? " · Cảnh báo theo mô hình"
                           : " · Chưa xác nhận thông đường"}
+                    </button>
                   </li>
                 ))}
               </ul>

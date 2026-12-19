@@ -49,5 +49,6 @@ GOLD_ASSESSMENT_SCHEMAS = {
         rain_ratio double ?
         rain_reference_id string ?
         moisture_reference_id string ?
+        simulation_id string ?
     """,
 }

@@ -86,6 +86,38 @@ def live_targets(as_of_time, changes=None, *, allow_pdir_now_fallback=False, max
     return tuple(sorted(runoff_targets))
 
 
+SIMULATION_POLICY = "live-simulation-v1"
+
+
+class SimulationFrameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    run_mode: Literal["simulation"]
+    simulation_id: str = Field(pattern=r"^sim-[a-f0-9]{32}$")
+    sequence: int = Field(strict=True, ge=1)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    def receipt_key(self, phase: str) -> str:
+        return f"floodlake:sim:v1:{{{self.simulation_id}}}:{phase}:{self.sequence}:{self.revision}"
+
+
+class SimulationAssessmentRequest(SimulationFrameRequest):
+    target_time: AwareDatetime
+    as_of_time: AwareDatetime
+    graph_version: str = Field(min_length=1)
+
+    @field_validator("target_time", "as_of_time")
+    @classmethod
+    def normalize_utc(cls, value):
+        return value.astimezone(_UTC)
+
+    @property
+    def targets(self):
+        if self.target_time.minute or self.target_time.second or self.target_time.microsecond:
+            raise ValueError("Simulation target must be aligned to the UTC hour")
+        return (self.target_time,)
+
+
 class AssessmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
 

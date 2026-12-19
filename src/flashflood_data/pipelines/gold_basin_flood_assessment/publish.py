@@ -10,7 +10,7 @@ from time import monotonic
 
 import pyarrow as pa
 from pyiceberg.exceptions import NoSuchTableError
-from pyiceberg.expressions import And, EqualTo, In, LessThanOrEqual
+from pyiceberg.expressions import And, EqualTo, In, IsNull, LessThanOrEqual
 
 from flashflood_data.live.threshold_policy import PDIR_DECISION_POLICY
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
@@ -19,8 +19,10 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     JOB,
     OUTPUT,
     REFERENCE,
+    SIMULATION_POLICY,
     WINDOW_HOURS,
     AssessmentRequest,
+    SimulationAssessmentRequest,
     assessment_scope_id,
     canonical,
     digest,
@@ -58,7 +60,7 @@ def _timestamp(value):
     return None if value is None else value.astimezone(UTC)
 
 
-def _candidate(row, *, live_pdir=False):
+def _candidate(row, *, live_pdir=False, simulation=None):
     target = _timestamp(row["target_time"])
     cutoff = _timestamp(row.get("observation_cutoff"))
     if target is None or (cutoff is not None and cutoff > target):
@@ -69,11 +71,26 @@ def _candidate(row, *, live_pdir=False):
             raise ValueError(f"Gold assessment signal outside domain: {signal}")
     available = sum(row[signal] is not None for signal in ASSESSMENT_SIGNALS)
     status = "NO_DATA" if not available else "OK" if available == len(ASSESSMENT_SIGNALS) else "PARTIAL"
-    if live_pdir:
-        evidence = row["source_refs"]["classification"]
+    evidence = row["source_refs"].get("classification", {})
+    if simulation:
+        if (row.get("simulation_id") != simulation.simulation_id
+                or row.get("calibration_status") != "experimental"
+                or evidence.get("reference_status") != "assumed"
+                or any(evidence.get(key) != getattr(simulation, key)
+                       for key in ("simulation_id", "sequence", "revision", "graph_version"))
+                or any(row.get(key) is not None for key in (
+                    "rain_reference_id", "excess_threshold_ref_id", "runoff_threshold_ref_id",
+                    "moisture_reference_id", "threshold_version",
+                ))):
+            raise ValueError("Simulation candidate does not belong to the requested frame")
+    elif (row.get("simulation_id") is not None or evidence.get("simulation_id") is not None
+          or evidence.get("policy_id") == SIMULATION_POLICY):
+        raise ValueError("Simulation candidate in regular assessment")
+    if live_pdir or simulation:
         status = evidence["input_data_status"]
-        if evidence["policy_id"] != PDIR_DECISION_POLICY or status not in {"OK", "PARTIAL", "NO_DATA"}:
-            raise ValueError("invalid PDIR trial classification evidence")
+        policy = SIMULATION_POLICY if simulation else PDIR_DECISION_POLICY
+        if evidence["policy_id"] != policy or status not in {"OK", "PARTIAL", "NO_DATA"}:
+            raise ValueError("invalid Live classification evidence")
     if row["data_status"] != status or row["quality_status"] not in {"passed", "warning"}:
         raise ValueError("Gold assessment status does not match signal availability")
     for name in ("cn_base", "cn_selected"):
@@ -93,7 +110,7 @@ def _candidate(row, *, live_pdir=False):
         **row,
         "target_time": target.isoformat(),
         "observation_cutoff": cutoff.isoformat() if cutoff is not None else None,
-        "reason_codes": sorted(set(row["reason_codes"]) if live_pdir else {*row["reason_codes"], "THRESHOLD_UNCALIBRATED"}),
+        "reason_codes": sorted(set(row["reason_codes"]) if live_pdir or simulation else {*row["reason_codes"], "THRESHOLD_UNCALIBRATED"}),
         "quality_status": "warning" if status != "OK" else row["quality_status"],
     }
 
@@ -123,8 +140,18 @@ def _rank_policy_results(rows):
 
 def prepare_sets(plan, candidates, *, thresholds=None, seasonal=None) -> tuple[AssessmentSet, ...]:
     """Hash the whole selected basin set, independently from order and snapshot metadata."""
-    request = AssessmentRequest.model_validate(plan["request"])
     live_pdir = "live_pdir" in plan
+    simulation = None
+    if "simulation" in plan:
+        simulation = SimulationAssessmentRequest.model_validate(plan["request"])
+        if (live_pdir or thresholds or seasonal or _plan_windows(plan) != (3,)
+                or not plan["is_full_scope"] or len(set(plan["basin_ids"])) != 179
+                or any(plan["simulation"].get(key) != getattr(simulation, key)
+                       for key in ("simulation_id", "sequence", "revision", "graph_version"))):
+            raise ValueError("Invalid simulation assessment context")
+        request = simulation
+    else:
+        request = AssessmentRequest.model_validate(plan["request"])
     if request.run_mode == "operational" and thresholds is not None and thresholds.validation_status == "experimental":
         thresholds = None
     expected_basins = set(plan["basin_ids"])
@@ -132,7 +159,7 @@ def prepare_sets(plan, candidates, *, thresholds=None, seasonal=None) -> tuple[A
     expected_groups = {(target, window) for target in request.targets for window in _plan_windows(plan)}
     groups = defaultdict(dict)
     for row in candidates:
-        selected = _candidate(row, live_pdir=live_pdir)
+        selected = _candidate(row, live_pdir=live_pdir, simulation=simulation)
         target = _timestamp(selected["target_time"])
         window = selected.get("window_hours", WINDOW_HOURS)
         basin = selected["basin_id"]
@@ -171,6 +198,8 @@ def prepare_sets(plan, candidates, *, thresholds=None, seasonal=None) -> tuple[A
             "window_hours": window,
             "configuration_id": plan["configuration_id"],
         }
+        if simulation:
+            context["simulation_id"] = simulation.simulation_id
         set_id = "assessment-set-" + digest([context, revision])
         rows = []
         for row in inputs:
@@ -284,8 +313,11 @@ class AssessmentPublisher:
         except NoSuchTableError:
             return {}
         windows = set(_plan_windows(plan))
+        # A pre-migration snapshot has no simulation column.
+        scope_filter = [IsNull("simulation_id")] if "simulation_id" in table.schema().column_names else []
         history = table.scan(
             row_filter=And(
+                *scope_filter,
                 In("target_time", targets),
                 LessThanOrEqual("as_of_time", as_of_time),
                 EqualTo("run_mode", "operational"),
@@ -325,6 +357,8 @@ class AssessmentPublisher:
             In("target_time", [batch.target for batch in batches]),
             In("window_hours", [batch.window_hours for batch in batches]),
             as_of_filter("as_of_time", sample["as_of_time"]),
+            (EqualTo("simulation_id", sample["simulation_id"])
+             if sample.get("simulation_id") else IsNull("simulation_id")),
             *(
                 EqualTo(field, sample[field])
                 for field in _HISTORY_CONTEXT
@@ -384,9 +418,9 @@ class AssessmentPublisher:
         if not prepared:
             return {"status": "skipped", "sets": []}
         batches = [batch for batch, _ in prepared]
-        context_fields = (*_HISTORY_CONTEXT, "as_of_time")
-        context = tuple(batches[0].rows[0][key] for key in context_fields)
-        if any(tuple(batch.rows[0][key] for key in context_fields) != context for batch in batches):
+        context_fields = (*_HISTORY_CONTEXT, "as_of_time", "simulation_id")
+        context = tuple(batches[0].rows[0].get(key) for key in context_fields)
+        if any(tuple(batch.rows[0].get(key) for key in context_fields) != context for batch in batches):
             raise ValueError("Gold publish batch must share one assessment context")
         if len({(batch.target, batch.window_hours) for batch in batches}) != len(batches):
             raise ValueError("Gold publish batch has duplicate target-window pairs")
@@ -483,6 +517,7 @@ class AssessmentPublisher:
                         **({"selection_end": plan["seasonal_reference"]["selection_end"]}
                            if "seasonal_reference" in plan else {}),
                         **({"live_pdir": plan["live_pdir"]} if "live_pdir" in plan else {}),
+                        **plan.get("simulation", {}),
                         **(
                             {"live_input_receipt": plan["live_input_receipt"]}
                             if "live_input_receipt" in plan else {}
@@ -509,6 +544,7 @@ class AssessmentPublisher:
                     "is_full_scope": plan["is_full_scope"],
                     "run_mode": batch.rows[0]["run_mode"],
                     **({"graph_version": plan["live_pdir"]["graph_version"]} if "live_pdir" in plan else {}),
+                    **plan.get("simulation", {}),
                 }
             )
         if audit_results:

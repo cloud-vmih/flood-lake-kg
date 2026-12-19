@@ -52,10 +52,27 @@ dùng cùng đầu vào này có thể dùng lại kết quả, đồng thời v
 theo assessment và bằng chứng hiện trường của từng giờ. Trong log, dòng
 `impact_checkpoint_hit` cho biết lần dùng lại một checkpoint.
 
-Worker giữ tối đa bốn kết quả tính và hai tập quan hệ trong
-`/tmp/flashflood-gold-impact` hoặc thư mục `FLASHFLOOD_IMPACT_CACHE_DIR`.
-Khi recreate container, cache mặc định được dựng lại theo nhu cầu. Kết quả
-đã ghi Iceberg và các artifact đã công bố nằm trong lakehouse.
+Compose đặt `FLASHFLOOD_IMPACT_CACHE_DIR` tại `/opt/airflow/staging/gold-impact-cache`.
+Trên máy chủ, thư mục mặc định là `dataset/lakehouse/staging/gold-impact-cache/v1`.
+Worker giữ tối đa bốn kết quả tính và hai tập quan hệ đã kiểm SHA-256. Tạo lại
+container vẫn dùng được cache trên máy chủ. Chạy ngoài Compose, đường dẫn
+mặc định là `/tmp/flashflood-gold-impact`.
+
+Tiến trình tính giữ một mạng đường và đường đi cơ sở trong RAM đến 240 giây
+sau lần tính cuối. Khóa gồm phiên bản graph, đường, profile, điểm tiếp cận,
+ba snapshot Silver tương ứng, xe, nhóm đích và tiêu chí tối ưu. Tìm
+`impact_checkpoint_hit kind=routing_network` trong log để nhận biết lần dùng lại.
+Mỗi giờ vẫn tính lại đóng đường, chi phí và khả năng tiếp cận theo tình huống.
+Các bước ghi và công bố chạy trong tiến trình riêng. Khi nhận đúng HTTP 503
+`worker_busy`, client chờ tăng dần tổng cộng tối đa 179 giây rồi trả lỗi cho
+Airflow nếu vẫn bận.
+
+Trong [mô phỏng](../../../../docs/runbooks/live_simulation.vi.md), dashboard
+có thể xem phơi nhiễm tạm từ Redis trước khi Gold công bố. Khi có bản tạm,
+`dashboard-routing` cho phép truy vấn KG, công trình và đường, tìm tuyến theo
+cặp điểm. Bản tạm dùng toàn bộ quyết định lưu vực của cùng một mốc và phiên
+bản mạng đường đã ghim. Khi Gold công bố, web chuyển sang API của release.
+Bảng đánh giá tiếp cận toàn bộ khu dân cư vẫn do DAG Gold tạo.
 
 Báo cáo `OPEN` cập nhật trạng thái hiện trường theo chiều. Căn cứ né đường
 do các basin đóng góp vẫn giữ riêng. Adapter `assessment.py` đưa các dòng

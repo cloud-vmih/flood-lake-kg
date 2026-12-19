@@ -190,7 +190,7 @@ export function RoutingPanel({
           </label>
           <label>
             <span>Kiểm tra các mốc tiếp theo</span>
-            <select value={lookahead} onChange={(event) => changePolicy(strict, Number(event.target.value))}>
+            <select disabled={!!target.simulation_id} value={lookahead} onChange={(event) => changePolicy(strict, Number(event.target.value))}>
               <option value={0}>Chỉ mốc đang xem</option>
               {[1, 2, 3, 4, 5, 6].map((hours) => (
                 <option key={hours} value={hours}>

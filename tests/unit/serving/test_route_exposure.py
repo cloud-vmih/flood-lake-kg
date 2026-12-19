@@ -153,3 +153,47 @@ def test_route_prefers_no_warning_then_lower_warning_over_travel_time():
     limited = network.route(start, end, metric="time", arc_exposure=measure, closed={("clear", "forward")})
     assert limited["edge_ids"] == ["monitor"]
     assert limited["warning_distance_m"] == pytest.approx(400, abs=1)
+
+
+def test_simulated_road_cache_requires_matching_active_release(monkeypatch):
+    sid = "sim-" + "b" * 32
+    service = ReleaseRoadService(None, None, None)
+    entry = {"release_id": "r", "simulation_id": sid, "run_mode": "simulation"}
+    monkeypatch.setenv("LIVE_SIMULATION_ENABLED", "true")
+    monkeypatch.setenv("LIVE_SIMULATION_GOLD_ENABLED", "true")
+    monkeypatch.setattr(service, "_manifest", lambda release_id: entry)
+    service._check_scope(entry, sid)
+    for other in (None, "sim-" + "c" * 32):
+        with pytest.raises(ValueError):
+            service._check_scope(entry, other)
+    monkeypatch.setattr(service, "_manifest", lambda release_id: {})
+    with pytest.raises(ValueError):
+        service._check_scope(entry, sid)
+
+
+def test_preview_uses_all_basins_and_excludes_closed_and_unknown():
+    from flashflood_data.pipelines.gold_impact.road_policy import build_road_impacts
+    from flashflood_data.serving.routing import release
+
+    roads = [Road(edge, "a", "b", 20, 5, 5) for edge in ("shared", "closed", "unmapped")]
+    context = [
+        {"road":{"road_edge_id":edge,"measured_length_m":20,"uncovered_length_m":0,"has_uncovered_length":False},
+         "basin_refs":[{"basin_id":"A"},{"basin_id":"B"}]} for edge in ("shared","closed")
+    ]
+    impact = build_road_impacts(
+        release_id=None, target_time=TARGET, road_version="v1", vehicle_profile_id="car",
+        roads=roads, road_context=context, graph_version="g", routing_policy_id=EXPERIMENTAL_BASIN_EXCLUSION,
+        assessments=[{"basin_id":k,"priority_level":v,"data_status":"OK","routing_ready":True}
+                     for k,v in [("A","NOT_FLAGGED"),("B","MONITOR")]],
+        selected_evidence={("closed","forward"):{"status":"CLOSED","match_version":"m",
+            "evidence_id":"e","valid_from":TARGET}},input_snapshots={"silver.road_status_evidence":1},
+        avoid_levels=("MONITOR","PRIORITY_REVIEW"),
+    )
+    states = release.RoadStates.from_impact(impact)
+    assert states.exceptions["shared","forward"]["contributing_basin_ids"] == ["A","B"]
+    service = ReleaseRoadService(None, None, None)
+    warnings, _ = service._route_warnings({}, states, TARGET, geometries={"B":("MONITOR", None)})
+    assert warnings["shared","forward"] == ("B",)
+    assert states.routing_status(("shared","forward"), warnings) == "BASIN_WARNING"
+    assert states.routing_status(("closed","forward"), warnings) == "EXCLUDED_CONFIRMED_CLOSURE"
+    assert states.routing_status(("unmapped","forward"), warnings) == "EXCLUDED_UNKNOWN"

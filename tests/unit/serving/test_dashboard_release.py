@@ -117,3 +117,38 @@ def test_basin_map_binds_supported_window_from_http_query():
         assert response.status_code == 200
         assert response.json()["window_hours"] == hours
     assert client.get("/api/v1/map/layers/basins", params={**params, "window_hours": "2"}).status_code == 422
+
+
+def test_simulation_requires_scoped_release_even_when_id_is_known(monkeypatch):
+    sid = "sim-" + "a" * 32
+    monkeypatch.setenv("LIVE_SIMULATION_ENABLED", "true")
+    monkeypatch.setenv("LIVE_SIMULATION_GOLD_ENABLED", "true")
+
+    class SimReader:
+        def query(self, sql, *, max_rows):
+            if "ORDER BY CASE" in sql:
+                assert "run_mode IN ('operational', 'retrospective')" in sql
+                return []
+            if "FOR VERSION AS OF" in sql:
+                assert "run_mode = 'retrospective'" in sql
+                return []
+            if "run_mode = 'simulation'" in sql:
+                assert "simulation_id =" in sql
+            else:
+                assert "run_mode IN ('operational', 'retrospective')" in sql
+            return [{**RELEASE, "run_mode": "simulation", "simulation_id": sid}]
+
+    from flashflood_data.serving.trino import ServingUnavailable
+
+    repo = ReleaseRepository(SimReader())
+    assert repo.at_hour("scope", datetime.now(UTC)) is None
+    with pytest.raises(UnknownRelease):
+        repo.get("risk-release-a")
+    with pytest.raises(UnknownRelease):
+        repo.get_simulation("sim-" + "b" * 32, "risk-release-a")
+    with pytest.raises(ServingUnavailable):
+        repo.replay_releases({"risk-release-a"}, 123)
+    assert repo.get_simulation(sid, "risk-release-a").simulation_id == sid
+    monkeypatch.setenv("LIVE_SIMULATION_ENABLED", "false")
+    with pytest.raises(UnknownRelease):
+        repo.get_simulation(sid, "risk-release-a")

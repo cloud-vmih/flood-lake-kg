@@ -82,6 +82,8 @@ class IcebergTableStore:
             self._ensure_access_catalog_columns(table)
         elif identifier == ("gold", "basin_flood_assessment"):
             self._ensure_assessment_reference_columns(table)
+        elif identifier == ("meta", "risk_release_manifest"):
+            self._ensure_nullable_columns(table, {"simulation_id": StringType()})
         elif identifier == ("gold", "basin_scs_cn_reference"):
             self._ensure_seasonal_reference_columns(table)
         return table
@@ -119,6 +121,10 @@ class IcebergTableStore:
             "quality_flags_json": StringType(),
             "selection_end": TimestamptzType(),
         }
+        IcebergTableStore._ensure_nullable_columns(table, reference_fields)
+
+    @staticmethod
+    def _ensure_nullable_columns(table: Any, reference_fields: dict) -> None:
         for attempt in range(3):
             fields = {field.name: field for field in table.schema().fields}
             missing = []
@@ -127,7 +133,7 @@ class IcebergTableStore:
                 if field is None:
                     missing.append((name, field_type))
                 elif field.required or field.field_type != field_type:
-                    raise ValueError(f"incompatible Gold reference column: {name}")
+                    raise ValueError(f"incompatible Gold column: {name}")
             if not missing:
                 return
             try:
@@ -150,6 +156,7 @@ class IcebergTableStore:
             "moisture_reference_id": StringType(),
             "excess_threshold_ref_id": StringType(),
             "runoff_threshold_ref_id": StringType(),
+            "simulation_id": StringType(),
         }
         for attempt in range(3):
             fields = {field.name: field for field in table.schema().fields}

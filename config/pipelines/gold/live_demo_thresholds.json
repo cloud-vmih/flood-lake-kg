@@ -1,0 +1,11 @@
+{
+  "version": "demo-dec-v1",
+  "status": "assumed",
+  "rain_1h_mm": 0.5,
+  "rain_3h_mm": 1.0,
+  "rain_6h_mm": 2.0,
+  "excess_3h_mm": 0.1,
+  "dry_gap_hours": 5,
+  "warmup_hours": 48,
+  "initial_abstraction_ratio": 0.2
+}

@@ -3,7 +3,6 @@
 import json
 from datetime import UTC, datetime, timedelta
 from itertools import chain, tee
-from typing import TYPE_CHECKING
 
 from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, GreaterThan, In, IsNull, LessThanOrEqual, Or
@@ -13,11 +12,9 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
     digest,
 )
 from flashflood_data.pipelines.gold_impact.assessment import ASSESSMENT
+from flashflood_data.pipelines.gold_impact.models import ImpactRequest, SimulationImpactRequest
 from flashflood_data.pipelines.silver_road_access_points.reader import pinned_rows, table
 from flashflood_data.shared.spark.models import PinnedSnapshot
-
-if TYPE_CHECKING:
-    from flashflood_data.pipelines.gold_impact.models import ImpactRequest
 
 BASINS = "silver.dim_basin"
 POPULATION = "silver.population_by_basin"
@@ -88,9 +85,11 @@ class ImpactInputs:
             In("quality_status", ("passed", "warning")),
         )).count() else None
 
-    def _assessments(self, as_of, set_id, target_time):
+    def _assessments(self, as_of, set_id, target_time, simulation=None):
         candidates = []
-        for run in self._runs(_ASSESSMENT_JOB, as_of, run_id=set_id):
+        # A simulation's own audit is later than the real infrastructure cutoff.
+        audit_time = datetime.now(UTC) if simulation else as_of
+        for run in self._runs(_ASSESSMENT_JOB, audit_time, run_id=set_id):
             metrics = json.loads(run["metrics_json"] or "{}")
             meta = metrics.get("build_metadata", {})
             if (meta.get("assessment_set_id") != run["pipeline_run_id"]
@@ -98,7 +97,17 @@ class ImpactInputs:
                     or meta.get("window_hours", 3) != 3):
                 continue
             target = _utc(meta["target_time"])
-            if target > as_of or (target_time is not None and target != target_time):
+            if simulation:
+                if (meta.get("run_mode") != "simulation"
+                        or meta.get("simulation_id") != simulation.simulation_id
+                        or meta.get("sequence") != simulation.sequence
+                        or meta.get("revision") != simulation.revision
+                        or meta.get("graph_version") != simulation.graph_version):
+                    continue
+            elif (meta.get("run_mode") not in {"operational", "retrospective"}
+                  or meta.get("simulation_id") is not None or target > as_of):
+                continue
+            if target_time is not None and target != target_time:
                 continue
             if set_id is None and meta.get("run_mode") != "operational":
                 continue
@@ -111,21 +120,20 @@ class ImpactInputs:
             if pin is None:
                 continue
             rows = self.read({"pins": {ASSESSMENT: pin}}, ASSESSMENT,
-                             row_filter=EqualTo("assessment_set_id", set_id), selected_fields=(
-                                 "basin_id", "basin_version", "spatial_scope_id", "run_mode",
-                                 "target_time", "as_of_time", "assessment_type", "window_hours",
-                             ))
+                             row_filter=EqualTo("assessment_set_id", set_id))
             if not rows or any(
                 row["target_time"] != target or row["as_of_time"] > as_of
                 or row["assessment_type"] != "CURRENT" or row["window_hours"] != 3
                 or row["run_mode"] != meta.get("run_mode")
+                or row.get("simulation_id") != meta.get("simulation_id")
+                or (simulation and row["as_of_time"] != as_of)
                 or row["spatial_scope_id"] != meta.get("scope_id")
                 for row in rows
             ):
                 continue
             basin_ids = {row["basin_id"] for row in rows}
             versions = {row["basin_version"] for row in rows}
-            if len(basin_ids) != len(rows) or len(versions) != 1:
+            if len(basin_ids) != len(rows) or len(versions) != 1 or (simulation and len(rows) != 179):
                 continue
             basin_version = versions.pop()
             if assessment_scope_id(basin_version, basin_ids) != meta["scope_id"]:
@@ -238,6 +246,9 @@ class ImpactInputs:
             "policy": self.config.fact_config(), "population_build_signature": pop_signature,
             "population_version": pop_version, "road_evidence_digest": road_digest,
         }
+        if meta["run_mode"] == "simulation":
+            identity.update({key: meta[key] for key in ("simulation_id", "sequence", "revision")})
+            identity["as_of_time"] = as_of.isoformat()
         fact_digest = digest(identity)
         deadline = target + timedelta(minutes=self.config.freshness_minutes)
         if meta["run_mode"] == "operational" and transitions:
@@ -256,7 +267,7 @@ class ImpactInputs:
             "expected_basin_keys": [[target_stamp, key, basin_version] for key in sorted(basin_ids)],
         }
 
-    def plan(self, request: "ImpactRequest"):
+    def plan(self, request: ImpactRequest | SimulationImpactRequest):
         """Choose newest compatible operational slot, or exactly one explicit audited set."""
         as_of = _utc(request.as_of_time)
         target = _utc(request.target_time) if request.target_time is not None else None
@@ -270,7 +281,8 @@ class ImpactInputs:
         graphs = chain((first_graph,), graphs)
         scopes = {}
         audited_assessment = False
-        for assessment in self._assessments(as_of, request.assessment_set_id, target):
+        simulation = request if isinstance(request, SimulationImpactRequest) else None
+        for assessment in self._assessments(as_of, request.assessment_set_id, target, simulation):
             audited_assessment = True
             _, _, _, meta, basin_version, basin_ids = assessment
             # Older assessment scopes may reuse the same READY versions without more KG queries.

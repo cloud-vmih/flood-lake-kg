@@ -113,6 +113,8 @@ export interface BasinDetail {
 }
 
 export interface ReleaseTarget {
+  simulation_id?: string;
+  graph_version?: string;
   release_id: string;
   target_time: string;
 }
@@ -250,6 +252,9 @@ export type GraphMode = "nearby" | "upstream" | "downstream";
 export interface BasinExplanation extends ReleaseTarget {
   basin_id: string;
   impact: BasinDetail["impact"];
+  facilities?: { id: string; label: string }[];
+  total_road_edges?: number;
+  road_sample_limit?: number;
   graph: {
     status: "OK" | "UNAVAILABLE";
     graph_version: string;
@@ -272,9 +277,9 @@ export interface BasinExplanation extends ReleaseTarget {
   }>;
 }
 
-export async function get<T>(path: string, params: Record<string, string>, signal: AbortSignal): Promise<T> {
+export async function get<T>(path: string, params: Record<string, string>, signal: AbortSignal, simulation?: string): Promise<T> {
   const search = new URLSearchParams(params).toString();
-  const response = await fetch("/api/v1/" + path + (search ? "?" + search : ""), { signal });
+  const response = await fetch("/api/v1/" + path + (search ? "?" + search : ""), { signal, headers: simulationHeaders(simulation) });
   if (!response.ok) {
     if (response.status === 404) throw new Error("Giờ hoặc release này chưa có dữ liệu công bố.");
     throw new Error("Chưa đọc được dữ liệu từ lakehouse.");
@@ -331,9 +336,46 @@ export async function loadReplayBasin(replayId: string, basin: string, signal: A
   return result;
 }
 
-function assertTarget(expected: ReleaseTarget, received: ReleaseTarget) {
+export function simulationHeaders(id?: string): Record<string, string> {
+  return id ? { "X-Simulation-ID": id } : {};
+}
+
+// A preview key lives only in the UI. Never send it to a published-release endpoint.
+export function isPreview(target?: ReleaseTarget | null) {
+  return !!target?.simulation_id && target.release_id.startsWith("preview-");
+}
+
+export async function readPreview<T extends ReleaseTarget>(
+  target: ReleaseTarget, body: Record<string, unknown>, signal: AbortSignal,
+): Promise<T> {
+  const match = /^preview-(\d+)-([a-f0-9]{64})$/.exec(target.release_id);
+  if (!match || !target.simulation_id) throw new Error("Mốc mô phỏng không hợp lệ.");
+  const path = "/api/v1/simulations/" + encodeURIComponent(target.simulation_id)
+    + "/previews/" + match[1] + "/" + match[2];
+  const response = await fetch(path, {
+    method: "POST", signal,
+    headers: { "Content-Type": "application/json", ...simulationHeaders(target.simulation_id) },
+    body: JSON.stringify({ ...body, target_time: target.target_time }),
+  });
+  if (!response.ok) throw new Error(response.status === 409
+    ? "Kiểm tra mốc mô phỏng và các điểm đã chọn." : "Chưa đọc được kết quả tạm. Thử lại sau.");
+  const raw = await response.json();
+  if (raw.result_stage !== "PROVISIONAL" || raw.preview_id !== target.release_id ||
+      raw.release_id || !target.graph_version || raw.graph_version !== target.graph_version)
+    throw new Error("Bản tạm không khớp với mốc đang xem.");
+  const result = { ...raw, release_id: raw.preview_id } as T;
+  assertTarget(target, result);
+  return result;
+}
+
+function releaseParams({ release_id, target_time }: ReleaseTarget) {
+  return { release_id, target_time };
+}
+
+export function assertTarget(expected: ReleaseTarget, received: ReleaseTarget) {
   if (
     expected.release_id !== received.release_id ||
+    (expected.simulation_id ?? null) !== (received.simulation_id ?? null) ||
     Date.parse(expected.target_time) !== Date.parse(received.target_time)
   ) {
     throw new Error("Lakehouse trả dữ liệu khác giờ hoặc phiên bản đang xem.");
@@ -341,7 +383,7 @@ function assertTarget(expected: ReleaseTarget, received: ReleaseTarget) {
 }
 
 export async function loadBasins(target: ReleaseTarget, signal: AbortSignal, hours = 3): Promise<BasinLayer> {
-  const result = await get<BasinLayer>("map/layers/basins", { ...target, window_hours: String(hours) }, signal);
+  const result = await get<BasinLayer>("map/layers/basins", { ...releaseParams(target), window_hours: String(hours) }, signal, target.simulation_id);
   assertTarget(target, result);
   if (result.window_hours != null && result.window_hours !== hours) throw new Error("Lakehouse trả nhầm cửa sổ.");
   return result;
@@ -364,32 +406,38 @@ export async function explainBasin(
   hops: number,
   signal: AbortSignal,
 ) {
-  const result = await get<BasinExplanation>(
+  const result = isPreview(target)
+    ? await readPreview<BasinExplanation>(target, { action: "explain", basin_id: basin, mode, hops }, signal)
+    : await get<BasinExplanation>(
     "impact/basins/" + encodeURIComponent(basin) + "/explain",
     {
-      ...target,
+      ...releaseParams(target),
       mode,
       hops: String(hops),
     },
-    signal,
+    signal, target.simulation_id,
   );
   assertTarget(target, result);
+  if (target.graph_version && target.graph_version !== result.graph.graph_version)
+    throw new Error("Đồ thị khác phiên bản mô phỏng.");
   if (result.basin_id !== basin) throw new Error("Lakehouse trả nhầm quan hệ lưu vực.");
   return result;
 }
 
 export async function loadBasin(target: ReleaseTarget, basin: string, signal: AbortSignal): Promise<BasinDetail> {
-  const result = await get<BasinDetail>("impact/basins/" + encodeURIComponent(basin), { ...target }, signal);
+  const result = await get<BasinDetail>("impact/basins/" + encodeURIComponent(basin), releaseParams(target), signal, target.simulation_id);
   assertTarget(target, result);
   if (result.impact.basin_id !== basin) throw new Error("Lakehouse trả nhầm lưu vực.");
   return result;
 }
 
 export async function loadRoutingPoints(target: ReleaseTarget, signal: AbortSignal): Promise<RoutingPoint[]> {
-  const result = await get<ReleaseTarget & { points: RoutingPoint[] }>(
+  const result = isPreview(target)
+    ? await readPreview<ReleaseTarget & { points: RoutingPoint[] }>(target, { action: "points" }, signal)
+    : await get<ReleaseTarget & { points: RoutingPoint[] }>(
     "routing/release-points",
-    { ...target },
-    signal,
+    releaseParams(target),
+    signal, target.simulation_id,
   );
   assertTarget(target, result);
   return result.points;
@@ -403,11 +451,11 @@ export async function compareReleaseRoute(
   strict = false,
   lookahead = 0,
 ): Promise<RoutingResult> {
-  const response = await fetch("/api/v1/routing/release-compare", {
+  const response = isPreview(target) ? null : await fetch("/api/v1/routing/release-compare", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...simulationHeaders(target.simulation_id) },
     body: JSON.stringify({
-      ...target,
+      ...releaseParams(target),
       origin,
       destination,
       ...(strict ? { policy_mode: "strict" } : {}),
@@ -415,7 +463,7 @@ export async function compareReleaseRoute(
     }),
     signal,
   });
-  if (!response.ok) {
+  if (response && !response.ok) {
     throw new Error(
       response.status === 400
         ? "Kiểm tra điểm đi và điểm đến ở mốc đang xem."
@@ -431,7 +479,9 @@ export async function compareReleaseRoute(
         side: "origin" | "destination";
         reason: string;
         max_distance_m: number;
-      }) = await response.json();
+      }) = response ? await response.json() : await readPreview<RoutingResult>(target, {
+      action: "compare", origin, destination, policy_mode: strict ? "strict" : "published",
+    }, signal);
   assertTarget(target, result);
   const same = (a: RouteEndpoint, b: RouteEndpoint) =>
     typeof a === "string" || typeof b === "string"
@@ -448,5 +498,7 @@ export async function compareReleaseRoute(
         : side + " chưa nối được vào đường ô tô trong " + result.max_distance_m + " m. Ghim lại gần đường hơn.",
     );
   }
+  if (target.graph_version && target.graph_version !== result.graph_version)
+    throw new Error("Tuyến khác phiên bản đồ thị mô phỏng.");
   return result;
 }

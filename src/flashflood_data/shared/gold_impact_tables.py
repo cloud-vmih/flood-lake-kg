@@ -46,6 +46,7 @@ GOLD_IMPACT_SCHEMAS = {
         coverage_sha256 string !
         pipeline_run_id string !
         status string !
+        simulation_id string ?
     """,
     BASIN_IMPACT: """
         release_id string !

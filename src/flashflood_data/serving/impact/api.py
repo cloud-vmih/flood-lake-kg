@@ -8,7 +8,8 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Request
 from pydantic import AwareDatetime, StringConstraints
 
-from flashflood_data.serving.impact.repository import Release, ReleaseRepository
+from flashflood_data.serving.impact.repository import Release, ReleaseRepository, UnknownRelease
+from flashflood_data.serving.simulation_scope import identity, matches
 from flashflood_data.serving.trino import sql_text, weather_snapshot
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
@@ -17,7 +18,15 @@ router = APIRouter(prefix="/api/v1")
 
 
 def get_repository(request: Request) -> ReleaseRepository:
-    return request.app.state.repository
+    repository = request.app.state.repository
+    sid = request.headers.get("X-Simulation-ID")
+    if sid is None:
+        return repository
+    if not matches("simulation", sid, sid) or not request.url.path.startswith(
+        ("/api/v1/impact/", "/api/v1/map/layers/basins", "/api/v1/kg/")
+    ):
+        raise UnknownRelease("Simulation unavailable")
+    return ReleaseRepository(repository.trino, sid)
 
 
 Repository = Annotated[ReleaseRepository, Depends(get_repository)]
@@ -69,6 +78,7 @@ def basin_map(
     target = release.target(target_time)
     return {
         "type": "FeatureCollection",
+        **identity(release.simulation_id),
         "release_id": release.release_id,
         "target_time": target.isoformat(),
         "status": release.status_at(datetime.now(UTC)),
@@ -98,6 +108,7 @@ def basin_detail(
     release = repository.get(release_id)
     target = release.target(target_time)
     return {
+        **identity(release.simulation_id),
         "release_id": release.release_id,
         "target_time": target.isoformat(),
         "status": release.status_at(datetime.now(UTC)),

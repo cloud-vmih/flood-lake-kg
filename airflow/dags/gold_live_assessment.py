@@ -1,4 +1,4 @@
-"""Optionally publish the current PDIR streaming revision for Impact."""
+"""Publish the current Live PDIR revision or an isolated manual simulation frame."""
 
 import json
 import os
@@ -14,13 +14,13 @@ _ASSET = Asset(
 
 
 @dag(
-    dag_id="gold_live_pdir_assessment",
+    dag_id="gold_live_assessment",
     schedule=(CronTriggerTimetable("*/5 * * 6-9 *", timezone="Asia/Ho_Chi_Minh")
               if os.getenv("LIVE_PDIR_GOLD_ENABLED") == "true" else None),
     start_date=datetime(2026, 6, 1, tzinfo=UTC), catchup=False, max_active_runs=1,
     is_paused_upon_creation=True, tags=["gold", "live", "experimental", "pdir"],
 )
-def gold_live_pdir():
+def live_assessment():
     @task(pool="gold_writer", retries=2, outlets=[_ASSET])
     def publish():
         from redis import Redis
@@ -30,8 +30,12 @@ def gold_live_pdir():
         from flashflood_data.live.threshold_policy import read_reference
         from flashflood_data.pipelines.gold_basin_flood_assessment.live_pdir import publish_current
         from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import build_runtime
+        from flashflood_data.pipelines.gold_basin_flood_assessment.simulation import manual_frame
         from flashflood_data.pipelines.gold_scs_cn_reference.models import VIETNAM
 
+        run = get_current_context()["dag_run"]
+        if manual_frame(run.run_type, run.conf):
+            raise AirflowSkipException("Simulation does not emit a Live assessment asset")
         set_id = os.getenv("LIVE_PDIR_REFERENCE_SET_ID")
         if os.getenv("LIVE_PDIR_GOLD_ENABLED") != "true" or not set_id:
             raise AirflowSkipException("Explicit PDIR Gold publication and a reference_set_id are required")
@@ -58,7 +62,25 @@ def gold_live_pdir():
         context["outlet_events"][_ASSET].extra = {"sets": result["sets"]}
         return result
 
+    @task(pool="gold_writer", retries=2)
+    def publish_selected_frame():
+        from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import build_runtime
+        from flashflood_data.pipelines.gold_basin_flood_assessment.simulation import (
+            manual_frame,
+            publish_simulation,
+            simulation_redis,
+        )
+
+        context = get_current_context()
+        run = context["dag_run"]
+        request = manual_frame(run.run_type, run.conf)
+        if request is None:
+            raise AirflowSkipException("No simulation frame requested")
+        with simulation_redis() as redis:
+            return publish_simulation(build_runtime(), redis, request, context["run_id"])
+
     publish()
+    publish_selected_frame()
 
 
-gold_live_pdir_assessment = gold_live_pdir()
+gold_live_assessment = live_assessment()

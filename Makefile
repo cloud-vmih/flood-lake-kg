@@ -65,6 +65,15 @@ lakehouse-all-up: lakehouse-init
 	docker compose --profile query --profile query-ui up -d --no-deps --force-recreate --wait cloudbeaver
 	docker compose run --no-deps --rm polaris-bootstrap
 
+.PHONY: simulation-up
+simulation-up: lakehouse-init
+	tools/bootstrap/check_docker_access.sh
+	docker compose --profile '*' up -d --wait \
+		trino neo4j kafka simulation-api simulation-worker dashboard-routing dashboard-api dashboard-web \
+		airflow-api-server airflow-scheduler airflow-dag-processor gold-impact-worker simulation-dispatch
+	@curl -fsS --retry 5 --retry-connrefused --retry-delay 2 --max-time 10 http://127.0.0.1:8097/api/v1/simulations/capabilities | \
+		$(PYTHON) -c 'import json,sys; flags=json.load(sys.stdin); flags.get("enabled") or sys.exit("Simulation unavailable. Check LIVE_SIMULATION_ENABLED and simulation-api."); print("http://127.0.0.1:8097/?mode=simulation", "Gold:", flags.get("gold_enabled"))'
+
 lakehouse-status:
 	tools/bootstrap/check_docker_access.sh
 	docker compose ps

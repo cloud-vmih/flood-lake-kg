@@ -1,5 +1,10 @@
 name: flood-lakehouse
 
+x-simulation-settings: &simulation-settings
+  LIVE_SIMULATION_ENABLED: ${LIVE_SIMULATION_ENABLED:-false}
+  LIVE_SIMULATION_GOLD_ENABLED: ${LIVE_SIMULATION_GOLD_ENABLED:-false}
+  LIVE_SIMULATION_REDIS_URL: redis://simulation-redis:6379/0
+
 x-airflow-common: &airflow-common
   image: flood-lakehouse-airflow:3.3.1-python3.11
   build:
@@ -9,6 +14,7 @@ x-airflow-common: &airflow-common
       AIRFLOW_VERSION: "3.3.1"
   user: "${AIRFLOW_UID:?run make lakehouse-init}:0"
   environment: &airflow-environment
+    <<: *simulation-settings
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__CORE__PARALLELISM: "4"
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
@@ -110,7 +116,97 @@ x-grid-live: &grid-live
   networks: [lakehouse]
   restart: unless-stopped
 
+x-impact-reader: &impact-reader
+  POLARIS_URI: http://polaris:8181/api/catalog
+  POLARIS_CATALOG: flood_lakehouse
+  POLARIS_CLIENT_ID: ${POLARIS_CLIENT_ID:?run make lakehouse-init}
+  POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET:?run make lakehouse-init}
+  FLASHFLOOD_PROJECT_ROOT: /opt/flashflood
+  PYTHONPATH: /opt/flashflood/src
+  NEO4J_URI: bolt://neo4j:7687
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
+  MINIO_ENDPOINT: http://minio:9000
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run make lakehouse-init}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
+  AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?run make lakehouse-init}
+  AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
+  AWS_REGION: us-east-1
+
+x-simulation: &simulation
+  <<: *grid-live
+  profiles: [simulation]
+  restart: on-failure
+  environment: &simulation-environment
+    <<: *simulation-settings
+    PYTHONPATH: /opt/flashflood/src
+    FLASHFLOOD_PROJECT_ROOT: /opt/flashflood
+    LIVE_REDIS_URL: redis://simulation-redis:6379/0
+  volumes:
+    - ./src:/opt/flashflood/src:ro,z
+    - ./config:/opt/flashflood/config:ro,z
+  depends_on:
+    simulation-redis:
+      condition: service_healthy
+
 services:
+  simulation-redis:
+    profiles: [simulation]
+    image: redis:7.4-alpine
+    command: [redis-server, --appendonly, "yes", --maxmemory, 256mb, --maxmemory-policy, noeviction]
+    volumes:
+      - simulation_redis_data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [lakehouse]
+    restart: unless-stopped
+
+  simulation-topic-init:
+    image: apache/kafka:4.1.2
+    profiles: [simulation]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: [/opt/kafka/bin/kafka-topics.sh]
+    command: [--bootstrap-server, kafka:29092, --create, --if-not-exists, --topic,
+              floodlake.simulation.rain.v1, --partitions, "1", --replication-factor, "1",
+              --config, retention.ms=86400000]
+    networks: [lakehouse]
+
+  simulation-api:
+    <<: *simulation
+    entrypoint: [python, -m, uvicorn, flashflood_data.serving.live.simulation_api:app,
+                 --host, 0.0.0.0, --port, "8080"]
+    environment:
+      <<: *simulation-environment
+      LIVE_SIMULATION_OPERATOR_TOKEN: ${LIVE_SIMULATION_OPERATOR_TOKEN:-}
+      LIVE_TRINO_URL: http://trino:8080
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
+
+  simulation-worker:
+    <<: *simulation
+    entrypoint: [python, -m, flashflood_data.live.simulation_worker]
+    environment:
+      <<: *simulation-environment
+      LIVE_KAFKA_BOOTSTRAP: kafka:29092
+    depends_on:
+      simulation-redis:
+        condition: service_healthy
+      simulation-topic-init:
+        condition: service_completed_successfully
+
+  simulation-dispatch:
+    <<: *simulation
+    entrypoint: [python, -m, flashflood_data.live.simulation_dispatch]
+    environment:
+      <<: [*simulation-environment, *impact-reader]
+      LIVE_AIRFLOW_URL: http://airflow-api-server:8080
+      LIVE_AIRFLOW_USER: ${AIRFLOW_ADMIN_USERNAME:-admin}
+      LIVE_AIRFLOW_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-}
+
   grid-weather-collector:
     <<: *grid-live
     command: [collect]
@@ -327,21 +423,10 @@ services:
     mem_limit: ${GOLD_IMPACT_WORKER_MEMORY:-4g}
     entrypoint: [python, -m, flashflood_data.pipelines.gold_impact.worker]
     environment:
-      POLARIS_URI: http://polaris:8181/api/catalog
-      POLARIS_CATALOG: flood_lakehouse
-      POLARIS_CLIENT_ID: ${POLARIS_CLIENT_ID:?run make lakehouse-init}
-      POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET:?run make lakehouse-init}
-      FLASHFLOOD_PROJECT_ROOT: /opt/flashflood
-      PYTHONPATH: /opt/flashflood/src
-      NEO4J_URI: bolt://neo4j:7687
-      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run make lakehouse-init}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?run make lakehouse-init}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
-      AWS_REGION: us-east-1
+      <<: [*simulation-settings, *impact-reader]
+      FLASHFLOOD_IMPACT_CACHE_DIR: /opt/airflow/staging/gold-impact-cache
     volumes:
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:z
       - ./src:/opt/flashflood/src:ro,z
       - ./config:/opt/flashflood/config:ro,z
     depends_on:
@@ -627,16 +712,10 @@ services:
     entrypoint: [python, -m, flashflood_data.serving.routing.server]
     command: [--host, 0.0.0.0, --trino-url, http://trino:8080]
     environment:
-      FLASHFLOOD_PROJECT_ROOT: /opt/flashflood
-      PYTHONPATH: /opt/flashflood/src
-      POLARIS_URI: http://polaris:8181/api/catalog
-      POLARIS_CATALOG: flood_lakehouse
-      POLARIS_CLIENT_ID: ${POLARIS_CLIENT_ID:?run make lakehouse-init}
-      POLARIS_CLIENT_SECRET: ${POLARIS_CLIENT_SECRET:?run make lakehouse-init}
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run make lakehouse-init}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run make lakehouse-init}
+      <<: [*simulation-settings, *impact-reader]
+      FLASHFLOOD_IMPACT_CACHE_DIR: /opt/airflow/staging/gold-impact-cache
     volumes:
+      - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,z
       - ./src:/opt/flashflood/src:ro,z
       - ./config:/opt/flashflood/config:ro,z
     depends_on:
@@ -659,6 +738,7 @@ services:
       context: .
       dockerfile: infra/docker/serving/Dockerfile
     environment:
+      <<: *simulation-settings
       DASHBOARD_TRINO_URL: http://trino:8080
       DASHBOARD_ROUTING_URL: http://dashboard-routing:8099
       DASHBOARD_LIVE_TRIAL_ENABLED: ${DASHBOARD_LIVE_TRIAL_ENABLED:-false}
@@ -890,6 +970,7 @@ services:
 
 volumes:
   live_redis_data:
+  simulation_redis_data:
   kafka_data:
   cloudbeaver_workspace:
   neo4j_data:

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 
-import type { RunMode } from "./api/client";
+import { get, type RunMode } from "./api/client";
 import { BasinPanel } from "./features/basins/BasinPanel";
 import { ImpactExplorer, useExplanation } from "./features/basins/ImpactExplorer";
 import { Overview, Summary, priorities, type Metric, type PriorityFilter } from "./features/basins/Overview";
@@ -25,6 +25,7 @@ import {
   CircleHelp,
   Expand,
   History,
+  FlaskConical,
   LayoutDashboard,
   Map as MapIcon,
   Minimize,
@@ -46,6 +47,7 @@ import { SonLa } from "./features/basins/SonLa";
 import { usePlaces, type ReferenceKey, type Focus } from "./features/basins/geography";
 
 const params = new URLSearchParams(window.location.search);
+const SimulationPanel = lazy(() => import("./features/basins/SimulationPanel"));
 const BasinMap = lazy(() => import("./features/basins/BasinMap"));
 
 const defaultScope = import.meta.env.VITE_DASHBOARD_SCOPE_ID || "basins-2c75c47118ca1bb22cf92dbd";
@@ -88,6 +90,31 @@ function useCurrentMinute() {
 
 export default function App() {
   const now = useCurrentMinute();
+  const [capabilities, setCapabilities] = useState<{ enabled: boolean; gold_enabled: boolean }>();
+  const [simulate, setSimulate] = useState(params.get("mode") === "simulation");
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let delay = 3000;
+    async function checkSimulation() {
+      // Nginx also returns enabled=false while simulation-api is starting.
+      const flags = await get<{ enabled: boolean; gold_enabled: boolean }>(
+        "simulations/capabilities", {}, controller.signal,
+      ).catch(() => ({ enabled: false, gold_enabled: false }));
+      if (controller.signal.aborted) return;
+      setCapabilities(flags);
+      if (flags.enabled !== true) {
+        timer = window.setTimeout(checkSimulation, delay);
+        delay = Math.min(delay * 2, 60000);
+      }
+    }
+    void checkSimulation();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, []);
+  const simulation = simulate && capabilities?.enabled === true;
   const [mode, setMode] = useState<RunMode>(initialMode);
   const [pinnedRelease, setPinnedRelease] = useState(params.get("release") || "");
   const [slot, setSlot] = useState(params.get("target") || "");
@@ -101,7 +128,7 @@ export default function App() {
   const [workspace, setWorkspace] = useState<"overview" | "map" | "events" | "sonla" | "methods">(
     page === "events" || page === "sonla" || page === "methods" ? page : page ? "map" : "overview",
   );
-  const analytical = workspace === "map" || workspace === "overview";
+  const analytical = !simulate && (workspace === "map" || workspace === "overview");
   const [metric, setMetric] = useState<Metric>("priority");
   const [filter, setFilter] = useState<PriorityFilter>("ALL");
   const [overlays, setOverlays] = useState<string[]>(["river", "facility", "road"]);
@@ -190,6 +217,7 @@ export default function App() {
   }
 
   function changeMode(next: RunMode) {
+    setSimulate(false);
     if (next === mode) return;
     if (mode === "retrospective" && view && !timeline) {
       setPinnedRelease(view.release.release_id);
@@ -344,7 +372,7 @@ export default function App() {
             ? "Chưa tải được bản đồ."
             : "Đang đọc ranh giới và đánh giá…";
   return (
-    <div className={"app" + (wide ? " wide-nav" : "") + (full ? " full-map" : "")}>
+    <div className={"app" + (capabilities?.enabled ? " with-simulation" : "") + (wide ? " wide-nav" : "") + (full ? " full-map" : "")}>
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark">
@@ -360,7 +388,7 @@ export default function App() {
         </div>
         <nav className="modes" aria-label="Chế độ xem">
           <button
-            aria-pressed={isLive}
+            aria-pressed={!simulate && isLive}
             onClick={() => {
               changeMode("operational");
               if (workspace === "events") navigate("overview");
@@ -371,7 +399,7 @@ export default function App() {
             Trực tiếp
           </button>
           <button
-            aria-pressed={!isLive}
+            aria-pressed={!simulate && !isLive}
             onClick={() => {
               changeMode("retrospective");
               if (workspace === "events") navigate("overview");
@@ -381,6 +409,15 @@ export default function App() {
             <History />
             Phát lại lịch sử
           </button>
+          {capabilities?.enabled && (
+            <button aria-pressed={simulation} onClick={() => {
+              setSimulate(true);
+              fullScreen(false);
+            }}>
+              <FlaskConical />
+              Mô phỏng
+            </button>
+          )}
         </nav>
         <div className="release-info">
           <div className="release-time current-clock">
@@ -401,6 +438,15 @@ export default function App() {
           )}
         </div>
       </header>
+      {simulate ? (
+        <Suspense fallback={<main>Đang tải mô phỏng…</main>}>
+          {simulation ? <SimulationPanel scope={defaultScope} places={places}
+            gold={capabilities.gold_enabled === true} localTime={localTime} /> :
+            <main className="notice" role="status">{capabilities
+              ? "Mô phỏng đang tắt hoặc dịch vụ chưa sẵn sàng. Trang sẽ tự kiểm tra lại."
+              : "Đang kiểm tra dịch vụ mô phỏng…"}</main>}
+        </Suspense>
+      ) : <>
       <nav className="workspace-nav" aria-label="Màn hình dashboard">
         <button
           className="collapse"
@@ -858,6 +904,7 @@ export default function App() {
           </>
         )}
       </main>
+      </>}
       {help && (
         <dialog
           className="guide"

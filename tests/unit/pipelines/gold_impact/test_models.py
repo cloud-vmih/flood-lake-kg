@@ -34,3 +34,26 @@ def test_strict_policy_requires_both_flagged_levels_and_one_downstream_hop():
         ImpactConfig(avoid_levels=("PRIORITY_REVIEW",))
     with pytest.raises(ValidationError, match="single downstream hop"):
         ImpactConfig(downstream_max_hops=2)
+
+
+def test_modes_are_exclusive_and_manual_simulation_has_exact_keys():
+    from flashflood_data.pipelines.gold_impact.models import (
+        ImpactRequest,
+        SimulationImpactRequest,
+        check_mode,
+    )
+
+    check_mode("simulation", "sim-a")
+    for mode, identity in (("simulation", None), ("simulation", " "), ("other", None),
+                           ("operational", "sim-a"), ("retrospective", "sim-b")):
+        with pytest.raises(ValueError):
+            check_mode(mode, identity)
+    request = {"run_mode": "simulation", "simulation_id": "sim-" + "a"*32, "sequence": 2,
+                   "revision": "e"*64, "target_time": "2027-12-01T00:00:00Z",
+                   "as_of_time": "2026-12-01T00:00:00Z", "assessment_set_id": "assessment-set-" + "f"*64,
+                   "graph_version": "graph-1"}
+    assert SimulationImpactRequest(**request).target_time.year == 2027
+    with pytest.raises(ValueError):
+        ImpactRequest(**request)
+    with pytest.raises(ValueError):
+        SimulationImpactRequest(**request, road_status_time=request["target_time"])

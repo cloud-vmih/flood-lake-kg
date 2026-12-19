@@ -331,6 +331,7 @@ Rule/threshold nằm trong code/config có version; bảng này lưu **kết qu�
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
 | `release_id`, `fact_digest` | string ! PK, string ! | ID và hash SHA-256 từ facts có hiệu lực, phạm vi, target, phiên bản và policy. Các mốc chọn được cùng tập facts có thể dùng lại release. Giờ chạy scheduler và giờ publish nằm ngoài hash. |
+| `simulation_id` | string ? | Bắt buộc với `run_mode=simulation`, null ở các chế độ khác. Thứ tự generation, mã release và quyền đọc tách theo phiên. Các bảng tác động liên kết qua `release_id`. |
 | `scope_id`, `run_mode`, `product_view`, `generation` | string !, string !, string !, long ! | Context công bố và số thứ tự tăng trong context. `run_mode` theo assessment. Contract release chính thức dùng `CURRENT` và dành `PROJECTED` cho nhánh dự phóng. |
 | `target_times` | list<timestamp> ! | Tập mốc UTC được công bố. Mỗi `target_time` của bảng con phải thuộc tập này. |
 | `as_of_time`, `road_status_time`, `published_at`, `freshness_deadline` | timestamp ! | Mốc biết dữ liệu, mốc hiệu lực dùng để chọn báo cáo đường, giờ phát hành và hạn độ mới của release. |
@@ -1568,6 +1569,13 @@ từ archive PDIR.
 
 ### `gold.basin_flood_assessment` — một dòng / `assessment_id`
 
+[Mô phỏng Live](../runbooks/live_simulation.vi.md) chỉ lưu mốc được chọn. Mỗi mốc
+ghi CURRENT 3h cho cả 179 lưu vực, với `calibration_status=experimental`.
+Mưa 1/3/6h, mưa dư, phiên bản ngưỡng giả định, giờ và căn cứ nằm trong
+`source_refs.classification`. Các khóa ngưỡng hiệu chỉnh để null. Nhánh
+này không phát sự kiện vận hành. Khi đọc dữ liệu thật cần lọc đúng `run_mode`
+và ghim các bảng tác động theo release đã công bố của cùng chế độ.
+
 Lưu kết quả SCS–CN theo basin, thời điểm, cửa sổ và revision. Dùng cùng
 `assessment_set_id` cho bản đồ, KPI và thứ hạng để giữ đồng nhất scope,
 mốc đánh giá và cấu hình. ID xác định từ basin/version, scope, chế độ, loại
@@ -1593,7 +1601,8 @@ policy vẫn theo release. PROJECTED từ IFS và OpenWeather tạm thời có c
 | --- | --- | --- |
 | `assessment_id`, `assessment_set_id` | string ! | Khóa dòng và ID tập kết quả công bố. |
 | `basin_id`, `basin_version`, `spatial_scope_id` | string ! | Basin, phiên bản geometry và phạm vi xếp hạng. |
-| `assessment_type`, `run_mode` | string ! | CURRENT/PROJECTED và chế độ retrospective, operational hoặc operational replay. |
+| `assessment_type`, `run_mode` | string ! | CURRENT/PROJECTED và chế độ retrospective, operational, operational replay hoặc simulation. |
+| `simulation_id` | string ? | Mã phiên do máy chủ cấp, bắt buộc ở chế độ simulation và null ở chế độ khác. Phiên và revision cùng tham gia định danh tập đánh giá. |
 | `as_of_time`, `target_time`, `window_start`, `window_end` | timestamp ! | Mốc giới hạn thông tin và cửa sổ `[start,end)`. Target là cuối cửa sổ. |
 | `window_hours`, `forecast_lead_minutes` | int !, int ? | Độ dài cửa sổ và khoảng dự phóng từ as-of. |
 | `observation_cutoff` | timestamp ? | Cuối chuỗi mưa vệ tinh liên tục được chọn. |

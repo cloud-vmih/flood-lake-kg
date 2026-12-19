@@ -14,7 +14,7 @@ from pyiceberg.expressions import And, EqualTo, In
 
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.core.paths import ProjectPaths
-from flashflood_data.pipelines.gold_impact.accessibility import build_accessibility
+from flashflood_data.pipelines.gold_impact.accessibility import build_accessibility, prepare_network
 from flashflood_data.pipelines.gold_impact.artifacts import (
     ImpactArtifacts,
     read_gzip_document,
@@ -39,6 +39,7 @@ from flashflood_data.pipelines.gold_impact.models import (
     ImpactRequest,
     ReleaseInputs,
     ReleaseManifest,
+    SimulationImpactRequest,
     load_impact_config,
 )
 from flashflood_data.pipelines.gold_impact.publish import ImpactPublisher
@@ -96,13 +97,14 @@ class ImpactRuntime:
         self.artifacts = ImpactArtifacts(store)
         self.config = config
         self.checkpoints = checkpoints
+        self.routing_cache = None
 
-    def plan(self, request: ImpactRequest, *, skip_published: bool):
+    def plan(self, request: ImpactRequest | SimulationImpactRequest, *, skip_published: bool):
         selected = self.inputs.plan(request)
         if selected is None:
             return None
         plan = ReleaseInputs.model_validate(selected)
-        if skip_published and self.publisher.get_release(plan.release_id) is not None:
+        if skip_published and self.publisher.get_release(plan.release_id, simulation_id=plan.simulation_id) is not None:
             return None
         return self.artifacts.write(plan.release_id, "plan", {
             **plan.model_dump(mode="json"), "impact_config": self.config.fact_config(),
@@ -111,13 +113,20 @@ class ImpactRuntime:
     def _read_plan(self, reference):
         document = self.artifacts.read(reference, "plan")
         plan = ReleaseInputs.model_validate(document)
+        if plan.simulation_id:
+            from flashflood_data.live.simulation_dispatch import gold_enabled
+
+            if not gold_enabled():
+                raise ValueError("Gold simulation is disabled")
+            if not self.inputs.repository.get(plan.graph_version, ready=True):
+                raise ValueError("Pinned Gold Impact graph is no longer READY")
         if plan.release_id != reference["release_id"]:
             raise ValueError("Gold Impact plan does not match its release")
         return plan, document
 
     def compute(self, plan_ref):
         plan, document = self._read_plan(plan_ref)
-        if self.publisher.get_release(plan.release_id) is not None:
+        if self.publisher.get_release(plan.release_id, simulation_id=plan.simulation_id) is not None:
             return {"plan": plan_ref, "existing": True}
         computed = self._computed_artifact(plan_ref, plan, document)
         return {"plan": plan_ref, "computed": computed}
@@ -176,6 +185,59 @@ class ImpactRuntime:
                 _LOG.warning("impact_road_context_cache_not_saved graph_version=%s", plan.graph_version)
         return rows
 
+    def exposure_context(self, graph, document, doc_pins, basin_version, road_version):
+        read = self.inputs.read
+        gaps = json.loads(graph["coverage_summary"]).get("coverage_gaps", {})
+        source_coverage = {
+            "facility": {"silver.dim_facility", "silver.facility_basin"} <= doc_pins.keys()
+            and not gaps.get("missing_endpoint_located_in"),
+            "crossing": CROSSINGS in doc_pins and not gaps.get("missing_endpoint_on_road"),
+            "road": "silver.road_basin" in doc_pins
+            and not (gaps.get("road_missing_basin_mapping") or gaps.get("missing_endpoint_intersects")),
+        }
+        road_filter = EqualTo("road_version", road_version)
+        basin_filter = EqualTo("basin_version", basin_version)
+        basin_shapes = _geometry_by_id(read(document, BASINS, row_filter=basin_filter,
+            selected_fields=("basin_id", "geometry_wkb", "crs")), "basin_id")
+        crossing_filter = And(road_filter, EqualTo("river_version", document["river_version"]))
+        crossing_shapes = _geometry_by_id(read(document, CROSSINGS, row_filter=crossing_filter,
+            selected_fields=("crossing_id", "geometry_wkb", "crs")), "crossing_id")
+        population = []
+        if POPULATION in doc_pins:
+            population = read(document, POPULATION, row_filter=And(
+                basin_filter, EqualTo("population_version", document["population_version"]),
+                EqualTo("build_signature", document["population_build_signature"]),
+            ))
+        return basin_shapes, crossing_shapes, population, source_coverage
+
+    def basin_impacts(self, context, policy, graph_version, basin_version, target_rows, doc_pins,
+                      *, release_id=None):
+        basin_shapes, crossing_shapes, population, source_coverage = context
+        basin_ids = sorted(row["basin_id"] for row in target_rows)
+        target = target_rows[0]["target_time"]
+        kg = self.inputs.repository
+        flagged = sorted(row["basin_id"] for row in target_rows
+                         if classify_assessment(row) == "POTENTIAL_EXPOSURE")
+        downstream_review = sorted(row["basin_id"] for row in target_rows
+                                   if row["priority_level"] == "PRIORITY_REVIEW")
+        related = _batched_query(
+            lambda keys: kg.related_entities(graph_version, keys),
+            flagged, self.config.kg_batch_size,
+        )
+        downstream = _batched_query(
+            lambda keys: kg.downstream_entities(
+                graph_version, keys, policy.downstream_max_hops,
+            ),
+            downstream_review, self.config.kg_batch_size,
+        )
+        return build_basin_impacts(
+            release_id=release_id, target_time=target, basin_version=basin_version,
+            basin_ids=basin_ids, assessments=target_rows, related=related, downstream=downstream,
+            population=population, graph_version=graph_version, input_snapshots=doc_pins,
+            method_version=policy.method_version, basin_geometries=basin_shapes,
+            crossing_geometries=crossing_shapes, source_coverage=source_coverage,
+        )
+
     def calculate(self, plan, document):
         policy = ImpactConfig.model_validate(document["impact_config"])
         if policy.routing_policy_id != plan.routing_policy_id:
@@ -186,30 +248,20 @@ class ImpactRuntime:
         if graph is None:
             raise ValueError("Pinned Gold Impact graph is no longer READY")
         doc_pins = {ref.table_name: ref.iceberg_snapshot_id for ref in plan.input_snapshot_refs}
-        gaps = json.loads(graph["coverage_summary"]).get("coverage_gaps", {})
-        source_coverage = {
-            "facility": {"silver.dim_facility", "silver.facility_basin"} <= doc_pins.keys()
-            and not gaps.get("missing_endpoint_located_in"),
-            "crossing": CROSSINGS in doc_pins and not gaps.get("missing_endpoint_on_road"),
-            "road": "silver.road_basin" in doc_pins
-            and not (gaps.get("road_missing_basin_mapping") or gaps.get("missing_endpoint_intersects")),
-        }
         road_filter = EqualTo("road_version", plan.road_version)
-        basin_filter = EqualTo("basin_version", plan.basin_version)
+        simulation = document if plan.simulation_id else None
+        fields = (*DECISION_FIELDS, "run_mode", "simulation_id") if simulation else DECISION_FIELDS
         assessment = [
             current_assessment(
                 row, allow_experimental_routing=policy.routing_policy_id == EXPERIMENTAL_BASIN_EXCLUSION,
+                simulation=simulation,
             )
             for row in read(document, ASSESSMENT, row_filter=In(
                 "assessment_set_id", plan.assessment_set_ids,
-            ), selected_fields=DECISION_FIELDS)
+            ), selected_fields=fields)
         ]
         basin_ids = sorted({key[1] for key in plan.expected_basin_keys})
-        basin_shapes = _geometry_by_id(read(document, BASINS, row_filter=basin_filter,
-            selected_fields=("basin_id", "geometry_wkb", "crs")), "basin_id")
-        crossing_filter = And(road_filter, EqualTo("river_version", document["river_version"]))
-        crossing_shapes = _geometry_by_id(read(document, CROSSINGS, row_filter=crossing_filter,
-            selected_fields=("crossing_id", "geometry_wkb", "crs")), "crossing_id")
+        context = self.exposure_context(graph, document, doc_pins, plan.basin_version, plan.road_version)
         road_rows = read(document, ROAD, row_filter=road_filter, selected_fields=(
             "road_edge_id", "from_node_id", "to_node_id", "length_m", "oneway",
         ))
@@ -221,12 +273,6 @@ class ImpactRuntime:
         road_ids = sorted(row["road_edge_id"] for row in road_rows)
         with _timed_phase(plan.release_id, "kg_road_context"):
             road_context = self._road_context(plan, doc_pins[ROAD], road_ids)
-        population = []
-        if POPULATION in doc_pins:
-            population = read(document, POPULATION, row_filter=And(
-                basin_filter, EqualTo("population_version", document["population_version"]),
-                EqualTo("build_signature", document["population_build_signature"]),
-            ))
         evidence = []
         if document.get("evidence_ids"):
             evidence = read(document, ROAD_STATUS, row_filter=And(
@@ -247,37 +293,31 @@ class ImpactRuntime:
                 or any(row["basin_version"] != plan.basin_version for row in target_rows)
             ):
                 raise ValueError("Pinned Gold assessment does not cover the release basin scope")
-            flagged = sorted(row["basin_id"] for row in target_rows
-                             if classify_assessment(row) == "POTENTIAL_EXPOSURE")
-            downstream_review = sorted(row["basin_id"] for row in target_rows
-                                       if row["priority_level"] == "PRIORITY_REVIEW")
-            related = _batched_query(
-                lambda keys: kg.related_entities(plan.graph_version, keys),
-                flagged, self.config.kg_batch_size,
-            )
-            downstream = _batched_query(
-                lambda keys: kg.downstream_entities(
-                    plan.graph_version, keys, policy.downstream_max_hops,
-                ),
-                downstream_review, self.config.kg_batch_size,
-            )
-            outputs[BASIN_IMPACT].extend(build_basin_impacts(
-                release_id=plan.release_id, target_time=target, basin_version=plan.basin_version,
-                basin_ids=basin_ids, assessments=target_rows, related=related, downstream=downstream,
-                population=population, graph_version=plan.graph_version, input_snapshots=doc_pins,
-                method_version=policy.method_version, basin_geometries=basin_shapes,
-                crossing_geometries=crossing_shapes, source_coverage=source_coverage,
+            outputs[BASIN_IMPACT].extend(self.basin_impacts(
+                context, policy, plan.graph_version, plan.basin_version, target_rows, doc_pins,
+                release_id=plan.release_id,
             ))
-            del related, downstream
             for vehicle in policy.vehicle_profile_ids:
-                profiles = read(document, PROFILE, row_filter=And(
-                    road_filter, EqualTo("routing_profile_version", plan.routing_profile_version),
-                    EqualTo("vehicle_profile_id", vehicle),
-                ), selected_fields=("road_edge_id", "direction", "access_status",
-                                    "base_travel_time_s", "adjusted_travel_time_s"))
-                if not profiles:
-                    raise ValueError(f"Pinned Gold Impact road profile has no rows for {vehicle}")
-                roads = tuple(make_roads(road_rows, profiles))
+                def load_roads(vehicle=vehicle):
+                    profiles = read(document, PROFILE, row_filter=And(
+                        road_filter, EqualTo("routing_profile_version", plan.routing_profile_version),
+                        EqualTo("vehicle_profile_id", vehicle),
+                    ), selected_fields=("road_edge_id", "direction", "access_status",
+                                        "base_travel_time_s", "adjusted_travel_time_s"))
+                    if not profiles:
+                        raise ValueError(f"Pinned Gold Impact road profile has no rows for {vehicle}")
+                    return tuple(make_roads(road_rows, profiles))
+                prepared = None
+                if self.routing_cache is not None:
+                    cache_key = (
+                        plan.graph_version, plan.road_version, plan.routing_profile_version,
+                        plan.access_build_version, vehicle, tuple(policy.destination_groups),
+                        policy.comparison_metric, doc_pins[ROAD], doc_pins[PROFILE], doc_pins[ACCESS],
+                    )
+                    prepared = self.routing_cache.get(cache_key, lambda: prepare_network(
+                        load_roads(), access_rows, policy.destination_groups,
+                    ))
+                roads = prepared.roads if prepared else load_roads()
                 selected = select_road_evidence(
                     evidence, road_version=plan.road_version, vehicle_profile_id=vehicle,
                     as_of=plan.as_of_time, road_status_time=plan.road_status_time,
@@ -292,12 +332,12 @@ class ImpactRuntime:
                     )
                 if len(plan.target_times) == len(policy.vehicle_profile_ids) == 1:
                     # The pinned Neo4j context is no longer needed while routing allocates its graph.
-                    del road_context, road_rows, profiles
+                    del road_context, road_rows
                 outputs[ROAD_IMPACT].extend(impact.rows)
                 with _timed_phase(plan.release_id, "accessibility"):
                     outputs[ACCESSIBILITY].extend(build_accessibility(
                         release_id=plan.release_id, target_time=target, vehicle_profile_id=vehicle,
-                        roads=roads, access_rows=access_rows, impact=impact,
+                        roads=roads, access_rows=access_rows, impact=impact, prepared=prepared,
                         destination_groups=policy.destination_groups,
                         comparison_metric=policy.comparison_metric,
                         access_build_version=plan.access_build_version, input_snapshots=doc_pins,
@@ -312,7 +352,7 @@ class ImpactRuntime:
     def commit(self, result, *, orchestrator_run_id):
         plan_ref = result["plan"]
         plan, document = self._read_plan(plan_ref)
-        if self.publisher.get_release(plan.release_id) is not None:
+        if self.publisher.get_release(plan.release_id, simulation_id=plan.simulation_id) is not None:
             return {"plan": plan_ref, "existing": True}
         computed = self.artifacts.read(result["computed"], "computed")
         if computed["plan_sha256"] != plan_ref["sha256"]:
@@ -325,7 +365,7 @@ class ImpactRuntime:
 
     def publish(self, result):
         plan, document = self._read_plan(result["plan"])
-        manifest = self.publisher.get_release(plan.release_id)
+        manifest = self.publisher.get_release(plan.release_id, simulation_id=plan.simulation_id)
         if manifest is None:
             manifest = self.publisher.publish_release(document, result["receipt"])
         return ReleaseManifest.model_validate(manifest).model_dump(mode="json")
