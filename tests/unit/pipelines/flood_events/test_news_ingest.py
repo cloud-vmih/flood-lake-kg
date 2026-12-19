@@ -3,6 +3,7 @@
 import hashlib
 import subprocess
 import sys
+from pathlib import Path
 
 import pyarrow as pa
 import pytest
@@ -74,3 +75,40 @@ def test_raw_identity_is_stable_across_parser_versions_and_changes_with_response
 def test_invalid_full_text_blocks_news_bronze(updates):
     with pytest.raises(ValueError):
         bronze_row({**record(), **updates}, object_id="a" * 64, run_id="test")
+
+
+def test_archive_date_resolves_news_after_village_without_changing_raw_identity(tmp_path):
+    from unittest.mock import Mock
+
+    from flashflood_data.news.archive import archive_article, verified_article
+    from flashflood_data.news.fetcher import FetchResult
+    from flashflood_data.pipelines.flood_events.extractors.rules import RuleMentionExtractor
+    from flashflood_data.pipelines.flood_events.gazetteer import resolve_mention
+
+    text = "Tối 1/8, lũ xảy ra tại bản Chèo Bau, xã Gia Phù, tỉnh Sơn La."
+    html = (
+        '<meta property="article:published_time" content="2026-08-02T09:00:00+07:00">'
+        + "<article>"
+        + text
+        + " Người dân đã khắc phục hậu quả." * 8
+        + "</article>"
+    )
+    url = "https://bao.example/son-la"
+    client = Mock()
+    client.get.return_value = FetchResult(ok=True, html=html, body=html.encode(), final_url=url)
+    path = Path(archive_article(url, directory=tmp_path, fetcher=client)["path"])
+    article = verified_article(path, reextract=True)
+    assert article_identity(article) == article_identity(verified_article(path))
+    row = bronze_row(article, object_id=article_identity(article)[1], run_id="test")
+    assert row["published_at"].isoformat() == "2026-08-02T02:00:00+00:00"
+    doc = normalize_source_document({**row, "document_type": "news"})
+    mention = RuleMentionExtractor().extract(doc)[0]
+    assert mention["evidence_text"] == text
+    admin = {
+        "admin_id": "gia-phu",
+        "aliases": ["Xã Gia Phù"],
+        "valid_from": "2025-07-01T00:00:00+07:00",
+    }
+    resolved = resolve_mention(mention, [admin], 1)
+    assert resolved["admin_id"] == "gia-phu" and resolved["review_status"] == "accepted"
+    assert resolved["start_time"].isoformat() == "2026-07-31T17:00:00+00:00"
