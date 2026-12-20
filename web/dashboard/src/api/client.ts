@@ -13,6 +13,7 @@ export interface Release {
   published_at: string;
   freshness_deadline: string;
   basin_version: string;
+  graph_version?: string;
 }
 
 export type Discovery = { status: "NO_DATA"; release: null } | { status: ReleaseStatus; release: Release };
@@ -137,8 +138,10 @@ export interface RoutePath {
   geometry: MultiLineString;
   length_m: number;
   travel_time_s: number | null;
-  warning_distance_m?: number;
-  priority_review_distance_m?: number;
+  warning_distance_m?: number | null;
+  priority_review_distance_m?: number | null;
+  exposure_status?: "MEASURED" | "UNKNOWN";
+  exposure_reason?: string | null;
   basin_evidence?: { basin_id: string; priority: string; road_edge_ids: string[] }[];
   ordered_edge_refs?: { edge_id: string }[];
   steep_reduction_m?: number;
@@ -259,7 +262,7 @@ export interface BasinExplanation extends ReleaseTarget {
     status: "OK" | "UNAVAILABLE";
     graph_version: string;
     rows: Array<{
-      root: { id: string; key: string };
+      root: { id: string; key: string; kind?: string };
       node: { id: string; key: string; label: string; kind: string };
       depth: number;
       edges: Array<{ id: string; evidence_id: string; label: string; source: string; target: string }>;

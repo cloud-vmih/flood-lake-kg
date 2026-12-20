@@ -395,6 +395,34 @@ main {
   overscroll-behavior: contain;
   position: relative;
 }
+.workspace-views {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.workspace-views button {
+  min-height: 36px;
+  border-radius: 7px;
+  padding: 4px 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.workspace-views button[aria-pressed="true"],
+.workspace-views button:hover {
+  background: var(--surface);
+  color: #edf5ff;
+}
+.workspace-reference {
+  padding: 8px 12px;
+  color: var(--muted);
+}
 .point-forecast {
   display: grid;
   gap: 9px;
@@ -1641,3 +1669,126 @@ footer select {
 .route-candidate-pin.facility { background: #ffd487; z-index: 1; }
 .route-candidate-pin.focused { z-index: 4; outline: 2px solid #f3f7fc; }
 .route-candidate-pin:focus-visible { outline: 2px solid #fff; }
+
+.timeline-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+.timeline-track.all-hours {
+  min-width: 530px;
+  height: 63px;
+}
+.timeline-track.all-hours .tick {
+  font-size: 13px;
+}
+.tick.midnight small {
+  display: block;
+  color: var(--accent);
+  font-size: 10px;
+}
+.legend {
+  font-size: 15px;
+}
+.legend i {
+  width: 16px;
+  height: 16px;
+}
+@media (max-width: 1100px) {
+  .timeline-scroll {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+.priority-trend {
+  display: flex;
+  overflow-x: auto;
+  gap: 4px;
+}
+.priority-trend button {
+  flex: 1;
+  min-width: 42px;
+  padding-inline: 4px;
+}
+.priority-bars {
+  height: 64px;
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-start;
+  width: 100%;
+}
+.priority-bars i {
+  display: block;
+  width: 100%;
+}
+
+@page {
+  size: A4 landscape;
+  margin: 9mm;
+}
+@media print {
+  body {
+    min-width: 0;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .app, .app.wide-nav {
+    display: block;
+    height: auto;
+  }
+  .workspace-nav,
+  .workspace-views,
+  .map-tools,
+  .theme-tabs,
+  .basemap-controls,
+  .map-panel .maximize,
+  .maplibregl-ctrl-top-right,
+  .timeline-buttons,
+  .timeline > select,
+  .timeline-track input,
+  .release-info .retry {
+    display: none !important;
+  }
+  .app main {
+    display: block;
+    overflow: visible;
+  }
+  .topbar {
+    min-height: 0;
+    padding: 6px 10px;
+  }
+  .kpi-grid {
+    margin: 8px 0;
+  }
+  .kpi-grid button {
+    padding: 6px 9px;
+  }
+  .workspace,
+  .full-map .workspace {
+    display: block;
+  }
+  .workspace-sidebar {
+    display: none;
+  }
+  .map-panel {
+    height: 120mm;
+    break-inside: avoid;
+  }
+  .map-stage {
+    height: auto;
+    min-height: 0;
+    flex: 1;
+  }
+  .timeline {
+    display: flex;
+    margin-top: 6px;
+    break-inside: avoid;
+  }
+  .timeline-track.all-hours {
+    min-width: 0;
+    margin-inline: 14px;
+  }
+  .timeline .tick {
+    top: 14px;
+  }
+}

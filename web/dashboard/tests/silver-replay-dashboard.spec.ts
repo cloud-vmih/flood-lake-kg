@@ -81,3 +81,89 @@ test("Replay chart keeps selected basin and removes assessment at a missing slot
   await expect(dropdown).toHaveValue(basin);
   await expect(page.getByText("Tác động tiềm năng")).toHaveCount(0);
 });
+
+test("the 12-hour Replay shows every label and keeps midnight gaps selectable", async ({ page }) => {
+  const clock = Date.parse("2025-07-26T12:00:00Z");
+  const run = {
+    replay_run_id: "replay-12h", spatial_scope_id: scope, event_revision: 1, flood_event_id: "event",
+    timeline_start: new Date(clock).toISOString(), timeline_end: new Date(clock + 12 * 3600000).toISOString(),
+  };
+  const slots = Array.from({ length: 12 }, (_, slot_index) => ({
+    slot_index, slot_time: new Date(clock + slot_index * 3600000).toISOString(),
+    data_status: "NO_DATA", release_refs: [], counts: null,
+  }));
+  await page.route("**/api/v1/replays?*", route => route.fulfill({ json: { runs: [run] } }));
+  await page.route("**/api/v1/replays/replay-12h/slots", route => route.fulfill({ json: { run, slots } }));
+  await page.route("**/api/v1/replays/replay-12h/priority-trend", route =>
+    route.fulfill({ json: { replay_run_id: run.replay_run_id, slots } }));
+  await page.goto("/?replay=replay-12h");
+  const timeline = page.getByRole("region", { name: "Timeline phát lại" });
+  await expect(timeline.getByRole("button", { name: /^Tới/ })).toHaveCount(12);
+  for (const tick of await timeline.getByRole("button", { name: /^Tới/ }).all()) {
+    await expect(tick).toHaveText(/^\d\d:\d\d/);
+  }
+  await timeline.getByRole("button", { name: /Tới 00:00.*Thiếu dữ liệu/ }).click();
+  await expect(timeline.getByRole("slider", { name: "Tua timeline" })).toHaveValue("5");
+});
+
+test("trial map and KPI filter use one data revision without a Gold release", async ({ page }) => {
+  const other = "4120068010";
+  const trialBase = {
+    ...base,
+    features: [
+      { ...feature, properties: { ...feature.properties, priority_level: "NOT_FLAGGED", data_status: "OK" } },
+      { ...feature, id: other, properties: { ...feature.properties, basin_id: other, priority_level: "PRIORITY_REVIEW", data_status: "OK" } },
+    ],
+  };
+  await page.route("**/api/v1/impact/releases/latest?*", route =>
+    route.fulfill({ json: { status: "NO_DATA", release: null } }));
+  await page.route("**/api/v1/map/layers/basins/base?*", route => route.fulfill({ json: trialBase }));
+  await page.route("**/api/v1/live/threshold-map?*", route => {
+    const target_time = new URL(route.request().url()).searchParams.get("demo_target");
+    return route.fulfill({ json: {
+      status: "EXPERIMENTAL", publication: "DEMO", scope_id: scope, basin_version: version,
+      target_time, threshold_version: "trial", revision: "rev-1",
+      levels: { [basin]: "PRIORITY_REVIEW", [other]: "NO_DATA" },
+    } });
+  });
+  await page.route("**/api/v1/live/grid?*", route => route.fulfill({ json: { basin_ids: [], sources: [] } }));
+  await page.goto("/?mode=live&threshold_demo=2025-07");
+  await expect(page.getByRole("group", { name: "Chú giải bản đồ" }).or(page.locator(".legend")).first())
+    .toContainText(/Ưu tiên rà soát\s*1/);
+  const kpi = page.getByRole("region", { name: "Lọc theo mức ưu tiên" });
+  await kpi.getByRole("button", { name: /Ưu tiên rà soát/ }).click();
+  await expect(page.locator(".rank-list").getByRole("button")).toHaveCount(1);
+  await expect(page.locator(".rank-list")).toContainText(basin);
+  await expect(page.locator(".rank-list")).not.toContainText(other);
+});
+
+test("a delayed Live trial response cannot replace the selected demo hour", async ({ page }) => {
+  let finishOld: () => void = () => undefined;
+  const oldResponse = new Promise<void>(resolve => { finishOld = resolve; });
+  let requests = 0;
+  await page.route("**/api/v1/impact/releases/latest?*", route =>
+    route.fulfill({ json: { status: "NO_DATA", release: null } }));
+  await page.route("**/api/v1/map/layers/basins/base?*", route => route.fulfill({ json: base }));
+  await page.route("**/api/v1/live/grid?*", route => route.fulfill({ json: { basin_ids: [], sources: [] } }));
+  await page.route("**/api/v1/live/threshold-map?*", async route => {
+    const target_time = new URL(route.request().url()).searchParams.get("demo_target");
+    const old = ++requests === 1;
+    if (old) await oldResponse;
+    await route.fulfill({ json: {
+      status: "EXPERIMENTAL", publication: "DEMO", scope_id: scope, basin_version: version,
+      target_time, threshold_version: "trial", revision: old ? "old" : "current",
+      levels: { [basin]: old ? "PRIORITY_REVIEW" : "MONITOR" },
+    } }).catch((error) => { if (!old) throw error; });
+  });
+  await page.goto("/?mode=live&threshold_demo=2025-07");
+  try {
+    await expect.poll(() => requests).toBe(1);
+    await page.getByRole("combobox", { name: "Mốc mô phỏng ngưỡng Live" }).selectOption("21");
+    await expect(page.locator(".legend")).toContainText(/Theo dõi\s*1/);
+  } finally {
+    finishOld();
+  }
+  const kpi = page.getByRole("region", { name: "Lọc theo mức ưu tiên" });
+  await expect(kpi.getByRole("button", { name: /Theo dõi\s*1/ })).toBeVisible();
+  await expect(page.locator(".legend")).not.toContainText(/Ưu tiên rà soát\s*1/);
+});

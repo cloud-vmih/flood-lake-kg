@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 const target = "2025-07-26T19:00:00Z";
 const scope = "basins-2c75c47118ca1bb22cf92dbd";
 const basin = "4120068000";
-test("GIS workspace fits laptop, keeps timeline accessible and opens a basin from search", async ({ page }) => {
+test("GIS workspace fits laptop, keeps timeline accessible and opens a basin from search", async ({ page }, info) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   const run = { replay_run_id: "gis", spatial_scope_id: scope, timeline_start: target };
   await page.route("**/api/v1/replays?*", (route) => route.fulfill({ json: { runs: [run] } }));
@@ -83,10 +83,29 @@ test("GIS workspace fits laptop, keeps timeline accessible and opens a basin fro
   await search.press("Enter");
   await expect(page.getByRole("combobox", { name: "Chọn lưu vực" })).toHaveValue(basin);
   await expect(page.getByRole("heading", { name: "Lưu vực " + basin })).toBeVisible();
+  const views = page.getByRole("group", { name: "Góc nhìn nghiệp vụ" });
+  await views.getByRole("button", { name: "Điều phối di chuyển" }).click();
+  await expect(page.getByRole("region", { name: "Định tuyến theo mốc hiện tại" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Chọn lưu vực" })).toHaveValue(basin);
+  await expect(page.getByRole("button", { name: /Tới 02:00/ })).toHaveAttribute("aria-pressed", "true");
+  await views.getByRole("button", { name: "Theo dõi địa bàn" }).click();
+  await expect(page.getByRole("combobox", { name: "Chọn lưu vực" })).toHaveValue(basin);
+  await expect(page.getByRole("button", { name: /Tới 02:00/ })).toHaveAttribute("aria-pressed", "true");
   await search.fill("moc chau");
   await expect(page.getByRole("button", { name: /Mộc Châu/ }).first()).toBeVisible();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Về toàn vùng" }).click();
+  await page.getByRole("button", { name: "Phóng to bản đồ" }).click();
+  await expect(views).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(views).toBeVisible();
+  await page.emulateMedia({ media: "print" });
+  await expect(views).toBeHidden();
+  await expect(page.getByRole("region", { name: "Bản đồ lưu vực" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Timeline phát lại" })).toBeVisible();
+  if (process.env.DASHBOARD_VERIFY_PDF)
+    await page.pdf({ path: info.outputPath("gis-a4.pdf"), preferCSSPageSize: true, printBackground: true });
+  await page.emulateMedia({ media: "screen" });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

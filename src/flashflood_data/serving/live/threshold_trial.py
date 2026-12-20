@@ -200,6 +200,10 @@ async def threshold_map(request: Request, response: Response, scope_id: Identifi
         )},
         "reference_set_id": trial.get("reference_set_id"),
         "levels": levels,
+        "signals": {
+            basin: {key: values[key] for key in ("rainfall", "excess", "rainfall_excess_policy") if key in values}
+            for basin, values in trial["basins"].items()
+        },
     }
 
 

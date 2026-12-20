@@ -30,7 +30,7 @@ from flashflood_data.pipelines.gold_road_accessibility.runtime import (
     point_ref,
 )
 from flashflood_data.pipelines.silver_road_access_points.reader import pinned_rows
-from flashflood_data.serving.routing.exposure import basin_exposure
+from flashflood_data.serving.routing.exposure import basin_exposure, route_exposure
 from flashflood_data.serving.routing.graph import AccessPoint, Network, project_geometry
 from flashflood_data.serving.routing.pins import PinIndex
 from flashflood_data.serving.routing.terrain import RoadTerrain, elevation_samples, less_steep_route
@@ -344,7 +344,7 @@ class ReleaseRoadService:
             assessment_pin is None or basin_pin is None
             or policy not in {EXPERIMENTAL_BASIN_EXCLUSION, STRICT_BASIN_EXCLUSION}
         ):
-            return {}
+            return None
 
         simulation = None
         fields = DECISION_FIELDS
@@ -361,10 +361,10 @@ class ReleaseRoadService:
             result = current_assessment(row, simulation=simulation, allow_experimental_routing=policy == EXPERIMENTAL_BASIN_EXCLUSION)
             if result["routing_ready"] and result["priority_level"] in {"MONITOR", "PRIORITY_REVIEW"}:
                 flagged[result["basin_id"]] = result["priority_level"]
-        if not flagged or len({row["basin_id"] for row in decisions}) != len(decisions):
-            return {}
-
-        return self.warning_geometries(manifest, flagged)
+        if not decisions or len({row["basin_id"] for row in decisions}) != len(decisions):
+            return None
+        shapes = self.warning_geometries(manifest, flagged)
+        return shapes if shapes.keys() == flagged.keys() else None
 
     def warning_geometries(self, manifest, flagged):
         if not flagged:
@@ -397,11 +397,13 @@ class ReleaseRoadService:
         }
         basins = geometries
         if basins is None:
-            basins = self._warning_basins(manifest["release_id"], target) if candidates else {}
+            refs = manifest.get("input_snapshot_refs")
+            if refs and _snapshot(refs, ASSESSMENT, optional=True) and _snapshot(refs, BASINS, optional=True):
+                basins = self._warning_basins(manifest["release_id"], target)
         warnings = {
             key: tuple(sorted(affected))
             for key, basin_ids in candidates.items()
-            if (affected := basins.keys() & set(basin_ids))
+            if basins is not None and (affected := basins.keys() & set(basin_ids))
         }
         return warnings, basins
 
@@ -531,14 +533,14 @@ class ReleaseRoadService:
                 excluded = (longest["edge_id"], longest["direction"])
                 detour = network.route(start, end, closed=closed | {excluded}, **detour_options)
         samples = terrain.samples((baseline, main, alternative, detour))
+        measure_exposure = route_exposure(network.roads, basins, states.covered)
         routing_basis = "experimental" if pins or manifest["routing_policy_id"] == EXPERIMENTAL_BASIN_EXCLUSION else "validated"
         for route in (baseline, main, alternative, detour):
             if route is None:
                 continue
             route["comparison_context"] = "baseline" if route is baseline else "release"
             route["routing_basis"] = routing_basis
-            route.setdefault("warning_distance_m", 0.0)
-            route.setdefault("priority_review_distance_m", 0.0)
+            route.update(measure_exposure(route["ordered_edge_refs"]))
             route["reported_segments"] = [
                 {**ref, "state": detail["field_status"], "hazard_flags": detail["hazard_flags"]}
                 for ref in route["ordered_edge_refs"]

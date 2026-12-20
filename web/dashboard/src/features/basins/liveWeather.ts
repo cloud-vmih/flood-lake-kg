@@ -59,15 +59,24 @@ export function useLiveWeather(
     }
     const query = new URLSearchParams({ scope_id: scope });
     const events = new EventSource("/api/v1/live/grid/events?" + query);
-    // The initial GET covers the first SSE snapshot. Keep this stream across basin changes.
-    let initial = true;
-    events.addEventListener("provisional.updated", () => {
-      if (!initial) refreshWeather((value) => value + 1);
-      initial = false;
+    // The first SSE snapshot can be newer than the initial GET.
+    let seenWeather = "";
+    events.addEventListener("provisional.updated", (event) => {
+      const update = JSON.parse((event as MessageEvent<string>).data);
+      if (update.scope_id !== scope || !update.revisions) return;
+      const signature = JSON.stringify(Object.entries(update.revisions).sort(([a], [b]) => a.localeCompare(b)));
+      if (signature === seenWeather) return;
+      seenWeather = signature;
+      refreshWeather((value) => value + 1);
     });
     events.addEventListener("live_assessment.updated", (event) => {
       const update = JSON.parse((event as MessageEvent<string>).data);
-      if (update.scope_id === scope) setAssessment({ scope, revision: update.revision });
+      if (update.scope_id === scope) {
+        setAssessment((previous) =>
+          previous?.scope === scope && previous.revision === update.revision
+            ? previous
+            : { scope, revision: update.revision });
+      }
     });
     events.addEventListener("release.published", (event) => {
       const value = JSON.parse((event as MessageEvent<string>).data) as {
@@ -143,4 +152,23 @@ export function useLiveWeather(
     return false;
   });
   return { ...state.data, sources, expired, assessmentRevision: assessment?.scope === scope ? assessment.revision : null };
+}
+
+export const forecastHours = Array.from({ length: 12 }, (_, index) => index + 1);
+
+export function forecastEnd(now: number, horizon: number) {
+  return (Math.floor(now / 3600000) + horizon) * 3600000;
+}
+
+export function hasForecastHour(
+  live: GridWeather | null,
+  effectiveTime: number,
+  sourceId?: "gfs_surface" | "ifs_precip",
+  requireValue = true,
+) {
+  return live?.sources.some(source =>
+    (sourceId ? source.source === sourceId : source.source === "gfs_surface" || source.source === "ifs_precip") &&
+    source.windows.some(window =>
+      Date.parse(window.window_end) === effectiveTime && (!requireValue || window.value_mm != null))
+  ) ?? false;
 }

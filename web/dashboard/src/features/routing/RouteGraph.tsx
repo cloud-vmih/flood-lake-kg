@@ -57,7 +57,8 @@ export function RouteGraph({ result }: { result: RoutingResult }) {
     {open && (entry?.error || entry?.graph?.status === "UNAVAILABLE" ? <p>Chưa đọc được đồ thị của release này.</p>
       : !entry ? <p role="status">Đang đọc quan hệ đường và lưu vực…</p>
       : entry.graph?.rows.length ? <Suspense fallback={<p>Đang tải đồ thị…</p>}>
-        <ImpactGraph rows={entry.graph.rows} onSelect={setBasin} />
+        <ImpactGraph rows={entry.graph.rows} graphVersion={entry.graph.graph_version}
+          target={{ release_id, target_time, graph_version, simulation_id: result.simulation_id }} onSelect={setBasin} />
       </Suspense> : <p>Chưa tìm thấy quan hệ giao lưu vực cho các cạnh đã chọn.</p>)}
   </details>;
 }

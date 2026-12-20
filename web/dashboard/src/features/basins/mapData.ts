@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo } from "react";
 import type { FeatureCollection, Geometry, Position } from "geojson";
 import { get, type BasinGeometry } from "../../api/client";
+import type { TrialSignals } from "./LiveThresholdTrial";
 import type { Metric } from "./Overview";
 import rasters from "./rasters.json";
 import { trialLevels } from "./priority";
@@ -12,6 +13,10 @@ interface TrialSurface {
   basin_version?: string;
   target_time?: string;
   levels?: Record<string, TrialLevel>;
+  signals?: Record<string, TrialSignals>;
+  threshold_version?: string;
+  revision?: string;
+  scope_id?: string;
 }
 
 export function useTrialMap(geometry: BasinGeometry | null, version: string | undefined, scope_id: string,
@@ -20,7 +25,10 @@ export function useTrialMap(geometry: BasinGeometry | null, version: string | un
   if (demoTarget) params.demo_target = demoTarget;
   const response = useLayer<TrialSurface>(active ? "live/threshold-map" : "", params, demoTarget ? 0 : 30000, revision);
   const result = response?.data;
-  const mismatch = result?.basin_version && result.basin_version !== version;
+  const mismatch =
+    (result?.basin_version && result.basin_version !== version) ||
+    (result?.scope_id && result.scope_id !== scope_id) ||
+    (demoTarget && result?.target_time && Date.parse(demoTarget) !== Date.parse(result.target_time));
   const counts = {} as Partial<Record<TrialLevel, number>>;
   const mapped = geometry && {
     ...geometry,
@@ -28,7 +36,20 @@ export function useTrialMap(geometry: BasinGeometry | null, version: string | un
       const level: TrialLevel = mismatch ? "NO_DATA" : result?.status === "OUT_OF_SEASON" ? "OUT_OF_SEASON"
         : result?.levels?.[feature.properties.basin_id] ?? "NO_DATA";
       counts[level] = (counts[level] ?? 0) + 1;
-      return { ...feature, properties: { ...feature.properties, trial_level: level } };
+      const { basin_id, basin_area_km2, upstream_area_km2, next_down_id } = feature.properties;
+      const signals = mismatch ? undefined : result?.signals?.[basin_id];
+      const values = [signals?.rainfall["1"], signals?.rainfall["3"], signals?.rainfall["6"], signals?.excess];
+      const ratios = values.flatMap(signal =>
+        signal?.value_mm != null && signal.threshold_mm != null && signal.threshold_mm > 0
+          ? [signal.value_mm / signal.threshold_mm]
+          : []);
+      return { ...feature, properties: {
+        basin_id, basin_area_km2, upstream_area_km2, next_down_id, trial_level: level,
+        rainfall_mm: signals?.rainfall["3"]?.value_mm,
+        excess_rainfall_mm: signals?.excess?.value_mm,
+        ranking_ratio: ratios.length ? Math.max(...ratios) : null,
+        data_status: signals?.rainfall_excess_policy.policy_data_status,
+      }};
     }),
   };
   const message = mismatch ? "Khác phiên bản lưu vực"
@@ -38,7 +59,7 @@ export function useTrialMap(geometry: BasinGeometry | null, version: string | un
     : result?.status === "OUTSIDE_SCOPE" ? "Ngoài phạm vi Sơn La"
     : result?.status === "OUT_OF_SEASON" ? "Chưa có ngưỡng áp dụng cho tháng hiện tại"
     : result?.status === "NO_DATA" ? "Chưa có kết quả đánh giá ở mốc này" : "";
-  return { mapped, counts, result, message };
+  return { mapped, counts, result: mismatch ? undefined : result, message };
 }
 
 export const categories: Record<string, { title: string; color: string }> = {

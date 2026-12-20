@@ -177,7 +177,7 @@ test("routes on the current map with both snapped pins and clears the previous h
     } });
   });
   await page.goto("/?release=history-1&target=" + encodeURIComponent(target));
-  await page.getByRole("button", { name: "Định tuyến", exact: true }).click();
+  await page.getByRole("button", { name: "Điều phối di chuyển", exact: true }).click();
   await page.getByRole("button", { name: "Chọn điểm đi trên bản đồ" }).click();
   await page.getByRole("button", { name: "Chọn trên bản đồ Phù Yên", exact: true }).click();
   await page.getByRole("button", { name: "Chọn điểm đến trên bản đồ" }).click();

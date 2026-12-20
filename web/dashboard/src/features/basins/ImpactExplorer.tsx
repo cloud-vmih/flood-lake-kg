@@ -128,6 +128,8 @@ export function ImpactExplorer({
               <ImpactGraph
                 key={explanation.key}
                 rows={data.graph.rows}
+                graphVersion={data.graph.graph_version}
+                target={target ?? undefined}
                 onSelect={onSelect}
                 onFocus={explanation.onFocus}
               />

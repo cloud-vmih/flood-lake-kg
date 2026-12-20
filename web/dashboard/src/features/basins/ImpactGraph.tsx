@@ -3,7 +3,7 @@ import { Expand, Maximize2, Minus, Plus, X } from "lucide-react";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { SimulationNotice } from "./useSimulation";
-import type { BasinExplanation } from "../../api/client";
+import { assertTarget, get, type BasinExplanation, type ReleaseTarget } from "../../api/client";
 
 type Rows = BasinExplanation["graph"]["rows"];
 const kinds: Record<string, string> = {
@@ -11,6 +11,7 @@ const kinds: Record<string, string> = {
   RiverReachNode: "Đoạn sông",
   FacilityNode: "Công trình",
   RoadEdgeNode: "Đoạn đường",
+  CrossingNode: "Điểm giao đường – sông",
   FloodEventNode: "Sự kiện lũ",
 };
 const colors: Record<string, string> = {
@@ -18,6 +19,7 @@ const colors: Record<string, string> = {
   RiverReachNode: "#80a6ff",
   FacilityNode: "#ffcb77",
   RoadEdgeNode: "#cd9eff",
+  CrossingNode: "#f4b888",
   FloodEventNode: "#ff9191",
 };
 const relations: Record<string, string> = {
@@ -25,6 +27,8 @@ const relations: Record<string, string> = {
   INTERSECTS: "Giao lưu vực",
   LOCATED_IN: "Nằm trong lưu vực",
   AFFECTS: "Liên quan phạm vi đã xác minh",
+  ON_ROAD: "Nằm trên đường",
+  CROSSES: "Giao với đoạn sông",
   EVENT_LOCATION_REF: "Địa điểm tham chiếu",
 };
 
@@ -37,8 +41,10 @@ function GraphCanvas({ rows, selected, choose }: { rows: Rows; selected?: string
     if (!root.current || !rows.length) return;
     const center = rows[0].root;
     const nodes = new Map(rows.map(({ node }) => [node.id, node]));
-    for (const { root: basin } of rows) {
-      nodes.set(basin.id, { ...basin, label: basin.key, kind: "BasinNode" });
+    for (const { root: parent } of rows) {
+      if (!nodes.has(parent.id)) nodes.set(parent.id, {
+        ...parent, label: parent.key, kind: parent.kind ?? "BasinNode",
+      });
     }
     const edges = new Map(rows.flatMap((row) => row.edges.map((edge) => [edge.id, edge] as const)));
     const graph = cytoscape({
@@ -145,11 +151,15 @@ function GraphCanvas({ rows, selected, choose }: { rows: Rows; selected?: string
 }
 
 export default function ImpactGraph({
-  rows,
+  rows: initialRows,
+  target,
+  graphVersion,
   onSelect,
   onFocus,
 }: {
   rows: Rows;
+  target?: ReleaseTarget;
+  graphVersion: string;
   onSelect: (basin: string) => void;
   onFocus?: (key?: string) => void;
 }) {
@@ -158,6 +168,68 @@ export default function ImpactGraph({
   const [expanded, setExpanded] = useState(false);
   const [kind, setKind] = useState("");
   const [selected, setSelected] = useState<string>();
+  const [links, setLinks] = useState<Record<string, BasinExplanation["graph"] & { truncated?: boolean }>>({});
+  const [loading, setLoading] = useState<ReadonlySet<string>>(() => new Set());
+  const requests = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    const active = requests.current;
+    return () => {
+      for (const controller of active.values()) controller.abort();
+    };
+  }, []);
+  const rows = useMemo(() => {
+    const combined = initialRows.flatMap((row) => {
+      const children = links[row.node.id]?.rows ?? [];
+      return [
+        row,
+        ...children.flatMap((child) => [
+          { ...child, depth: row.depth + 1 },
+          ...(links[child.node.id]?.rows ?? []).map((leaf) => ({ ...leaf, depth: row.depth + 2 })),
+        ]),
+      ];
+    });
+    const uniqueRows = new Map<string, Rows[number]>();
+    for (const row of combined) {
+      uniqueRows.set(JSON.stringify([row.node.id, row.edges.map((edge) => edge.id)]), row);
+    }
+    return [...uniqueRows.values()];
+  }, [initialRows, links]);
+  async function openLinks(node: Rows[number]["node"]) {
+    if (!target || requests.current.has(node.id)) return;
+    const controller = new AbortController();
+    requests.current.set(node.id, controller);
+    setLoading((current) => new Set([...current, node.id]));
+    try {
+      const result = await get<ReleaseTarget & { graph: BasinExplanation["graph"] & { truncated?: boolean } }>(
+        "impact/graph/links", {
+          release_id: target.release_id, target_time: target.target_time, node_kind: node.kind, node_id: node.id,
+        }, controller.signal, target.simulation_id);
+      assertTarget(target, result);
+      if (result.graph.graph_version !== graphVersion) throw new Error("Phiên bản đồ thị đã đổi.");
+      if (!controller.signal.aborted) setLinks(current => ({ ...current, [node.id]: result.graph }));
+    } catch {
+      if (!controller.signal.aborted) setLinks(current => ({
+        ...current, [node.id]: { status: "UNAVAILABLE", graph_version: graphVersion, rows: [] },
+      }));
+    } finally {
+      requests.current.delete(node.id);
+      if (!controller.signal.aborted) {
+        setLoading((current) => {
+          const next = new Set(current);
+          next.delete(node.id);
+          return next;
+        });
+      }
+    }
+  }
+  function closeLinks(id: string) {
+    setLinks(current => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }
+
   const filtered = useMemo(() => (kind ? rows.filter((row) => row.node.kind === kind) : rows), [kind, rows]);
   function choose(id?: string) {
     const node = rows.find((row) => row.node.id === id)?.node;
@@ -198,7 +270,7 @@ export default function ImpactGraph({
               setExpanded(true);
             }}
           >
-            <Maximize2 size={14} /> Mở rộng
+            <Maximize2 size={14} /> Phóng to
           </button>
         )}
       </div>
@@ -216,6 +288,19 @@ export default function ImpactGraph({
                   {depth > 1 && " · " + depth + " bước"}
                 </span>
               </button>
+              {selected === node.id && target && !target.release_id.startsWith("preview-")
+                && (node.kind === "RoadEdgeNode" || node.kind === "CrossingNode") && (
+                <>
+                  {links[node.id]?.status === "OK"
+                    ? <button onClick={() => closeLinks(node.id)}>Thu gọn liên kết</button>
+                    : <button disabled={loading.has(node.id)} onClick={() => void openLinks(node)}>
+                        {loading.has(node.id) ? "Đang tải liên kết…" : "Xem liên kết"}
+                      </button>}
+                  {links[node.id]?.status === "UNAVAILABLE" && <small>Chưa đọc được liên kết. Có thể thử lại.</small>}
+                  {links[node.id]?.status === "OK" && !links[node.id].rows.length && <small>Không có liên kết trong phiên bản này.</small>}
+                  {links[node.id]?.truncated && <small>Đang hiện tối đa 80 liên kết.</small>}
+                </>
+              )}
               {selected === node.id &&
                 edges.map(
                   (edge) => edge.evidence_id && <small key={edge.id}>Bằng chứng {edge.evidence_id}</small>,

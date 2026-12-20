@@ -48,7 +48,7 @@ export function ReplayControls({
     onIndex(next);
   }
 
-  const step = Math.max(1, Math.ceil(timeline.slots.length / 7));
+  const step = timeline.slots.length <= 12 ? 1 : Math.ceil(timeline.slots.length / 7);
   return (
     <section className="timeline" aria-label="Timeline phát lại">
       <div className="time-session">
@@ -89,7 +89,7 @@ export function ReplayControls({
           <SkipForward />
         </button>
       </div>
-      <div className="timeline-track">
+      <div className="timeline-scroll"><div className={"timeline-track" + (step === 1 && last > 7 ? " all-hours" : "")}>
         <input
           type="range"
           aria-label="Tua timeline"
@@ -104,6 +104,7 @@ export function ReplayControls({
         />
         {timeline.slots.map((item, i) => {
           const label = localTime(item.slot_time);
+          const midnight = i > 0 && label.slice(0, 5) === "00:00";
           const status =
             item.data_status === "OK"
               ? "Đã công bố"
@@ -117,16 +118,17 @@ export function ReplayControls({
               aria-label={"Tới " + label + " · " + status}
               aria-pressed={i === index}
               onClick={() => move(i)}
-              className={"tick " + item.data_status}
+              className={"tick " + item.data_status + (midnight ? " midnight" : "")}
               style={{ left: (100 * i) / (last || 1) + "%" }}
             >
-              {i === index || (Math.abs(i - index) >= step && (i === last || (i % step === 0 && last - i >= step)))
+              {step === 1 || i === index || (Math.abs(i - index) >= step && (i === last || (i % step === 0 && last - i >= step)))
                 ? label.slice(0, 5)
                 : ""}
+              {midnight && <small>{label.slice(6, 11)}</small>}
             </button>
           );
         })}
-      </div>
+      </div></div>
       <select aria-label="Tốc độ phát" value={delay} onChange={(e) => setDelay(Number(e.target.value))}>
         <option value={4000}>0,5×</option>
         <option value={2000}>1×</option>

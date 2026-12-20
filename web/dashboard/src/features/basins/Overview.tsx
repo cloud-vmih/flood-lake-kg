@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import type { BasinGeometry, BasinProperties, Priority } from "../../api/client";
-import { basinPriority, levels } from "./priority";
+import { levels, mapPriority, trialLevels } from "./priority";
 import type { Place } from "./geography";
 import { within } from "./geography";
 
@@ -32,7 +32,9 @@ export const mapMetrics = {
   population_estimate: { label: "Dân số trong bản công bố", unit: "người" },
 } as const;
 export type Metric = keyof typeof mapMetrics;
-export type PriorityFilter = Priority | "ALL";
+export type DisplayPriority = Priority | keyof typeof trialLevels;
+export type PriorityFilter = DisplayPriority | "ALL";
+const displayLevels = { ...levels, ...trialLevels };
 export const priorities = Object.keys(levels) as Priority[];
 const icons = {
   ALL: Layers3,
@@ -40,6 +42,9 @@ const icons = {
   MONITOR: Eye,
   NOT_FLAGGED: Waves,
   UNKNOWN: CircleDashed,
+  NO_DATA: CircleDashed,
+  UNCLASSIFIED: CircleDashed,
+  OUT_OF_SEASON: CircleDashed,
 };
 const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
 const ratio = (value?: number | null) => (value == null ? "—" : number.format(value) + "×");
@@ -49,30 +54,30 @@ export function Summary({
   filter,
   onFilter,
   published,
+  trial = false,
 }: {
   geometry: BasinGeometry | null;
   filter: PriorityFilter;
   onFilter: (value: PriorityFilter) => void;
   published: boolean;
+  trial?: boolean;
 }) {
-  const counts = {
-    ALL: geometry?.features.length ?? 0,
-    PRIORITY_REVIEW: 0,
-    MONITOR: 0,
-    NOT_FLAGGED: 0,
-    UNKNOWN: 0,
-  };
-  for (const { properties } of geometry?.features ?? []) counts[basinPriority(properties)]++;
+  const counts: Partial<Record<PriorityFilter, number>> = { ALL: geometry?.features.length ?? 0 };
+  for (const { properties } of geometry?.features ?? []) {
+    const key = mapPriority(properties);
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  const groups = trial ? Object.keys(trialLevels) as DisplayPriority[] : priorities;
   return (
     <section className="kpi-grid" aria-label="Lọc theo mức ưu tiên">
-      {(["ALL", ...priorities] as const).map((key) => {
+      {(["ALL", ...groups] as const).map((key) => {
         const Icon = icons[key];
-        const share = counts.ALL ? counts[key] / counts.ALL : 0;
-        const label = key === "ALL" ? "Tổng lưu vực" : levels[key].label;
+        const share = counts.ALL ? (counts[key] ?? 0) / counts.ALL : 0;
+        const label = key === "ALL" ? "Tổng lưu vực" : displayLevels[key].label;
         return (
           <button
             key={key}
-            style={{ "--tone": key === "ALL" ? "var(--accent)" : levels[key].color } as CSSProperties}
+            style={{ "--tone": key === "ALL" ? "var(--accent)" : displayLevels[key].color } as CSSProperties}
             aria-pressed={filter === key}
             disabled={!published && key !== "ALL"}
             onClick={() => onFilter(key === filter ? "ALL" : key)}
@@ -82,12 +87,12 @@ export function Summary({
             </span>
             <span className="kpi-data">
               <span>{label}</span>
-              <strong>{geometry && (published || key === "ALL") ? counts[key] : "—"}</strong>
+              <strong>{geometry && (published || key === "ALL") ? counts[key] ?? 0 : "—"}</strong>
               {key === "ALL" ? (
                 <small>Sơn La</small>
               ) : (
                 published &&
-                counts.ALL > 0 && (
+                (counts.ALL ?? 0) > 0 && (
                   <small>{(share * 100).toLocaleString("vi-VN", { maximumFractionDigits: 1 })}%</small>
                 )
               )}
@@ -105,12 +110,14 @@ export function Overview({
   filter,
   hours,
   places,
+  previousLevels,
 }: {
   geometry: BasinGeometry;
   select: (value: string) => void;
   filter: PriorityFilter;
   hours: number;
   places: Place[];
+  previousLevels?: Record<string, Priority>;
 }) {
   const [order, setOrder] = useState<"level" | "rainfall_mm" | "runoff_mm">("level");
   const [expanded, expand] = useState(false);
@@ -140,8 +147,9 @@ export function Overview({
       ),
     [geometry, places],
   );
-  const rows = geometry.features.filter(({ properties: r }) => filter === "ALL" || basinPriority(r) === filter);
-  const group = (r: BasinProperties) => priorities.indexOf(basinPriority(r));
+  const trial = geometry.features.some(feature => feature.properties.trial_level);
+  const rows = geometry.features.filter(({ properties: r }) => filter === "ALL" || mapPriority(r) === filter);
+  const group = (r: BasinProperties) => Object.keys(displayLevels).indexOf(mapPriority(r));
   rows.sort(
     ({ properties: a }, { properties: b }) =>
       (order === "level"
@@ -156,7 +164,7 @@ export function Overview({
     <section className="rank-panel">
       <div className="rank-heading">
         <div>
-          <h2>{filter === "ALL" ? "Thứ hạng lưu vực" : levels[filter].label}</h2>
+          <h2>{filter === "ALL" ? "Thứ hạng lưu vực" : displayLevels[filter].label}</h2>
           <p className="muted">
             {rows.length} kết quả · Cửa sổ {hours} giờ
           </p>
@@ -176,7 +184,7 @@ export function Overview({
         <select value={order} onChange={(e) => setOrder(e.target.value as typeof order)}>
           <option value="level">Mức ưu tiên và hạng</option>
           <option value="rainfall_mm">Mưa nhiều nhất</option>
-          <option value="runoff_mm">Runoff lớn nhất</option>
+          {!trial && <option value="runoff_mm">Runoff lớn nhất</option>}
         </select>
       </label>
       <div className="rank-captions">
@@ -188,7 +196,7 @@ export function Overview({
         {rows.map((row) => {
           const r = row.properties;
           const place = landmarks.get(r.basin_id);
-          const level = levels[basinPriority(r)];
+          const level = displayLevels[mapPriority(r)];
           return (
             <button
               key={r.basin_id}
@@ -201,6 +209,9 @@ export function Overview({
                   {level.label}
                   {place ? " · " + r.basin_id : ""}
                 </small>
+                {previousLevels?.[r.basin_id] && (
+                  <small>Giờ trước · {levels[previousLevels[r.basin_id]].label}</small>
+                )}
               </span>
               <span>{r.rainfall_mm == null ? "—" : number.format(r.rainfall_mm) + " mm"}</span>
               <b>{ratio(r.ranking_ratio)}</b>
@@ -211,7 +222,9 @@ export function Overview({
         {!rows.length && <p className="muted">Không có lưu vực trong nhóm này.</p>}
       </div>
       <p className="rank-note">
-        Tỷ số lớn nhất giữa mưa dư hoặc runoff và ngưỡng tương ứng. Xếp hạng theo từng nhóm đánh giá.
+        {trial
+          ? "PDIR‑Now thử nghiệm · Tỷ số lớn nhất giữa mưa 1, 3, 6 giờ hoặc mưa dư 3 giờ và ngưỡng tương ứng."
+          : "Tỷ số lớn nhất giữa mưa dư hoặc runoff và ngưỡng tương ứng. Xếp hạng theo từng nhóm đánh giá."}
       </p>
       {expanded && (
         <dialog
@@ -241,7 +254,7 @@ export function Overview({
                 <th>Runoff / ngưỡng</th>
                 <th>CN / ARC</th>
                 <th>Độ đầy đủ</th>
-                <th>Lý do từ Gold</th>
+                <th>Lý do</th>
               </tr>
             </thead>
             <tbody>
@@ -250,7 +263,7 @@ export function Overview({
                   <td>
                     <button onClick={() => choose(r.basin_id)}>{r.basin_id}</button>
                   </td>
-                  <td>{levels[basinPriority(r)].label}</td>
+                  <td>{displayLevels[mapPriority(r)].label}</td>
                   <td>{r.priority_rank ?? "—"}</td>
                   <td>{ratio(r.excess_ratio)}</td>
                   <td>{ratio(r.runoff_ratio)}</td>

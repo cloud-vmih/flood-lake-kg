@@ -124,6 +124,12 @@ test("shows provisional weather before Gold and keeps it out of Replay", async (
                 value_mm: selected === basin ? 1.25 : null,
                 coverage: 0.95,
               },
+              {
+                window_start: new Date(now.getTime() + 11 * 3_600_000).toISOString(),
+                window_end: new Date(now.getTime() + 12 * 3_600_000).toISOString(),
+                value_mm: selected === basin ? 2.75 : null,
+                coverage: 0.95,
+              },
             ],
           },
         ],
@@ -140,6 +146,8 @@ test("shows provisional weather before Gold and keeps it out of Replay", async (
   await page.getByRole("combobox", { name: "Giờ kết thúc cửa sổ dự báo" }).selectOption("2");
   await expect(weather).toContainText("Thiếu mốc dự báo đã chọn");
   await expect(weather).not.toContainText("1,25 mm");
+  await page.getByRole("combobox", { name: "Giờ kết thúc cửa sổ dự báo" }).selectOption("12");
+  await expect(weather).toContainText("2,75 mm");
   await page.getByRole("button", { name: "Phát lại lịch sử" }).click();
   await expect(weather).toHaveCount(0);
 });
@@ -245,4 +253,51 @@ test("shows a Vietnam clock and waits for the new basin before reporting no read
   await expect(page.getByTestId("current-time")).toHaveText("12:46 16/12/2026");
   await select.selectOption(ids[2]);
   await expect(weather).toContainText("Chưa có số liệu");
+});
+
+test("the first weather event refreshes a stale GET and repeated events reuse that revision", async ({ page }) => {
+  const basin = "4121027490";
+  let revision = "old";
+  await page.addInitScript(() => {
+    const OriginalEventSource = window.EventSource;
+    window.EventSource = class extends EventTarget {
+      inner: EventSource | null;
+      constructor(url: string) {
+        super();
+        this.inner = url.includes("/live/grid/events?") ? null : new OriginalEventSource(url);
+        if (!this.inner) {
+          const scope = new URL(url, window.location.origin).searchParams.get("scope_id");
+          window.addEventListener("test-weather-event", () => this.dispatchEvent(new MessageEvent(
+            "provisional.updated", { data: JSON.stringify({ scope_id: scope, revisions: { gsmap_now: "r2" } }) },
+          )));
+        }
+      }
+      close() { this.inner?.close(); }
+    } as unknown as typeof EventSource;
+  });
+  await page.route("**/api/v1/impact/releases/latest?*", route =>
+    route.fulfill({ json: { status: "NO_DATA", release: null } }));
+  await page.route("**/api/v1/live/grid?*", route => {
+    const now = Date.now();
+    return route.fulfill({ json: { basin_ids: [basin], sources: [{
+      status: "PROVISIONAL", source: "gsmap_now", model_run_time: null, event_id: revision,
+      expires_at: new Date(now + 3600000).toISOString(), windows: [{
+        window_start: new Date(now - 3600000).toISOString(),
+        window_end: new Date(now).toISOString(),
+        value_mm: revision === "old" ? 2 : 14, coverage: 1,
+      }],
+    }] } });
+  });
+  await page.goto("/?mode=live");
+  await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin);
+  const weather = page.getByRole("region", { name: "Thời tiết theo lưu vực" });
+  await expect(weather.getByText(/Mưa GSMaP NOW.*2 mm/)).toBeVisible();
+  revision = "r2";
+  await page.evaluate(() => window.dispatchEvent(new Event("test-weather-event")));
+  await expect(weather.getByText(/Mưa GSMaP NOW.*14 mm/)).toBeVisible();
+  const unexpected = page.waitForRequest((req) => req.url().includes("/api/v1/live/grid?"), { timeout: 350 })
+    .then(() => true, () => false);
+  await page.evaluate(() => window.dispatchEvent(new Event("test-weather-event")));
+  expect(await unexpected).toBe(false);
+  await expect(weather.getByText(/Mưa GSMaP NOW.*14 mm/)).toBeVisible();
 });

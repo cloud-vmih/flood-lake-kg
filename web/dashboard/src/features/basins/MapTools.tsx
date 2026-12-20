@@ -3,6 +3,7 @@ import { Crosshair, Layers, LocateFixed, MapPin, Search, X } from "lucide-react"
 import type { BasinGeometry, RoutingPoint } from "../../api/client";
 import { folddiacritics, referenceLayers, within, type Focus, type Place, type ReferenceKey } from "./geography";
 import { sourceNames, type Facilities } from "./mapData";
+import { forecastHours } from "./liveWeather";
 import { mapMetrics, type Metric } from "./Overview";
 
 export function MapTools({
@@ -27,6 +28,7 @@ export function MapTools({
   setRainSource,
   horizon,
   setHorizon,
+  availableForecastHours,
 }: {
   places: Place[];
   geometry: BasinGeometry | null;
@@ -49,6 +51,7 @@ export function MapTools({
   setRainSource: (key: string) => void;
   horizon: number;
   setHorizon: (n: number) => void;
+  availableForecastHours?: ReadonlySet<number>;
 }) {
   const [query, search] = useState("");
   const [open, setOpen] = useState(false);
@@ -182,9 +185,9 @@ export function MapTools({
           onChange={(e) => setHorizon(Number(e.target.value))}
         >
           <option value={0}>Gần nhất</option>
-          {[1, 2, 3, 4, 5, 6].map((n) => (
+          {forecastHours.map((n) => (
             <option value={n} key={n}>
-              +{n} giờ
+              +{n} giờ{availableForecastHours && !availableForecastHours.has(n) && " · Chưa có dữ liệu"}
             </option>
           ))}
         </select>

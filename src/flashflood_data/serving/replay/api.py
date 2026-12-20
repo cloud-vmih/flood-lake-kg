@@ -7,7 +7,7 @@ from fastapi import APIRouter
 
 from flashflood_data.serving.impact.api import BasinId, Identifier, Repository
 from flashflood_data.serving.impact.repository import UnknownRelease
-from flashflood_data.serving.replay.series import replay_basin_series
+from flashflood_data.serving.replay.series import replay_basin_series, replay_priority_trend
 from flashflood_data.serving.trino import ServingUnavailable, TrinoTableMissing, sql_text
 from flashflood_data.shared.replay_contract import REPLAY_RAINFALL_POLICY
 
@@ -28,11 +28,14 @@ _PROJECTION = """
 @router.get("")
 def list_replays(repository: Repository, scope_id: Identifier) -> dict:
     try:
-        runs = repository.trino.query(f"""
+        runs = repository.trino.query(
+            f"""
             SELECT {_PROJECTION}
             FROM {_RUNS} WHERE {_PUBLISHED_REPLAY} AND spatial_scope_id = {sql_text(scope_id)}
             ORDER BY timeline_start DESC, published_at DESC, replay_run_id LIMIT 50
-        """, max_rows=50)
+        """,
+            max_rows=50,
+        )
     except TrinoTableMissing:
         runs = []
     return {"runs": runs}
@@ -42,10 +45,13 @@ def list_replays(repository: Repository, scope_id: Identifier) -> dict:
 def replay_timeline(repository: Repository, replay_run_id: Identifier) -> dict:
     condition = "replay_run_id = " + sql_text(replay_run_id)
     try:
-        runs = repository.trino.query(f"""
+        runs = repository.trino.query(
+            f"""
             SELECT {_PROJECTION}, exposure_context, input_snapshot_refs FROM {_RUNS}
             WHERE {_PUBLISHED_REPLAY} AND {condition} LIMIT 2
-        """, max_rows=2)
+        """,
+            max_rows=2,
+        )
     except TrinoTableMissing as error:
         raise UnknownRelease("Replay has no published timeline") from error
     if not runs:
@@ -59,14 +65,18 @@ def replay_timeline(repository: Repository, replay_run_id: Identifier) -> dict:
     step = timedelta(minutes=int(run["slot_step_minutes"]))
     if snapshot < 1 or step != timedelta(hours=1) or not step <= end - start <= step * 72:
         raise ServingUnavailable("Published replay clock is invalid")
-    rows = repository.trino.query(f"""
+    rows = repository.trino.query(
+        f"""
         SELECT slot_index, to_iso8601(slot_time) AS slot_time,
                assessment_set_refs, release_refs, data_status, coverage_summary, reason_codes
         FROM {_SLOTS} FOR VERSION AS OF {snapshot} WHERE {condition}
         ORDER BY slot_index
-    """, max_rows=72)
+    """,
+        max_rows=72,
+    )
     if len(rows) != (end - start) // step or any(
-        row["slot_index"] != index or datetime.fromisoformat(row["slot_time"]) != start + step * index
+        row["slot_index"] != index
+        or datetime.fromisoformat(row["slot_time"]) != start + step * index
         for index, row in enumerate(rows)
     ):
         raise ServingUnavailable("Published replay slots do not match the pinned clock")
@@ -81,3 +91,8 @@ def replay_timeline(repository: Repository, replay_run_id: Identifier) -> dict:
 @router.get("/{replay_run_id}/basins/{basin_id}")
 def replay_basin(repository: Repository, replay_run_id: Identifier, basin_id: BasinId) -> dict:
     return replay_basin_series(repository, replay_timeline(repository, replay_run_id), basin_id)
+
+
+@router.get("/{replay_run_id}/priority-trend")
+def priority_trend(repository: Repository, replay_run_id: Identifier) -> dict:
+    return replay_priority_trend(repository, replay_timeline(repository, replay_run_id))

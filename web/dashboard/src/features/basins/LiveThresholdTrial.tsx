@@ -10,6 +10,21 @@ type Decision = {
   priority_level: "NOT_FLAGGED" | "MONITOR" | "PRIORITY_REVIEW" | null;
 };
 
+export type TrialSignals = {
+  rainfall_excess_policy: Decision;
+  rainfall: Record<"1" | "3" | "6", Signal>;
+  excess: Signal;
+};
+
+export function LiveTrialSummary({ signals }: { signals: TrialSignals }) {
+  return <ul>
+    <DecisionRow label="Mưa PDIR‑Now + mưa dư" decision={signals.rainfall_excess_policy} />
+    {(["1", "3", "6"] as const).map(hours =>
+      <SignalRow key={hours} label={"P99 mưa " + hours + " giờ"} signal={signals.rainfall[hours]} />)}
+    <SignalRow label="P95 mưa dư 3 giờ" signal={signals.excess} />
+  </ul>;
+}
+
 type Trial =
   | { status: "DISABLED" | "OUTSIDE_SCOPE" | "OUT_OF_SEASON" | "NO_DATA" | "UNAVAILABLE" }
   | {

@@ -47,7 +47,17 @@ def graph_neighbours(driver, release, basin_id, mode, hops, roads=None):
         "upstream": f"(root)<-[:FLOWS_TO*1..{hops}]-(n:BasinNode)",
         "downstream": f"(root)-[:FLOWS_TO*1..{hops}]->(n:BasinNode)",
     }
-    query = _NEARBY + _RELATION_RESULT if mode == "nearby" else f"""
+    nearby = _NEARBY + _RELATION_RESULT
+    if roads is None:
+        # Keep roads that expose a complete crossing relationship visible on the first page.
+        nearby = _NEARBY + """
+        WITH g, root, r, n, EXISTS {
+          MATCH (n)<-[road:ON_ROAD]-(crossing:CrossingNode)-[cross:CROSSES]->(river:RiverReachNode)
+          WHERE road.graph_version=$version AND crossing.graph_version=$version
+            AND cross.graph_version=$version AND river.graph_version=$version
+        } AS has_crossing
+        """ + _RELATION_RESULT.replace("ORDER BY node.kind", "ORDER BY has_crossing DESC, node.kind")
+    query = nearby if mode == "nearby" else f"""
         MATCH p={traversal[mode]}
         WHERE all(x IN nodes(p) WHERE x.graph_version=$version)
           AND all(r IN relationships(p) WHERE r.graph_version=$version)
@@ -74,6 +84,54 @@ def graph_neighbours(driver, release, basin_id, mode, hops, roads=None):
     except (DriverError, Neo4jError):
         return {"status": "UNAVAILABLE", "graph_version": release.graph_version, "rows": []}
     return {"status": "OK", "graph_version": release.graph_version, "rows": [row.data() for row in rows]}
+
+
+_LINK_STEPS = {
+    "RoadEdgeNode": "(root:RoadEdgeNode)<-[r:ON_ROAD]-(n:CrossingNode)",
+    "CrossingNode": "(root:CrossingNode)-[r:CROSSES]->(n:RiverReachNode)",
+}
+
+
+def graph_links(driver, release, node_kind, node_id):
+    version = release.graph_version
+    result = {"status": "UNAVAILABLE", "graph_version": version, "rows": [], "truncated": False}
+    if driver is None:
+        return result
+    step = _LINK_STEPS[node_kind]
+    query = """
+        MATCH (g:KG_GRAPH_VERSION {graph_version:$version,status:'READY'})
+        MATCH """ + step + """
+        WHERE root.node_id=$node AND root.graph_version=$version
+          AND n.graph_version=$version AND r.graph_version=$version
+        """ + _RELATION_RESULT.replace("LIMIT 80", "LIMIT 81")
+    try:
+        rows, _, _ = driver.execute_query(
+            Cypher(query, timeout=6), version=version, node=node_id, routing_=RoutingControl.READ,
+        )
+        if not rows:
+            ready, _, _ = driver.execute_query(
+                Cypher("MATCH (g:KG_GRAPH_VERSION {graph_version:$version,status:'READY'}) "
+                       "RETURN g.graph_version LIMIT 1", timeout=4),
+                version=version, routing_=RoutingControl.READ,
+            )
+            if not ready:
+                return result
+    except (DriverError, Neo4jError):
+        return result
+    return {**result, "status": "OK", "rows": [row.data() for row in rows[:80]], "truncated": len(rows) > 80}
+
+
+@router.get("/graph/links")
+def expand_graph(request: Request, repository: Repository, release_id: Identifier,
+                 target_time: AwareDatetime, node_kind: Literal["RoadEdgeNode", "CrossingNode"],
+                 node_id: Identifier):
+    release = repository.get(release_id)
+    target = release.target(target_time)
+    driver = getattr(request.app.state, "kg_driver", None)
+    return {
+        **identity(release.simulation_id), "release_id": release.release_id,
+        "target_time": target.isoformat(), "graph": graph_links(driver, release, node_kind, node_id),
+    }
 
 
 @router.get("/route-graph")

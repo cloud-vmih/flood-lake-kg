@@ -15,7 +15,8 @@ from flashflood_data.shared.routing_policy import EXPERIMENTAL_BASIN_EXCLUSION
 TARGET = datetime(2025, 7, 26, 18, tzinfo=UTC)
 
 
-def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions(monkeypatch):
+@pytest.mark.parametrize("identical_routes", [False, True])
+def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions(monkeypatch, identical_routes):
     start, east, north, destination = (104.008, 21.004), (104.012, 21.004), (104.008, 21.013), (104.022, 21.004)
     roads = [
         Road("east", "a", "e", 400, forward_seconds=100, geometry_wkb=LineString([start, east]).wkb),
@@ -29,6 +30,8 @@ def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions
         Road("reenter", "e", "b", 100, forward_seconds=1,
              geometry_wkb=LineString([east, (104.007, 21.007), destination]).wkb),
     ]
+    if identical_routes:
+        roads = [road for road in roads if road.edge_id in {"east", "end"}]
     points = {p.point_id: p for p in (AccessPoint("a", "east", 0), AccessPoint("b", "end", 1))}
     network = Network(roads, points.values())
     directions = {(road.edge_id, side) for road in roads for side in ("forward", "reverse")}
@@ -89,6 +92,12 @@ def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions
     assert output["risk_aware"]["priority_review_distance_m"] == pytest.approx(100, abs=1)
     assert output["risk_aware"]["warning_distance_m"] == pytest.approx(500, abs=1)
     assert output["risk_aware"]["travel_time_s"] == 200
+    if identical_routes:
+        baseline = output["baseline"]
+        assert baseline["ordered_edge_refs"] == output["risk_aware"]["ordered_edge_refs"]
+        assert baseline["warning_distance_m"] == pytest.approx(500, abs=1)
+        assert baseline["priority_review_distance_m"] == pytest.approx(100, abs=1)
+        return
     assert output["alternative"] is None
     assert output["detour"]["edge_ids"] == ["east", "reenter"]
     assert output["detour"]["priority_review_distance_m"] > output["risk_aware"]["priority_review_distance_m"]
@@ -197,3 +206,35 @@ def test_preview_uses_all_basins_and_excludes_closed_and_unknown():
     assert states.routing_status(("shared","forward"), warnings) == "BASIN_WARNING"
     assert states.routing_status(("closed","forward"), warnings) == "EXCLUDED_CONFIRMED_CLOSURE"
     assert states.routing_status(("unmapped","forward"), warnings) == "EXCLUDED_UNKNOWN"
+
+
+def test_same_traversed_parts_have_the_same_exposure_with_or_without_routing_cost():
+    from dataclasses import replace
+
+    from flashflood_data.serving.routing.exposure import route_exposure
+
+    road = Road("bridge", "a", "b", 1000, 100, 100, geometry_wkb=LineString(
+        [(104.0, 21.0), (104.01, 21.0)]
+    ).wkb)
+    start = AccessPoint("start", road.edge_id, 0.25)
+    end = AccessPoint("end", road.edge_id, 0.75)
+    network = Network([road], (start, end))
+    basins = {"a": ("PRIORITY_REVIEW", project_geometry(box(104.005, 20.99, 104.02, 21.01)))}
+    keys = {(road.edge_id, direction) for direction in ("forward", "reverse")}
+    calculate = route_exposure(network.roads, basins, keys)
+    baseline = network.route(start, end, metric="distance")
+    reverse = network.route(end, start, metric="distance")
+    weighted = network.route(start, end, metric="time", arc_exposure=basin_exposure(
+        {key: ("a",) for key in keys}, basins
+    ))
+    results = [calculate(route["ordered_edge_refs"]) for route in (baseline, reverse, weighted)]
+    assert results[0] == results[1] == results[2]
+    assert results[0]["priority_review_distance_m"] == pytest.approx(250, abs=1)
+    assert results[0]["warning_distance_m"] == pytest.approx(250, abs=1)
+    assert route_exposure(network.roads, None, keys)(baseline["ordered_edge_refs"])["warning_distance_m"] is None
+    assert route_exposure(network.roads, {}, keys)(baseline["ordered_edge_refs"])["warning_distance_m"] == 0
+    assert route_exposure(network.roads, basins, set())(baseline["ordered_edge_refs"])["exposure_status"] == "UNKNOWN"
+    without_geometry = {road.edge_id: replace(road, geometry_wkb=None)}
+    unknown = route_exposure(without_geometry, basins, keys)(baseline["ordered_edge_refs"])
+    assert unknown["priority_review_distance_m"] is None
+    assert unknown["exposure_reason"] == "ROAD_GEOMETRY_UNAVAILABLE"

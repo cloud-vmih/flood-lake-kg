@@ -13,6 +13,12 @@ const terrainReasons: Record<string, string> = {
   NO_MEASURABLE_IMPROVEMENT: "Chưa tìm được tuyến giảm đủ chiều dài đoạn dốc.",
 };
 
+const exposureReasons: Record<string, string> = {
+  ASSESSMENT_UNAVAILABLE: "Thiếu đánh giá hoặc ranh giới lưu vực.",
+  ASSESSMENT_COVERAGE_INCOMPLETE: "Đánh giá chưa phủ toàn bộ hành trình.",
+  ROAD_GEOMETRY_UNAVAILABLE: "Thiếu hình học của đoạn đường.",
+};
+
 function formatDistance(meters: number) {
   return meters < 1000 ? `${number.format(meters)} m` : `${number.format(meters / 1000)} km`;
 }
@@ -53,12 +59,15 @@ function RouteSummary({
             : number.format(route.travel_time_s / 60) + " phút dự kiến"}
         </span>
       </div>
-      {kind !== "baseline" && route.warning_distance_m === 0 && <p>0 m qua lưu vực cảnh báo</p>}
-      {!!route.warning_distance_m && (
+      {route.warning_distance_m != null ? (
         <p className="route-warning">
           {formatDistance(route.warning_distance_m)} qua lưu vực cảnh báo
-          {!!route.priority_review_distance_m &&
+          {route.priority_review_distance_m != null &&
             ` · ${formatDistance(route.priority_review_distance_m)} ở mức ưu tiên rà soát`}
+        </p>
+      ) : (
+        <p className="route-warning">
+          Chưa xác định quãng đường qua lưu vực cảnh báo. {exposureReasons[route.exposure_reason ?? ""]}
         </p>
       )}
       {terrain && (

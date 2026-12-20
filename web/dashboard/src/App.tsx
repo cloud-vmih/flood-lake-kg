@@ -1,11 +1,13 @@
+import { PriorityTrend, usePriorityTrend } from "./features/replay/PriorityTrend";
+import { LiveTrialSummary } from "./features/basins/LiveThresholdTrial";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 
 import { get, type RunMode } from "./api/client";
 import { BasinPanel } from "./features/basins/BasinPanel";
 import { ImpactExplorer, useExplanation } from "./features/basins/ImpactExplorer";
 import { Overview, Summary, priorities, type Metric, type PriorityFilter } from "./features/basins/Overview";
-import { basinPriority, levels, trialLevels } from "./features/basins/priority";
-import { useLiveWeather } from "./features/basins/liveWeather";
+import { basinPriority, levels, mapPriority, trialLevels } from "./features/basins/priority";
+import { forecastEnd, forecastHours, hasForecastHour, useLiveWeather } from "./features/basins/liveWeather";
 import { useBasinBase } from "./features/basins/useBasinBase";
 import { ReplayControls } from "./features/replay/ReplayControls";
 import { Events } from "./features/replay/Events";
@@ -153,6 +155,7 @@ export default function App() {
   );
   const timeline = replay.timeline;
   const index = slotIndex ?? Math.max(0, timeline?.slots.findIndex((item) => item.release_refs.length > 0) ?? 0);
+  const trends = usePriorityTrend(timeline?.run.replay_run_id);
   const replaySlot = timeline?.slots[index];
   const replayRef = replaySlot?.release_refs.find((ref) => ref.product_view === "CURRENT");
   const showRelease =
@@ -188,7 +191,8 @@ export default function App() {
   const basinOptions = geometry?.features.map(({ properties }) => properties.basin_id) ?? live?.basin_ids ?? [];
   const basin = basinOptions.includes(selected) || (!geometry && timeline) ? selected : "";
   const basinProperties = geometry?.features.find((feature) => feature.properties.basin_id === basin)?.properties;
-  const target = layer && { release_id: layer.release_id, target_time: layer.target_time };
+  const target = layer && { release_id: layer.release_id, target_time: layer.target_time,
+    graph_version: view?.release.graph_version };
   const routePanelOpen = panel === "routing";
   const stale = view?.status === "STALE";
   const routing = useRouting(target, routePanelOpen && !stale);
@@ -243,6 +247,7 @@ export default function App() {
   ]);
   const [focus, setFocus] = useState<Focus | null>(null);
   const [basemap, setBasemap] = useState<"dark" | "light" | "satellite">("dark");
+  const [terrainPriority, setTerrainPriority] = useState(false);
   const [opacity, setOpacity] = useState(0.65);
   const [wide, setWide] = useState(false);
   const [full, fullScreen] = useState(false);
@@ -271,7 +276,6 @@ export default function App() {
     setPanel(key === "routing" || key === "impact" ? key : "basin");
     fullScreen(false);
     if (key === "overview") {
-      select("");
       setFilter("ALL");
       setFocus({});
     }
@@ -281,7 +285,7 @@ export default function App() {
     if (
       filter !== "ALL" &&
       id &&
-      !layer?.features.some((f) => f.properties.basin_id === id && basinPriority(f.properties) === filter)
+      !displayGeometry?.features.some((f) => f.properties.basin_id === id && mapPriority(f.properties) === filter)
     )
       setFilter("ALL");
     if (id && screen === "overview" && !full) navigate("basin");
@@ -302,6 +306,8 @@ export default function App() {
   const version = view?.release.basin_version ?? base?.basin_version;
   const trialMap = useTrialMap(geometry, version, scope, showTrial && analytical,
                               live?.assessmentRevision ?? "", demoTarget);
+  const displayGeometry = showTrial ? trialMap.mapped : geometry;
+  const trialSignals = trialMap.result?.signals?.[basin];
   const referenceId = layer?.release_id ?? (!isLive ? replayReference : "");
   const inventory = useFacilities(
     scope,
@@ -314,8 +320,12 @@ export default function App() {
     [assetData, hidden],
   );
   const forecastTime = exactForecast
-    ? new Date((Math.floor(now / 3600000) + horizon) * 3600000).toISOString()
+    ? new Date(forecastEnd(now, horizon)).toISOString()
     : "";
+  const forecastSource = shownMetric === "runoff_mm" ? "gfs_surface" : "ifs_precip";
+  const availableForecastHours = live && !live.loading && !live.unavailable
+    ? new Set(forecastHours.filter((lead) => hasForecastHour(live, forecastEnd(now, lead), forecastSource, false)))
+    : undefined;
   const thematic = useThematicMap(
     geometry,
     version,
@@ -503,13 +513,14 @@ export default function App() {
               </div>
             )}
             <Summary
-              geometry={geometry}
+              geometry={displayGeometry}
+              trial={showTrial}
               filter={filter}
               onFilter={(value) => {
                 navigate("overview");
                 setFilter(value);
               }}
-              published={!!layer}
+              published={showTrial ? Boolean(displayGeometry) : !!layer}
             />
             <div className="workspace">
               <section className="map-panel" aria-label="Bản đồ lưu vực">
@@ -530,6 +541,10 @@ export default function App() {
                       <option value="satellite">Vệ tinh Sentinel‑2</option>
                     </select>
                   </label>
+                  {shownMetric === "elevation" && layer && <label>
+                    <input type="checkbox" checked={terrainPriority} onChange={e => setTerrainPriority(e.target.checked)} />
+                    Địa hình + nguy cơ
+                  </label>}
                   <label>Độ đậm lớp dữ liệu
                     <input aria-label="Độ đậm lớp dữ liệu" type="range" min="0.05" max="0.95" step="0.05"
                            value={opacity} onChange={(event) => setOpacity(Number(event.target.value))} />
@@ -557,6 +572,7 @@ export default function App() {
                   setRainSource={setRainSource}
                   horizon={exactForecast ? horizon : 0}
                   setHorizon={chooseHorizon}
+                  availableForecastHours={availableForecastHours}
                   places={places}
                   geometry={geometry}
                   focus={setFocus}
@@ -595,6 +611,7 @@ export default function App() {
                       reference={reference}
                       basemap={basemap}
                       opacity={opacity}
+                      terrainPriority={terrainPriority}
                       published={showTrial ? Boolean(trialMap.result) : !!layer}
                       pickPoints={
                         routing.pickSide === "origin"
@@ -612,7 +629,7 @@ export default function App() {
                         else routing.changePoint(routing.pickSide, id);
                       }}
                       metric={shownMetric}
-                      filter={!showTrial && layer ? filter : "ALL"}
+                      filter={showTrial || layer ? filter : "ALL"}
                       overlays={overlays}
                       overlay={showTrial ? undefined : explanation.data?.overlay}
                       highlighted={showTrial ? undefined : explanation.focusedFeature}
@@ -708,7 +725,13 @@ export default function App() {
                       return count ? <span key={key}><i style={{ background: item.color }} />{item.label} <b>{count}</b></span> : null;
                     })
                   ) : shownMetric !== "priority" ? (
-                    <ThemeLegend state={thematic} metric={shownMetric} selected={basin} />
+                    <>
+                      <ThemeLegend state={thematic} metric={shownMetric} selected={basin} />
+                      {shownMetric === "elevation" && terrainPriority && layer && (
+                        (["PRIORITY_REVIEW", "MONITOR"] as const).map(level =>
+                          <span key={level}><i style={{ background: levels[level].color }} />{levels[level].label}</span>)
+                      )}
+                    </>
                   ) : layer ? (
                     <>
                       {priorities.map((level) => (
@@ -731,6 +754,22 @@ export default function App() {
                 </div>
               </section>
               <div className="workspace-sidebar" key={screen + basin}>
+                <div className="workspace-views" role="group" aria-label="Góc nhìn nghiệp vụ">
+                  <button type="button" aria-pressed={!routePanelOpen}
+                    onClick={() => navigate("overview")}>Theo dõi địa bàn</button>
+                  <button type="button" aria-pressed={routePanelOpen}
+                    onClick={() => navigate("routing")}>Điều phối di chuyển</button>
+                </div>
+                {(routePanelOpen || panel === "impact") && isLive && trialOn && target && (
+                  <p className="workspace-reference">Bản công bố Gold · {localTime(target.target_time)} UTC+7</p>
+                )}
+                {timeline && screen === "overview" && (
+                  <details className="overview-panel">
+                    <summary>Biến động mức ưu tiên</summary>
+                    <PriorityTrend slots={trends?.slots} error={trends?.error} index={index}
+                      localTime={localTime} select={next => { setSlotIndex(next); setPlayReset(v => v + 1); }} />
+                  </details>
+                )}
                 {isLive && panel === "basin" && (
                   <>
                     {!liveHistoryAt && <PointForecast basin={selected} onSelectBasin={select} />}
@@ -741,7 +780,9 @@ export default function App() {
                         onChange={(e) => setProduct(e.target.value === "PROJECTED" ? "PROJECTED" : "CURRENT")}
                       >
                         <option value="CURRENT">Đánh giá hiện tại</option>
-                        <option value="PROJECTED">Đánh giá dự phóng Gold</option>
+                        <option value="PROJECTED">
+                          Đánh giá dự phóng Gold · Cần release dự phóng
+                        </option>
                       </select>
                     </label>}
                     <LivePanel
@@ -754,15 +795,17 @@ export default function App() {
                       localTime={localTime}
                       demoTarget={demoTarget}
                       historyAt={liveHistoryAt}
+                      showTrialDetail={!showTrial}
                     />
                   </>
                 )}
-                {(screen === "overview" || (screen === "basin" && !basin)) && layer ? (
+                {(screen === "overview" || (screen === "basin" && !basin)) && displayGeometry && (showTrial || layer) ? (
                   <Overview
-                    geometry={layer}
+                    geometry={displayGeometry}
                     places={places}
                     filter={filter}
-                    hours={hours}
+                    hours={showTrial ? 3 : hours}
+                    previousLevels={!showTrial && hours === 3 ? trends?.slots?.[index]?.previous_levels : undefined}
                     select={(id) => {
                       choose(id);
                       setFocus({ basin: id });
@@ -820,14 +863,19 @@ export default function App() {
                         </button>
                       </div>
                     )}
-                    <BasinPanel
+                    {showTrial ? <section className="overview-panel" aria-label="Chi tiết ngưỡng Live">
+                      <h2>Lưu vực {basin}</h2>
+                      {trialMap.result?.target_time && <p>PDIR‑Now · {localTime(trialMap.result.target_time)} · {trialMap.result.threshold_version}</p>}
+                      {trialSignals ? <LiveTrialSummary signals={trialSignals} /> : <p>{trialMap.message || "Chưa có tín hiệu cho lưu vực này."}</p>}
+                      <p className="muted">Tác động và định tuyến dùng mốc Gold công bố riêng.</p>
+                    </section> : <BasinPanel
                       basin={basin}
                       target={target}
                       mode={mode}
                       hours={hours}
                       setHours={setHours}
                       properties={basinProperties}
-                    />
+                    />}
                     {timeline && basin && (
                       <ReplaySeries
                         runId={timeline.run.replay_run_id}
@@ -842,12 +890,6 @@ export default function App() {
                       />
                     )}
                   </>
-                )}
-                {screen === "overview" && (
-                  <button className="shortcut" onClick={() => navigate("routing")}>
-                    <Route />
-                    Định tuyến
-                  </button>
                 )}
               </div>
             </div>

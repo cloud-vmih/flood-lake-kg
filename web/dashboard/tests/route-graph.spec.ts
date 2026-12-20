@@ -247,3 +247,104 @@ test("supplemental place is submitted as a simulation pin, never as a release ID
   await page.getByRole("button", { name: "Tìm tuyến" }).click();
   await expect(page.getByText(/Chưa tìm thấy tuyến đủ dữ liệu/)).toBeVisible();
 });
+
+test("opens a road crossing and river without duplicating graph nodes", async ({ page }) => {
+  const graphVersion = "kg-test";
+  const road = { id: "road-A", key: "a", label: "Đường A", kind: "RoadEdgeNode" };
+  const crossing = { id: "cross-A", key: "b", label: "Điểm giao B", kind: "CrossingNode" };
+  const river = { id: "river-A", key: "c", label: "Sông C", kind: "RiverReachNode" };
+  const edge = (id: string, label: string, source: string, target: string) => ({ id, label, source, target });
+  await page.route("**/api/v1/impact/basins/*/explain?*", route =>
+    route.fulfill({ json: {
+      release_id, target_time: times[0], basin_id, impact: {}, roads: [], warnings: [],
+      graph: { status: "OK", graph_version: graphVersion, rows: [
+        { root: { id: "root", key: basin_id }, node: road, depth: 1, edges: [edge("a", "INTERSECTS", road.id, "root")] },
+      ] },
+      overlay: { type: "FeatureCollection", features: [] },
+    } }));
+  await page.route("**/api/v1/impact/graph/links?*", route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("release_id")).toBe(release_id);
+    const fromRoad = query.get("node_kind") === "RoadEdgeNode";
+    return route.fulfill({ json: {
+      release_id, target_time: times[0],
+      graph: { status: "OK", graph_version: graphVersion, rows: [
+        fromRoad
+          ? { root: road, node: crossing, depth: 1, edges: [edge("b", "ON_ROAD", crossing.id, road.id)] }
+          : { root: crossing, node: river, depth: 1, edges: [edge("c", "CROSSES", crossing.id, river.id)] },
+      ] },
+    } });
+  });
+  await page.goto("/impact" + url);
+  await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin_id);
+  const directory = page.locator(".graph-directory");
+  await directory.getByRole("button", { name: /Đường A/ }).click();
+  await directory.getByRole("button", { name: "Xem liên kết" }).click();
+  await directory.getByRole("button", { name: /Điểm giao B/ }).click();
+  await directory.getByRole("button", { name: "Xem liên kết" }).click();
+  await expect(directory.getByRole("button", { name: /Sông C/ })).toHaveCount(1);
+  await directory.getByRole("button", { name: /Đường A/ }).click();
+  await directory.getByRole("button", { name: "Thu gọn liên kết" }).click();
+  await expect(directory.getByRole("button", { name: /Sông C/ })).toHaveCount(0);
+  await directory.getByRole("button", { name: "Xem liên kết" }).click();
+  await expect(directory.getByRole("button", { name: /Điểm giao B/ })).toHaveCount(1);
+});
+
+test("an unavailable or empty KG keeps Gold totals and old links cannot replace a newer hour", async ({ page }) => {
+  const root = { id: "basin", key: basin_id };
+  const road = { id: "road-A", key: "a", label: "Đường A", kind: "RoadEdgeNode" };
+  const version = (target: string) => target === times[0] ? "graph-first" : "graph-second";
+  const time = (url: string) => new URL(url).searchParams.get("target_time")!;
+  let linkRequests = 0;
+  let finishOld: () => void = () => undefined;
+  const oldResponse = new Promise<void>(resolve => { finishOld = resolve; });
+  await page.route("**/api/v1/impact/basins/*/explain?*", route => {
+    const target_time = time(route.request().url());
+    return route.fulfill({ json: {
+      release_id, target_time, basin_id, impact: { population_estimate: 123 }, roads: [], warnings: [],
+      graph: { status: "OK", graph_version: version(target_time), rows: [
+        { root, node: road, depth: 1, edges: [{ id: "e", source: road.id, target: root.id, label: "INTERSECTS" }] },
+      ] },
+      overlay: { type: "FeatureCollection", features: [] },
+    } });
+  });
+  await page.route("**/api/v1/impact/graph/links?*", async route => {
+    const target_time = time(route.request().url());
+    const count = ++linkRequests;
+    if (count === 3) await oldResponse;
+    await route.fulfill({ json: {
+      release_id, target_time,
+      graph: {
+        graph_version: version(target_time),
+        status: count === 1 ? "UNAVAILABLE" : "OK",
+        rows: count >= 3 ? [{
+          root: road, depth: 1, edges: [],
+          node: { id: "c", key: "c", kind: "CrossingNode", label: count === 3 ? "Điểm giao cũ" : "Điểm giao mới" },
+        }] : [],
+      },
+    } }).catch((error) => { if (count !== 3) throw error; });
+  });
+  await page.goto("/impact" + url);
+  await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin_id);
+  const directory = page.locator(".graph-directory");
+  try {
+    await directory.getByRole("button", { name: /Đường A/ }).click();
+    const open = directory.getByRole("button", { name: "Xem liên kết" });
+    await open.click();
+    await expect(directory.getByText("Chưa đọc được liên kết. Có thể thử lại.")).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Tác động và đồ thị tri thức" })).toContainText("123");
+    await open.click();
+    await expect(directory.getByText("Không có liên kết trong phiên bản này.")).toBeVisible();
+    await directory.getByRole("button", { name: "Thu gọn liên kết" }).click();
+    await open.click();
+    await expect.poll(() => linkRequests).toBe(3);
+    await page.getByLabel("Giờ hồi cứu").selectOption(times[1]);
+    await expect(page.getByText("graph-second", { exact: true })).toBeVisible();
+    await directory.getByRole("button", { name: /Đường A/ }).click();
+    await open.click();
+    await expect(directory.getByText("Điểm giao mới", { exact: true })).toBeVisible();
+  } finally {
+    finishOld();
+  }
+  await expect(directory.getByText("Điểm giao cũ", { exact: true })).toHaveCount(0);
+});

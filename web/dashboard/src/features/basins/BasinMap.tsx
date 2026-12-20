@@ -13,7 +13,7 @@ import { useEffect, useRef, useState } from "react";
 
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { BasinGeometry, RoutingPoint, RoutingResult } from "../../api/client";
-import { basinPriority, levels, mapPriority, mapPriorityLabel, trialLevels } from "./priority";
+import { levels, mapPriority, mapPriorityLabel, trialLevels } from "./priority";
 import { mapMetrics, type Metric, type PriorityFilter } from "./Overview";
 import { categories, colorScale, isRaster, rasterSampler, valueLabel, type Facilities } from "./mapData";
 import { addLabels, addReferenceLayers } from "./contextLayers";
@@ -45,6 +45,7 @@ export default function BasinMap({
   mapPoints,
   basemap,
   opacity,
+  terrainPriority = false,
   onPick,
   highlighted,
   published,
@@ -57,6 +58,7 @@ export default function BasinMap({
   mapPoints?: RoutingPoint[];
   basemap: "dark" | "light" | "satellite";
   opacity: number;
+  terrainPriority?: boolean;
   onPick: (id: string | { longitude: number; latitude: number }) => void;
   highlighted?: string;
   published: boolean;
@@ -163,6 +165,19 @@ export default function BasinMap({
         type: "line",
         source: BASINS,
         paint: { "line-color": "#173744", "line-width": 1, "line-opacity": 0.85 },
+      });
+      instance.addLayer({
+        id: "basin-terrain-priority",
+        type: "line",
+        source: BASINS,
+        layout: { visibility: "none" },
+        filter: ["in", ["get", "display_priority"], ["literal", ["PRIORITY_REVIEW", "MONITOR"]]],
+        paint: {
+          "line-color": ["match", ["get", "display_priority"], "PRIORITY_REVIEW",
+            levels.PRIORITY_REVIEW.color, levels.MONITOR.color],
+          "line-width": 2.5,
+          "line-opacity": 0.95,
+        },
       });
       instance.addLayer({
         id: "basin-selected",
@@ -393,7 +408,7 @@ export default function BasinMap({
         ? {
             type: "FeatureCollection",
             features: layer.features
-              .filter(({ properties }) => filter === "ALL" || basinPriority(properties) === filter)
+              .filter(({ properties }) => filter === "ALL" || mapPriority(properties) === filter)
               .map((feature) => ({
                 ...feature,
                 properties: { ...feature.properties, display_priority: mapPriority(feature.properties) },
@@ -673,12 +688,14 @@ export default function BasinMap({
     popup.current?.remove();
     for (const id of ["landcover", "elevation"])
       map.current.setLayoutProperty(id, "visibility", metric === id ? "visible" : "none");
+    map.current.setLayoutProperty("basin-terrain-priority", "visibility",
+      metric === "elevation" && terrainPriority && published ? "visible" : "none");
     map.current.setPaintProperty(
       "basin-fill",
       "fill-opacity",
       isRaster(metric) ? 0 : Math.min(opacity, metric !== "priority" ? 0.92 : published ? 1 : 0.24),
     );
-  }, [ready, published, metric, opacity]);
+  }, [ready, published, metric, opacity, terrainPriority]);
   useEffect(() => {
     if (!ready || !map.current) return;
     popup.current?.remove();

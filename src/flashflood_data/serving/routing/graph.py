@@ -224,7 +224,10 @@ class Network:
         geometries = []
         for arc in arcs:
             if arc.road.geometry_wkb is not None:
-                line = project_geometry(from_wkb(arc.road.geometry_wkb))
+                geometry = from_wkb(arc.road.geometry_wkb, on_invalid="ignore")
+                if geometry is None or geometry.geom_type != "LineString" or geometry.is_empty:
+                    continue
+                line = project_geometry(geometry)
                 part = substring(line, arc.start, arc.end, normalized=True)
                 if part.geom_type == "LineString":
                     geometries.append(list(transform(_BACK, part).coords))

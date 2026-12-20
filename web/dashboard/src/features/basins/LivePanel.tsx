@@ -1,8 +1,7 @@
 import { CloudRain, Waves } from "lucide-react";
 import { LiveThresholdTrial } from "./LiveThresholdTrial";
-import type { GridWeather } from "./liveWeather";
+import { forecastEnd, forecastHours, hasForecastHour, type GridWeather } from "./liveWeather";
 
-const HOUR_MS = 3600000;
 function age(end: string, now: number) {
   const minutes = Math.floor((now - Date.parse(end)) / 60000);
   if (minutes < 1) return "Vừa kết thúc";
@@ -19,6 +18,7 @@ export function LivePanel({
   localTime,
   demoTarget,
   historyAt,
+  showTrialDetail = true,
 }: {
   now: number;
   live: GridWeather | null;
@@ -29,8 +29,9 @@ export function LivePanel({
   localTime: (s: string) => string;
   demoTarget?: string;
   historyAt?: string;
+  showTrialDetail?: boolean;
 }) {
-  const forecastEnd = Math.floor(now / HOUR_MS) * HOUR_MS + horizon * HOUR_MS;
+  const forecastTime = forecastEnd(now, horizon);
   return (
     <section className="live-panel" aria-label="Thời tiết theo lưu vực">
       <h2>Thời tiết {selected ? "· " + selected : "theo lưu vực"}</h2>
@@ -43,9 +44,10 @@ export function LivePanel({
             value={horizon}
             onChange={(e) => setHorizon(Number(e.target.value))}
           >
-            {[1, 2, 3, 4, 5, 6].map((n) => (
+            {forecastHours.map((n) => (
               <option key={n} value={n}>
-                {localTime(new Date(forecastEnd + (n - horizon) * HOUR_MS).toISOString())}
+                {localTime(new Date(forecastEnd(now, n)).toISOString())}
+                {!hasForecastHour(live, forecastEnd(now, n), undefined, !!selected) && " · Chưa có dữ liệu"}
               </option>
             ))}
           </select>
@@ -71,7 +73,7 @@ export function LivePanel({
       {live?.sources.map((source) => {
         const forecast = source.source === "gfs_surface" || source.source === "ifs_precip";
         const reading = forecast && !historyAt
-          ? source.windows.find((row) => Date.parse(row.window_end) === forecastEnd)
+          ? source.windows.find((row) => Date.parse(row.window_end) === forecastTime)
           : source.windows.at(-1);
         const lastEnd = source.windows.at(-1)?.window_end;
         const name = {
@@ -125,7 +127,7 @@ export function LivePanel({
           </p>
         );
       })}
-      {(!historyAt || demoTarget) && <LiveThresholdTrial scope={scope} basin={selected} localTime={localTime}
+      {showTrialDetail && (!historyAt || demoTarget) && <LiveThresholdTrial scope={scope} basin={selected} localTime={localTime}
                           revision={live?.assessmentRevision} demoTarget={demoTarget} />}
     </section>
   );
