@@ -21,10 +21,10 @@ bootstrap:
 setup:
 	$(PYTHON) -c 'import sys; assert sys.version_info[:2] == (3, 11), f"Python 3.11 required, got {sys.version.split()[0]}"'
 	$(PYTHON) -m venv .venv
-	$(VENV_PYTHON) -m pip install -r requirements.lock
+	$(VENV_PYTHON) -m pip install -r requirements.lock -r requirements/test.txt
 
 test:
-	env -u MAKEFLAGS -u MAKELEVEL .venv/bin/pytest -q
+	env -u MAKEFLAGS -u MAKELEVEL $(VENV_PYTHON) -m pytest -q
 
 
 lint:
@@ -69,10 +69,9 @@ lakehouse-all-up: lakehouse-init
 simulation-up: lakehouse-init
 	tools/bootstrap/check_docker_access.sh
 	docker compose --profile '*' up -d --wait \
-		trino neo4j kafka simulation-api simulation-worker dashboard-routing dashboard-api dashboard-web \
+		trino neo4j kafka redis simulation-api simulation-worker dashboard-routing dashboard-api dashboard-web \
 		airflow-api-server airflow-scheduler airflow-dag-processor gold-impact-worker simulation-dispatch
-	@curl -fsS --retry 5 --retry-connrefused --retry-delay 2 --max-time 10 http://127.0.0.1:8097/api/v1/simulations/capabilities | \
-		$(PYTHON) -c 'import json,sys; flags=json.load(sys.stdin); flags.get("enabled") or sys.exit("Simulation unavailable. Check LIVE_SIMULATION_ENABLED and simulation-api."); print("http://127.0.0.1:8097/?mode=simulation", "Gold:", flags.get("gold_enabled"))'
+	@docker compose --profile '*' exec -T simulation-api python -c 'import json,sys,urllib.request; flags=json.load(urllib.request.urlopen("http://127.0.0.1:8080/api/v1/simulations/capabilities", timeout=10)); flags.get("enabled") or sys.exit("Simulation unavailable. Check LIVE_SIMULATION_ENABLED and simulation-api."); print("http://127.0.0.1:8097/?mode=simulation", "Gold:", flags.get("gold_enabled"))'
 
 lakehouse-status:
 	tools/bootstrap/check_docker_access.sh

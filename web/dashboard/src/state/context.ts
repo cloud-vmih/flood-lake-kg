@@ -22,9 +22,9 @@ const LIVE_POLL_MS = 30_000;
 
 export function usePublishedView(
   mode: RunMode, scope: string, pinnedRelease: string, slot: string, refresh: number, active = true, hours = 3,
-  product = "CURRENT", history = false,
+  product = "CURRENT", history = false, publicRead = false, archivedScenario = false,
 ): ViewState {
-  const key = JSON.stringify([mode, scope, pinnedRelease, slot, active, hours, product, history]);
+  const key = JSON.stringify([mode, scope, pinnedRelease, slot, active, hours, product, history, publicRead, archivedScenario]);
   const [state, setState] = useState<ViewState>({ key, phase: "loading", view: null });
   const latestView = useRef<ViewState>(state);
 
@@ -44,16 +44,18 @@ export function usePublishedView(
       const prior = latestView.current.key === key ? latestView.current.view : null;
       try {
         const found = history
-          ? await get<Discovery>("live/history/release", { scope_id: scope, target_time: slot }, signal)
+          ? await get<Discovery>(publicRead ? "public/history/release" : "live/history/release", { scope_id: scope, target_time: slot }, signal)
           : pinnedRelease
-          ? await getRelease(pinnedRelease, signal)
-          : await discover(scope, mode, signal, product);
+          ? await getRelease(pinnedRelease, signal, publicRead)
+          : await discover(scope, mode, signal, product, publicRead);
         if (!found.release) {
           update({ phase: "empty", view: null });
           return;
         }
         const { release, status } = found;
-        if (release.scope_id !== scope || (!history && release.run_mode !== mode) || release.product_view !== product) {
+        if (release.scope_id !== scope || (archivedScenario
+          ? release.run_mode !== "operational" && release.run_mode !== "retrospective"
+          : (!history && release.run_mode !== mode) || release.product_view !== product)) {
           throw new Error("Release không thuộc chế độ hoặc phạm vi đang chọn.");
         }
         const targets = [...release.target_times].sort((a, b) => Date.parse(a) - Date.parse(b));
@@ -64,8 +66,9 @@ export function usePublishedView(
         const layer = prior?.release.release_id === release.release_id
           && Date.parse(prior.layer.target_time) === Date.parse(targetTime)
           ? prior.layer
-          : await loadBasins({ release_id: release.release_id, target_time: targetTime }, signal, hours);
-        update({ phase: "ready", view: { release, status: !history && layer.status === "STALE" ? "STALE" : status, layer } });
+          : await loadBasins({ release_id: release.release_id, target_time: targetTime }, signal, hours, publicRead);
+        update({ phase: "ready", view: { release, status: archivedScenario ? "PUBLISHED"
+          : !history && layer.status === "STALE" ? "STALE" : status, layer } });
       } catch (error) {
         const expired = prior && mode === "operational"
           && Date.now() >= Date.parse(prior.release.freshness_deadline);
@@ -83,7 +86,7 @@ export function usePublishedView(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [key, mode, scope, pinnedRelease, slot, refresh, active, hours, product, history]);
+  }, [key, mode, scope, pinnedRelease, slot, refresh, active, hours, product, history, publicRead, archivedScenario]);
 
   if (!active) return { key, phase: "empty", view: null };
   return state.key === key ? state : { key, phase: "loading", view: null };

@@ -167,12 +167,16 @@ def config_fingerprint(config: FloodConfig, *, policy_path: Path) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def flood_config_hash(mentions, events, root: Path, pipeline: str) -> str:
+def flood_config_hash(mentions, events, root: Path, pipeline: str, *, reviews=None) -> str:
     """Event builds also depend on the active mention extraction configuration."""
     from flashflood_data.pipelines.flood_events.normalize import NORMALIZATION_VERSION
+    from flashflood_data.shared.flood_review import load_reviews, review_directory
 
+    if reviews is None:
+        reviews = load_reviews(review_directory(root))
     values = [
         NORMALIZATION_VERSION,
+        json.dumps(reviews, sort_keys=True),
         config_fingerprint(mentions, policy_path=root / mentions.quality_policy_path),
     ]
     if pipeline == "silver_flood_events":

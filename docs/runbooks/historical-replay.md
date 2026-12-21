@@ -36,3 +36,58 @@ Khi đổi `routing_policy_id` của Gold Impact, trigger `gold_flood_replay`
 với `fill_missing: true` và các `release_ids` của timeline cần cập nhật.
 DAG dùng lại Assessment đã công bố cho những giờ đã có trong danh sách,
 chạy lại Impact theo policy mới và công bố timeline với các release mới.
+
+## Đối soát 12 giờ ngày 26–27/07/2025
+
+Lượt `replay_son_la_20250726_12h` dùng cấu hình trong
+[kế hoạch triển khai](../superpowers/plans/2026-12-19-dashboard-routing-replay-kg.vi.md).
+Khoảng phát lại từ 19:00 ngày 26/07 đến hết mốc 06:00 ngày 27/07 theo UTC+7.
+Timeline có thể chứa giờ thiếu dữ liệu. Số lưu vực có cả hai tín hiệu ở mỗi
+slot là một chỉ số riêng.
+
+Lượt này đã công bố **12/12 mốc**, dùng lại 4 release và tính bù 8 release.
+Snapshot bảng slot là `5714127477979783284`.
+[Mở timeline 12 giờ trên dashboard](http://127.0.0.1:8097/?replay=replay-0d82cdeae035dbc438c81695d1b797f42e5bc1b6f3c819bd2c98ed6c710d9c99).
+
+```bash
+.venv/bin/python tools/replay_demo/export_replay_evidence.py \
+  --replay-id replay-0d82cdeae035dbc438c81695d1b797f42e5bc1b6f3c819bd2c98ed6c710d9c99 \
+  --basin-id 4121025390 \
+  --out dataset/replay_evidence/2025-07-26-12h
+```
+
+`slots.csv` chứa số đếm và trạng thái từng giờ. `basin_signals.csv` có chuỗi
+mưa, mưa dư, runoff, nguồn và ngưỡng của Chiềng Sơ. `context.json` giữ các mã
+snapshot và cấu hình của timeline. Mỗi giờ có 179 lưu vực, trong đó 168–173
+lưu vực có cả hai tỷ số Policy A. Chuỗi Chiềng Sơ dùng mưa và runoff ERA5-Land
+ở cả 12 mốc. Đã kiểm tra chuyển ngày tại 00:00 và lưu ảnh `timeline-midnight.png`.
+
+Nếu `publish_missing_assessments` đã thành công và lỗi xảy ra ở
+`compute_missing_impacts`, kiểm tra log Gold Impact worker và MinIO. Lượt
+12 giờ từng gặp lỗi Polaris 500 khi đọc `silver.road_access_point` do ổ
+`/data` của MinIO tạm offline vì đọc ghi chậm. Kiểm tra lại khả năng đọc
+bảng sau khi dịch vụ phục hồi. Trong Grid của đúng run, clear
+`compute_missing_impacts` và các task công bố phía sau để dùng lại
+Assessment đã ghi.
+
+### Ca tuyến Xốp Cộp – Bệnh viện Đa khoa khu vực Phù Yên
+
+```bash
+.venv/bin/python tools/replay_demo/export_route_comparison.py \
+  --release-id risk-release-3fd72545aa47760ea4ba0acfd53a06bdb4e145486e82cb02898e1832b87b4f1f \
+  --target-time 2025-07-26T20:00:00Z \
+  --origin 9a4cf0e954a33c32109f4f7c04f4ef06dac20d899ccc110d659a042c7fec8738 \
+  --destination 64ed5f3cb0c8591b8d40af1668b892acd9a28e14336d3deef495160c664d3272 \
+  --out dataset/replay_evidence/2025-07-27-0300
+```
+
+| Phương án | Chiều dài (km) | ETA (phút) | Qua lưu vực gắn cờ (km) | Qua vùng ưu tiên (km) |
+| --- | ---: | ---: | ---: | ---: |
+| Cơ sở | 180,090 | 247,23 | 148,276 | 110,807 |
+| Đề xuất | 180,211 | 247,17 | 148,276 | 110,807 |
+| Tuyến vòng | 180,136 | 249,12 | 148,276 | 110,807 |
+
+Chế độ strict trả `NO_VERIFIED_ROUTE`. Ca thử dùng profile ô tô của release
+03:00. Số liệu được đo trên các phần cạnh đã đi, cùng bộ ranh giới và mức
+đánh giá. Hai phương án có thể khác chiều dài mà vẫn đi qua cùng số km được
+gắn cờ.

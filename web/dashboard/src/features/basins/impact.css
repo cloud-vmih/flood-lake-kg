@@ -1,11 +1,70 @@
 .impact-panel {
   font-size: 13px;
-  color: #e8f2fc;
+  color: light-dark(#182e43, #e8f2fc);
   line-height: 1.45;
 }
+.impact-map-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 8px 12px;
+  border-bottom: 1px solid light-dark(#c6d5e2, #26394f);
+  font-size: 12px;
+  color: light-dark(#405e78, #bfd0e5);
+}
+.impact-map-control label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: light-dark(#182e43, #e9f7ff);
+}
+.impact-map-control select {
+  max-width: min(43vw, 215px);
+  min-height: 36px;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+}
+.impact-map-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid light-dark(#a7bfd3, #3d6478);
+  border-radius: 6px;
+  color: light-dark(#075778, #c6effe);
+  font-size: 12px;
+}
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  margin-bottom: 9px;
+  color: light-dark(#405e78, #bdcde1);
+  font-size: 11px;
+}
+.graph-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.graph-legend i { width: 9px; height: 9px; border-radius: 50%; }
+.impact-panel .graph-relations { max-height: 42dvh; overflow: auto; }
+.graph-dialog .graph-relations { max-height: none; }
 .impact-panel .impact-basin {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
   margin: 3px 0 15px;
-  color: #42c6fc;
+  color: light-dark(#075778, #42c6fc);
+}
+.impact-priority {
+  border: 1px solid currentColor;
+  border-radius: 20px;
+  padding: 2px 7px;
+  font-size: 11px;
 }
 .impact-panel .window-tabs {
   margin-bottom: 10px;
@@ -25,18 +84,18 @@
   margin: 14px 0 10px;
   border-radius: 9px;
   overflow: hidden;
-  background: #26394f;
-  border: 1px solid #26394f;
+  background: light-dark(#e7eff6, #26394f);
+  border: 1px solid light-dark(#c6d5e2, #26394f);
 }
 .impact-values div {
-  background: #0c1929;
+  background: light-dark(#ffffff, #0c1929);
   padding: 10px 12px;
 }
 .impact-values dt,
 .graph-directory p,
 .graph-relations span {
   font-size: 12px;
-  color: #afc4db;
+  color: light-dark(#405e78, #afc4db);
 }
 .impact-values dd {
   font-size: 19px;
@@ -57,32 +116,33 @@
 }
 .graph-toolbar {
   justify-content: space-between;
+  flex-wrap: wrap;
 }
 .graph-content button,
 .graph-content select {
-  background: #16283d;
-  border: 1px solid #304762;
+  background: light-dark(#e7eff6, #16283d);
+  border: 1px solid light-dark(#c6d5e2, #304762);
   padding: 7px 9px;
   border-radius: 6px;
-  color: #eaf4ff;
+  color: light-dark(#182e43, #eaf4ff);
   font-size: 12px;
   min-width: 0;
 }
 .graph-toolbar button {
-  color: #61d2ff;
+  color: light-dark(#075778, #61d2ff);
   flex-shrink: 0;
 }
 .graph-content button:hover,
 .graph-content button[aria-pressed="true"] {
   border-color: #42c6fc;
-  background: #153149;
+  background: light-dark(#dfedf7, #153149);
 }
 .graph-frame {
   position: relative;
   min-height: 215px;
-  border: 1px solid #26394f;
+  border: 1px solid light-dark(#c6d5e2, #26394f);
   border-radius: 9px;
-  background: #0a1727;
+  background: light-dark(#ffffff, #0a1727);
   overflow: hidden;
 }
 .impact-graph {
@@ -121,17 +181,23 @@
 .graph-relations strong {
   font-size: 13px;
 }
+.graph-relations .graph-link-action {
+  width: fit-content;
+  margin: 4px 0 6px;
+  padding: 5px 9px;
+  color: light-dark(#075778, #a8e7f7);
+}
 .graph-relations small {
   display: block;
   padding: 7px;
-  color: #b1c9df;
+  color: light-dark(#075778, #b1c9df);
 }
 .graph-dialog {
   width: min(96vw, 1280px);
-  background: #101e30;
-  border: 1px solid #304762;
+  background: light-dark(#ffffff, #101e30);
+  border: 1px solid light-dark(#c6d5e2, #304762);
   border-radius: 12px;
-  color: white;
+  color: light-dark(#182e43, white);
   margin: auto;
   padding: 16px;
 }
@@ -157,7 +223,7 @@
   }
 }
 .impact-panel details { margin-top: 12px; }
-.impact-panel details summary { cursor: pointer; color: #9bdaf6; }
+.impact-panel details summary { cursor: pointer; color: light-dark(#075778, #9bdaf6); }
 .impact-panel details ul { padding: 0; list-style: none; max-height: 250px; overflow: auto; }
 .impact-panel details li button {
   background: transparent;
@@ -169,4 +235,4 @@
   text-align: left;
   cursor: pointer;
 }
-.impact-panel details li button:hover { color: #61d2ff; background: #153149; }
+.impact-panel details li button:hover { color: light-dark(#075778, #61d2ff); background: light-dark(#dfedf7, #153149); }

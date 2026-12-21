@@ -60,8 +60,16 @@ def test_storage_services_have_health_and_memory_bounds() -> None:
     assert items["minio-bootstrap"]["depends_on"]["minio"]["condition"] == "service_healthy"
 
 
-def test_forbidden_heavy_services_are_absent() -> None:
-    assert not ({"redis", "spark", "kafka", "flink", "airflow-worker"} & services().keys())
+def test_optional_heavy_services_are_profile_gated() -> None:
+    items = services()
+    assert not ({"spark", "flink", "airflow-worker"} & items.keys())
+    for name in ("redis", "kafka"):
+        assert "live" in items[name]["profiles"]
+
+
+def test_simulation_api_healthcheck_waits_for_the_http_server() -> None:
+    check = services()["simulation-api"]["healthcheck"]["test"]
+    assert "127.0.0.1:8080/api/v1/simulations/capabilities" in " ".join(check)
 
 
 def test_polaris_is_rest_persistent_and_resource_bounded() -> None:
@@ -119,7 +127,7 @@ def test_airflow_uses_basic_v3_local_executor_topology() -> None:
     assert env["AIRFLOW__CORE__PARALLELISM"] == "4"
     assert env["AIRFLOW__CORE__LOAD_EXAMPLES"] == "false"
     assert items["airflow-api-server"]["ports"] == ["127.0.0.1:8080:8080"]
-    assert items["airflow-scheduler"]["mem_limit"] == "1280m"
+    assert items["airflow-scheduler"]["mem_limit"] == "${AIRFLOW_SCHEDULER_MEMORY:-2g}"
     assert "entrypoint" not in items["airflow-init"]
     assert items["airflow-init"]["command"][:2] == ["bash", "-c"]
 
@@ -178,6 +186,7 @@ def test_long_running_services_fit_memory_budget() -> None:
     }
 
     def mib(value: str) -> int:
+        value = value.split(":-", 1)[-1].removesuffix("}")
         return int(value[:-1]) * (1024 if value.endswith("g") else 1)
 
-    assert sum(mib(items[name]["mem_limit"]) for name in names) <= 4608
+    assert sum(mib(items[name]["mem_limit"]) for name in names) <= 5632

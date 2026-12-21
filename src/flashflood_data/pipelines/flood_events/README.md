@@ -1,11 +1,15 @@
-# Flood event pipeline
+# Flood events
 
-Package này là owner của dữ liệu sự kiện lũ và hiện mới chứa code có thể tái sử dụng cho pipeline
-tương lai:
+[Hướng dẫn vận hành và duyệt tin](../../../../docs/runbooks/flood_news_review.vi.md)
 
-- `bronze.py`: parse Excel/CSV thành record Bronze source-faithful.
-- `legacy_input.py`: đọc workbook bằng chứng cũ và resolve địa giới theo thời gian hiệu lực.
+| Bước | Đọc mã theo thứ tự |
+| --- | --- |
+| Bảng lịch sử | DAG `historical_flood_to_bronze` → `historical_ingest.py` → `bronze.py`. |
+| Báo điện tử | DAG `flood_news_collection` → `tools/news_crawl/discover_articles.py` → package `flashflood_data.news` → `news_batch.py` chọn phiên bản còn thiếu → `news_ingest.py` nạp Raw, Bronze và audit. |
+| Trích bằng chứng | `airflow.py` → `runtime.py` ghim snapshot → `spark_job.py` → `reader.py`, `normalize.py`, `document_revision.py` → `mentions.py`, `extractors/rules.py`, `gazetteer.py`. |
+| Duyệt | Dashboard → `serving/flood_review.py` → `shared/flood_review.py` lưu quyết định. Nút công bố gửi một mã lô vào `flood_news_collection` với `review_only=true`. `curation.py` áp dụng đúng lô đó trên Spark. |
+| Hợp nhất | `silver_flood_events` → `incremental.py` → `events.py` và `consolidate.py` → `basin_link.py`. Đầu ra gồm sự kiện, bằng chứng và liên kết lưu vực. |
 
-Hai static DAG không import package này và không còn xử lý flood event. Các file `airflow.py`,
-`runtime.py`, Landing service và Bronze writer sẽ được bổ sung khi triển khai milestone P2 trong
-`docs/implementation_priority_todo.md`.
+Hai bước Silver dùng chung `quality.py`, `staging.py` và publisher Iceberg.
+DAG thu thập gọi trực tiếp các task Silver. Có thể chạy từng DAG Silver riêng
+để kiểm tra. KG và Replay đọc các bản công bố đã audit.

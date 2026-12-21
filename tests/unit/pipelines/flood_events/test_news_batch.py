@@ -66,3 +66,36 @@ def test_no_matches_need_no_bronze_table(tmp_path):
     runtime = Mock(root=Path(__file__).resolve().parents[4])
     assert news_batch.publish_news(runtime, manifest) == {"available": 0, "processed": 0}
     runtime.table_store.ensure_table.assert_not_called()
+
+
+def test_invalid_batch_limit_cannot_silently_drop_the_queue(tmp_path):
+    import pytest
+
+    runtime = Mock(root=Path(__file__).resolve().parents[4])
+    manifest = tmp_path / "acquisition.json"
+    manifest.write_text('{"results":[]}')
+    with pytest.raises(ValueError):
+        news_batch.publish_news(runtime, manifest, max_articles=0)
+
+
+def test_recent_news_precedes_archive_backlog(tmp_path, monkeypatch):
+    records = [
+        {"status": "reused", "path": str(tmp_path / str(n)), "published_date": date}
+        for n, date in enumerate(["2020-06-01", "2025-07-27", "2024-08-01"])
+    ]
+    manifest = tmp_path / "acquisition.json"
+    manifest.write_text(json.dumps({"results": records}))
+
+    def paths(runtime, records, *, excluded):
+        return [Path(r["path"]) for r in records]
+
+    monkeypatch.setattr(news_batch, "pending_articles", paths)
+    for i in range(3):
+        (tmp_path / str(i)).write_text(
+            json.dumps({"title": "x", "canonical_url": "https://test.org"})
+        )
+    ingest = Mock(return_value={"status": "succeeded"})
+    monkeypatch.setattr(news_batch, "SourceObjectInventory", Mock())
+    monkeypatch.setattr(news_batch, "ingest_article", ingest)
+    report = news_batch.publish_news(Mock(), manifest, max_articles=1)
+    assert report["remaining"] == 2 and ingest.call_args.args[0].name == "1"

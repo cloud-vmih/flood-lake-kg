@@ -6,7 +6,12 @@ from hashlib import sha256
 from math import isfinite
 
 from flashflood_data.live.threshold_policy import PDIR_DECISION_POLICY, rainfall_excess_decision
-from flashflood_data.pipelines.gold_basin_flood_assessment.models import OUTPUT, WEATHER, AssessmentRequest, digest
+from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
+    OUTPUT,
+    WEATHER,
+    AssessmentRequest,
+    digest,
+)
 from flashflood_data.pipelines.gold_basin_flood_assessment.publish import AssessmentPublisher
 from flashflood_data.pipelines.gold_scs_cn_reference.models import HOUR, RAIN_WINDOWS, VIETNAM
 from flashflood_data.shared.metadata.registry import load_dataset_registry

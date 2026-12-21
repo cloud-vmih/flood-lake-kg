@@ -1,4 +1,4 @@
-"""Read-only dashboard API for the FloodLakeKG lakehouse."""
+"""Dashboard API for published lakehouse data and scoped operations."""
 
 import logging
 import os
@@ -10,13 +10,23 @@ from fastapi.responses import JSONResponse
 from neo4j import GraphDatabase
 from redis.asyncio import Redis
 
+from flashflood_data.serving.access import Access, access_middleware
 from flashflood_data.serving.events import router as event_router
+from flashflood_data.serving.flood_review import router as review_router
+from flashflood_data.serving.identity import configure_identity
+from flashflood_data.serving.identity import router as identity_router
 from flashflood_data.serving.impact.api import Repository, router
 from flashflood_data.serving.impact.explain import router as explain_router
 from flashflood_data.serving.impact.repository import ReleaseRepository, UnknownRelease
 from flashflood_data.serving.inventory import router as inventory_router
 from flashflood_data.serving.live.grid import router as grid_router
 from flashflood_data.serving.live.threshold_trial import router as live_trial_router
+from flashflood_data.serving.officer import router as officer_router
+from flashflood_data.serving.operations import router as operations_router
+from flashflood_data.serving.public import router as public_router
+from flashflood_data.serving.rain import rain_map
+from flashflood_data.serving.raster import RasterFrames
+from flashflood_data.serving.raster import router as raster_router
 from flashflood_data.serving.replay.api import router as replay_router
 from flashflood_data.serving.routing.dashboard import router as routing_router
 from flashflood_data.serving.trino import ServingUnavailable, TrinoReader
@@ -24,7 +34,7 @@ from flashflood_data.serving.trino import ServingUnavailable, TrinoReader
 _LOG = logging.getLogger(__name__)
 
 
-def create_app(reader: TrinoReader | None = None) -> FastAPI:
+def create_app(reader: TrinoReader | None = None, *, access: Access | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         with httpx.Client(
@@ -66,7 +76,11 @@ def create_app(reader: TrinoReader | None = None) -> FastAPI:
             if driver is not None:
                 driver.close()
 
-    app = FastAPI(title="FloodLakeKG dashboard API", lifespan=dashboard_lifespan)
+    app = FastAPI(title="FloodLakeKG dashboard API", lifespan=dashboard_lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+    app.state.raster_frames = RasterFrames()
+    configure_identity(app, access or Access.from_env())
+    app.middleware("http")(access_middleware)
 
     @app.exception_handler(UnknownRelease)
     async def unknown_release(_request: Request, error: UnknownRelease):
@@ -93,8 +107,15 @@ def create_app(reader: TrinoReader | None = None) -> FastAPI:
     app.include_router(grid_router)
     app.include_router(live_trial_router)
     app.include_router(event_router)
+    app.include_router(review_router)
     app.include_router(explain_router)
     app.include_router(inventory_router)
+    app.include_router(identity_router)
+    app.include_router(public_router)
+    app.include_router(officer_router)
+    app.include_router(raster_router)
+    app.include_router(operations_router)
+    app.add_api_route("/api/v1/map/rain", rain_map, methods=["GET"])
     return app
 
 

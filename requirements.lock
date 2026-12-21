@@ -74,7 +74,7 @@ mdurl==0.1.2
     # via markdown-it-py
 neo4j==6.2.0
     # via flashflood-data (pyproject.toml)
-numpy==2.4.6
+numpy==2.2.6
     # via
     #   flashflood-data (pyproject.toml)
     #   geopandas

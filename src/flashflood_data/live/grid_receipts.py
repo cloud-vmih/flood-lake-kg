@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from flashflood_data.pipelines.static_landing.models import LandingManifest
 from flashflood_data.pipelines.weather_ingest.live import TRANSPORT_OPTIONS
@@ -22,6 +22,10 @@ SOURCES = {
     "gsmap_now": ("gsmap", "gauge_now_v8"),
     "gfs_surface": ("gfs_surface", "noaa_gfs_surface_flux"),
 }
+
+
+class InvalidGridReceipt(ValueError):
+    """Immutable receipt evidence is invalid, independently of runtime availability."""
 
 
 def receipt_key(uri):
@@ -116,26 +120,45 @@ def stage_receipt(runtime, key, scoped, run_id):
 
 
 def load_receipt(runtime, uri):
-    receipt = GridReceipt.model_validate_json(runtime.object_store.read(receipt_key(uri)))
+    payload = runtime.object_store.read(receipt_key(uri))
+    try:
+        receipt = GridReceipt.model_validate_json(payload)
+    except (ValidationError, KeyError, TypeError) as error:
+        raise InvalidGridReceipt("invalid stored grid receipt") from error
     row = receipt.row
+    if receipt.uri != uri:
+        raise InvalidGridReceipt("grid receipt does not match its storage identity")
     if (
-        receipt.uri != uri
-        or row.source_id != runtime.config.source_id
+        row.source_id != runtime.config.source_id
         or row.source_version != runtime.config.source_version
         or not any(row.product == stream.product for stream in runtime.config.streams)
     ):
         raise ValueError("grid receipt does not belong to this weather pipeline")
-    manifest_key = _raw_key(row.manifest_uri, runtime.settings.raw_bucket)
-    payload_key = _raw_key(row.object_uri, runtime.settings.raw_bucket)
+    try:
+        manifest_key = _raw_key(row.manifest_uri, runtime.settings.raw_bucket)
+        payload_key = _raw_key(row.object_uri, runtime.settings.raw_bucket)
+    except ValueError as error:
+        raise InvalidGridReceipt("invalid grid Raw references") from error
     if manifest_key != f"{payload_key}.manifest.json":
-        raise ValueError("grid receipt manifest and payload have different identities")
-    manifest = LandingManifest.model_validate_json(runtime.object_store.read(manifest_key))
+        raise InvalidGridReceipt("grid receipt manifest and payload have different identities")
+    manifest_bytes = runtime.object_store.read(manifest_key)
+    try:
+        manifest = LandingManifest.model_validate_json(manifest_bytes)
+    except ValidationError as error:
+        raise InvalidGridReceipt("invalid immutable Raw manifest") from error
     for field in ("object_id", "asset_id", "source_id", "source_version", "product",
                   "object_uri", "checksum", "size_bytes"):
         if getattr(row, field) != getattr(manifest, field):
-            raise ValueError("grid receipt differs from immutable Raw manifest")
+            raise InvalidGridReceipt("grid receipt differs from immutable Raw manifest")
     if manifest.model_dump(mode="json")["selection"] != json.loads(row.selection_json):
-        raise ValueError("grid receipt selection differs from immutable Raw manifest")
+        raise InvalidGridReceipt("grid receipt selection differs from immutable Raw manifest")
+    return receipt
+
+
+def load_event_receipt(runtime, event):
+    receipt = load_receipt(runtime, event["receipt_uri"])
+    if receipt.event() != event:
+        raise InvalidGridReceipt("Kafka grid event differs from its durable receipt")
     return receipt
 
 
@@ -145,5 +168,5 @@ def restore_scoped(runtime, receipt, directory):
     key = _raw_key(receipt.row.object_uri, runtime.settings.raw_bucket)
     runtime.object_store.download(key, local)
     if local.stat().st_size != receipt.row.size_bytes or sha256(local.read_bytes()).hexdigest() != receipt.row.checksum:
-        raise ValueError("grid payload checksum or size mismatch")
+        raise InvalidGridReceipt("grid payload checksum or size mismatch")
     return receipt.scoped_object(local)

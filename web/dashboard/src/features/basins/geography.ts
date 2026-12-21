@@ -57,7 +57,7 @@ export function within([x, y]: Position, feature: BasinGeometry["features"][numb
   }
   return polygons.some(([outer, ...holes]) => inside(outer) && !holes.some(inside));
 }
-export type Focus = { point?: Position; basin?: string; routePointId?: string };
+export type Focus = { point?: Position; basin?: string; routePointId?: string; placeName?: string };
 export const referenceLayers = {
   relief: "Địa hình",
   places: "Địa danh",

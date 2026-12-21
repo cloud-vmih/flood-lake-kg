@@ -1,8 +1,8 @@
 """Spark/Sedona fixtures for facility normalization and basin linking."""
 
-from datetime import datetime, timezone
-from pathlib import Path
 import struct
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -71,7 +71,7 @@ def _box_wkb(min_x, min_y, max_x, max_y):
 
 
 def test_facilities_are_filtered_normalized_and_linked_to_all_intersecting_basins(spark, config, policy):
-    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
     osm = spark.createDataFrame(
         [
             ("osm-r1", "node", "100", '{"amenity":"hospital","name":"Clinic A"}', _point_wkb(0.5, 0.5), "EPSG:4326", [0.5, 0.5, 0.5, 0.5], now),
@@ -135,7 +135,7 @@ def test_no_mapped_osm_features_produces_an_empty_frame_not_a_missing_crs_error(
 
 
 def test_duplicate_node_and_way_are_warned_but_kept_separate(spark, config, policy):
-    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
     same_geometry = _box_wkb(0.4, 0.4, 0.6, 0.6)
     osm = spark.createDataFrame(
         [
@@ -164,7 +164,7 @@ def test_duplicate_node_and_way_are_warned_but_kept_separate(spark, config, poli
 
 
 def test_missing_or_unknown_crs_is_fatal(spark, config, policy):
-    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
     for crs in (None, "EPSG:999999999"):
         osm = spark.createDataFrame(
             [("osm-r1", "node", "601", '{"amenity":"hospital"}', _point_wkb(0.5, 0.5), crs, [0.5, 0.5, 0.5, 0.5], now)],
@@ -178,7 +178,7 @@ def test_missing_or_unknown_crs_is_fatal(spark, config, policy):
 def test_revision_selection_rejects_equal_authority_timestamps(spark):
     from flashflood_data.pipelines.silver_facilities.reader import _authoritative_objects
 
-    now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 2, tzinfo=UTC)
     inventory = spark.createDataFrame(
         [
             ("object-a", "geofabrik_vietnam_snapshot", "available", "2026-01-01T00:00:00Z", None, now, now),

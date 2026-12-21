@@ -3,9 +3,11 @@
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
+from shutil import copytree
 
 import pyarrow as pa
 import pytest
+import yaml
 from pyiceberg.catalog.sql import SqlCatalog
 from shapely.geometry import LineString, Point, box
 
@@ -86,7 +88,11 @@ def lakehouse(tmp_path):
     )
     tables = IcebergTableStore(catalog)
     paths = ProjectPaths.discover(tmp_path)
-    (tmp_path / "config").symlink_to(ROOT / "config", target_is_directory=True)
+    copytree(ROOT / "config", tmp_path / "config")
+    access_config_path = tmp_path / "config/pipelines/silver/road_access_points.yaml"
+    access_config = yaml.safe_load(access_config_path.read_text())
+    access_config["supplemental_points_path"] = None
+    access_config_path.write_text(yaml.safe_dump(access_config))
     scope_version = write_routing_aoi(paths.harmonized / "aoi", box(103.98, 20.97, 104.02, 21.03))
     road_line = LineString([(104, 21), (104.01, 21)])
     osm_rows = [
@@ -115,7 +121,7 @@ def lakehouse(tmp_path):
     }])
     _audit(
         tables, "silver_road_network", osm_snap, {"silver.dim_road_edge": edges, "silver.dim_road_node": nodes},
-        {"road_version": "road-v1", "routing_aoi_version": scope_version},
+        {"road_version": "road-v1", "routing_aoi_version": scope_version, "basin_version": "basin-v1"},
     )
     facilities = _append(tables, "silver.dim_facility", [{
         "facility_id": "shelter", "facility_version": "facility-v1", "facility_type": "shelter",
@@ -172,4 +178,35 @@ def test_road_status_retries_keep_first_receipt_and_publish_directional_evidence
     assert row["road_edge_id"] == "road-edge"
     assert row["review_status"] == "matched"
     assert first["emit"] is True
+    assert objects.data[row["source_object_uri"].removeprefix("s3://")] == payload
+
+
+def test_dashboard_outbox_lands_once_and_matches_pinned_edge(lakehouse, monkeypatch):
+    paths, catalog, objects = lakehouse
+    outbox = paths.root / "dashboard-operations" / "road-outbox"
+    outbox.mkdir(parents=True)
+    monkeypatch.setenv("DASHBOARD_OPERATIONS_DIR", str(outbox.parent))
+    report_id = "a" * 64
+    payload = (
+        b"report_id,road_edge_id,road_version,status,direction,valid_from,valid_to,verified_by\n"
+        + f"{report_id},road-edge,road-v1,CLOSED,forward,2026-12-03T00:00:00Z,2026-12-04T00:00:00Z,reviewer\n".encode()
+    )
+    (outbox / (report_id + ".csv")).write_bytes(payload)
+    checksum = sha256(payload).hexdigest()
+    runtime = RoadStatusRuntime(paths, catalog, objects, "raw")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        runtime.land_dashboard("bad", report_id=report_id, checksum="0" * 64, road_version="road-v1")
+    with pytest.raises(ValueError, match="approved report"):
+        runtime.land_dashboard("bad", report_id=report_id, checksum=checksum, road_version="other")
+    landed = runtime.land_dashboard("dashboard-1", report_id=report_id, checksum=checksum, road_version="road-v1")
+    first = runtime.publish(runtime.parse(landed), run_id="dashboard-1", road_version="road-v1")
+    repeated = runtime.land_dashboard("dashboard-2", report_id=report_id, checksum=checksum, road_version="road-v1")
+    second = runtime.publish(runtime.parse(repeated), run_id="dashboard-2", road_version="road-v1")
+
+    assert repeated["object_id"] == landed["object_id"]
+    assert first["emit"] is True and second["emit"] is False
+    row, = catalog.load_table(("silver", "road_status_evidence")).scan().to_arrow().to_pylist()
+    assert (row["road_edge_id"], row["road_version"], row["review_status"], row["direction"]) == (
+        "road-edge", "road-v1", "matched", "forward",
+    )
     assert objects.data[row["source_object_uri"].removeprefix("s3://")] == payload

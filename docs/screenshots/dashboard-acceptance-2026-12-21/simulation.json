@@ -1,0 +1,158 @@
+{
+  "simulation_id": "sim-24423417e37a4b43b58013575ab71aab",
+  "mode": "simulation",
+  "scenario": {
+    "start": "2026-12-18T01:00:00Z",
+    "hours": 3,
+    "seconds_per_hour": 5,
+    "source": "synthetic",
+    "rainfall_mm": {
+      "4121024750": [
+        0,
+        3,
+        75
+      ]
+    },
+    "dry_background": true,
+    "impact_steps": []
+  },
+  "capabilities": {
+    "enabled": true,
+    "gold_enabled": false
+  },
+  "status": "completed",
+  "basin_version": "basin-0a49319fd6108824",
+  "thresholds": {
+    "dry_gap_hours": 5,
+    "excess_3h_mm": 0.1,
+    "initial_abstraction_ratio": 0.2,
+    "rain_1h_mm": 0.5,
+    "rain_3h_mm": 1.0,
+    "rain_6h_mm": 2.0,
+    "status": "assumed",
+    "version": "demo-dec-v1",
+    "warmup_hours": 48
+  },
+  "frames": [
+    {
+      "sequence": 1,
+      "target_time": "2026-12-18T01:00:00+00:00",
+      "revision": "4b427bb2b756d25a4f05480d6068b3b2cf4bdd3fcd6c9f9aaece3a1f72412443",
+      "total_basins": 179,
+      "graph_version": "kg-eda561b7033a3f2c8fc033d13e70c46a559f9ccbc769d1d3f3dfed710e749ae5",
+      "priority": "NOT_FLAGGED",
+      "reading": {
+        "cn_ii": 76.16695399472124,
+        "confidence": "COMPLETE",
+        "excess": {
+          "exceeds": false,
+          "threshold_mm": 0.1,
+          "value_mm": 0.0
+        },
+        "rainfall": {
+          "1": {
+            "exceeds": false,
+            "threshold_mm": 0.5,
+            "value_mm": 0.0
+          },
+          "3": {
+            "exceeds": false,
+            "threshold_mm": 1.0,
+            "value_mm": 0.0
+          },
+          "6": {
+            "exceeds": false,
+            "threshold_mm": 2.0,
+            "value_mm": 0.0
+          }
+        },
+        "rainfall_excess_policy": {
+          "policy_data_status": "OK",
+          "priority_level": "NOT_FLAGGED"
+        },
+        "reasons": [],
+        "upstream": []
+      }
+    },
+    {
+      "sequence": 2,
+      "target_time": "2026-12-18T02:00:00+00:00",
+      "revision": "eb66ba46f977762e719d074cb4f651bbf93b004570c5e8b0fdb1ce1684ca4966",
+      "total_basins": 179,
+      "graph_version": "kg-eda561b7033a3f2c8fc033d13e70c46a559f9ccbc769d1d3f3dfed710e749ae5",
+      "priority": "MONITOR",
+      "reading": {
+        "cn_ii": 76.16695399472124,
+        "confidence": "COMPLETE",
+        "excess": {
+          "exceeds": false,
+          "threshold_mm": 0.1,
+          "value_mm": 0.0
+        },
+        "rainfall": {
+          "1": {
+            "exceeds": true,
+            "threshold_mm": 0.5,
+            "value_mm": 3.0
+          },
+          "3": {
+            "exceeds": true,
+            "threshold_mm": 1.0,
+            "value_mm": 3.0
+          },
+          "6": {
+            "exceeds": true,
+            "threshold_mm": 2.0,
+            "value_mm": 3.0
+          }
+        },
+        "rainfall_excess_policy": {
+          "policy_data_status": "OK",
+          "priority_level": "MONITOR"
+        },
+        "reasons": [],
+        "upstream": []
+      }
+    },
+    {
+      "sequence": 3,
+      "target_time": "2026-12-18T03:00:00+00:00",
+      "revision": "604d1527aad67a2a70cea68d0f3b93ea8c69299892e1c8fe451c876e36617986",
+      "total_basins": 179,
+      "graph_version": "kg-eda561b7033a3f2c8fc033d13e70c46a559f9ccbc769d1d3f3dfed710e749ae5",
+      "priority": "PRIORITY_REVIEW",
+      "reading": {
+        "cn_ii": 76.16695399472124,
+        "confidence": "COMPLETE",
+        "excess": {
+          "exceeds": true,
+          "threshold_mm": 0.1,
+          "value_mm": 27.241794408652748
+        },
+        "rainfall": {
+          "1": {
+            "exceeds": true,
+            "threshold_mm": 0.5,
+            "value_mm": 75.0
+          },
+          "3": {
+            "exceeds": true,
+            "threshold_mm": 1.0,
+            "value_mm": 78.0
+          },
+          "6": {
+            "exceeds": true,
+            "threshold_mm": 2.0,
+            "value_mm": 78.0
+          }
+        },
+        "rainfall_excess_policy": {
+          "policy_data_status": "OK",
+          "priority_level": "PRIORITY_REVIEW"
+        },
+        "reasons": [],
+        "upstream": []
+      }
+    }
+  ]
+}

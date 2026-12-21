@@ -16,6 +16,7 @@ from flashflood_data.pipelines.flood_events.config import (
     load_mention_config,
 )
 from flashflood_data.pipelines.flood_events.models import EVENT_TABLE_KEYS
+from flashflood_data.shared.flood_review import load_reviews, review_batch, review_directory
 from flashflood_data.shared.quality.policy import load_quality_policy
 from flashflood_data.shared.spark.audit import SparkAudit, SparkAuditRequest
 from flashflood_data.shared.spark.models import (
@@ -67,6 +68,7 @@ def application_request(plan, orchestrator_run_id):
         f"s3://{plan.get('staging_bucket', 'warehouse')}/silver/{pipeline}/{expected_run}/result.json",
         (
             "config_hash=" + plan["config_hash"],
+            *(("review_batch=" + plan["review_batch"],) if plan.get("review_batch") else ()),
             *(("staging_bucket=" + plan["staging_bucket"],) if "staging_bucket" in plan else ()),
             *(("catalog_name=" + plan["catalog_name"],) if "catalog_name" in plan else ()),
         ),
@@ -133,13 +135,13 @@ class FloodSilverRuntime:
             raise ValueError(f"upstream has no snapshot: {name}")
         return PinnedSnapshot(name, int(snapshot.snapshot_id))
 
-    def _completed_mention_inputs(self):
+    def _completed_mention_inputs(self, reviews=None):
         """Consume one audited publication, never a live half-published table pair."""
         from pyiceberg.expressions import EqualTo
 
         table = self.table_store.ensure_table(("meta", "pipeline_runs"))
         expected_config = flood_config_hash(
-            self.mentions, self.events, self.root, "flood_event_mentions"
+            self.mentions, self.events, self.root, "flood_event_mentions", reviews=reviews
         )
         runs = [
             row
@@ -182,9 +184,10 @@ class FloodSilverRuntime:
                 raise ValueError("completed mention input snapshot expired; rebuild upstream")
         return pins
 
-    def plan(self, pipeline):
+    def plan(self, pipeline, *, batch=None):
         if pipeline not in _OUTPUTS:
             raise ValueError("unsupported Flood pipeline")
+        reviews = load_reviews(review_directory(self.root), batch=batch)
         pins = []
         if pipeline == "flood_event_mentions":
             from pyiceberg.exceptions import NoSuchTableError
@@ -205,11 +208,13 @@ class FloodSilverRuntime:
             )
             config = self.mentions
         else:
-            pins = self._completed_mention_inputs() + [self._pin("silver.dim_basin")]
+            pins = self._completed_mention_inputs(reviews) + [self._pin("silver.dim_basin")]
             config = self.events
         pins = tuple(sorted(pins))
         policy = load_quality_policy(self.root / config.quality_policy_path)
-        config_hash = flood_config_hash(self.mentions, self.events, self.root, pipeline)
+        config_hash = flood_config_hash(
+            self.mentions, self.events, self.root, pipeline, reviews=reviews
+        )
         signature = BuildSignature.create(
             snapshots=pins,
             config_hash=config_hash,
@@ -236,6 +241,7 @@ class FloodSilverRuntime:
                     action = "skip"
         return {
             "pipeline": pipeline,
+            "review_batch": review_batch(reviews),
             "catalog_name": self.catalog.name,
             "staging_bucket": self.staging_bucket,
             "snapshots": [asdict(p) for p in pins],
@@ -265,7 +271,11 @@ class FloodSilverRuntime:
             contract_version=config.contract_version,
         ).value
         if signature != plan["build_signature"] or plan["config_hash"] != flood_config_hash(
-            self.mentions, self.events, self.root, pipeline
+            self.mentions,
+            self.events,
+            self.root,
+            pipeline,
+            reviews=load_reviews(review_directory(self.root), batch=plan.get("review_batch")),
         ):
             raise ValueError("Flood plan changed after pinning")
         if plan["action"] == "skip":

@@ -251,7 +251,8 @@ class RuleMentionExtractor:
             flood = _FLOOD.search(observation) or _FLOOD.search(source_event_type)
             if not flood or _forecast_only(observation) or _forecast_only(source_event_type):
                 continue
-            if not historical and not _OBSERVED.search(evidence):
+            from flashflood_data.news.screening import hypothetical
+            if not historical and (not _OBSERVED.search(evidence) or hypothetical(evidence)):
                 continue
             start = span.start() + len(span.group()) - len(span.group().lstrip())
             end = start + len(evidence)

@@ -81,14 +81,17 @@ class Release(BaseModel):
 
 
 class ReleaseRepository:
-    def __init__(self, trino: TrinoReader, simulation_id: str | None = None):
+    def __init__(self, trino: TrinoReader, simulation_id: str | None = None, authorize_scope=None, published=None):
         self.simulation_id = simulation_id
         self.trino = trino
+        self.authorize_scope = authorize_scope or (lambda _scope: None)
+        self.published = published or (lambda _id, _product: True)
 
     def ready(self) -> None:
         self.trino.query(f"SELECT release_id FROM {_MANIFEST} LIMIT 1", max_rows=1)
 
     def latest(self, scope_id: str, run_mode: str, product_view: str) -> Release | None:
+        self.authorize_scope(scope_id)
         if self.simulation_id is not None or run_mode not in ("operational", "retrospective"):
             raise UnknownRelease("Unavailable release mode")
         rows = self.trino.query(f"""
@@ -98,7 +101,8 @@ class ReleaseRepository:
             ORDER BY array_max(target_times) DESC, generation DESC, published_at DESC, release_id
             LIMIT 1
         """, max_rows=1)
-        return Release.model_validate(rows[0]) if rows else None
+        release = Release.model_validate(rows[0]) if rows else None
+        return release if release and self.published(release.release_id, release.product_view) else None
 
     def get(self, release_id: str) -> Release:
         if self.simulation_id is not None:
@@ -125,9 +129,14 @@ class ReleaseRepository:
             raise UnknownRelease("Release ID is unavailable")
         if len(rows) > 1:
             raise ServingUnavailable("Release ID is duplicated")
-        return Release.model_validate(rows[0])
+        release = Release.model_validate(rows[0])
+        self.authorize_scope(release.scope_id)
+        if not self.published(release.release_id, release.product_view):
+            raise UnknownRelease("Release không có trong cổng công khai.")
+        return release
 
     def at_hour(self, scope_id: str, target: datetime) -> Release | None:
+        self.authorize_scope(scope_id)
         if self.simulation_id is not None:
             raise UnknownRelease("Select a simulation frame explicitly")
         rows = self.trino.query(f"""
@@ -139,7 +148,8 @@ class ReleaseRepository:
                      generation DESC, published_at DESC, release_id
             LIMIT 1
         """, max_rows=1)
-        return Release.model_validate(rows[0]) if rows else None
+        release = Release.model_validate(rows[0]) if rows else None
+        return release if release and self.published(release.release_id, release.product_view) else None
 
     def replay_releases(self, release_ids: set[str], snapshot: int) -> dict[str, Release]:
         values = ", ".join(map(sql_text, sorted(release_ids)))
@@ -151,6 +161,8 @@ class ReleaseRepository:
         if (len(releases) != len(rows) or releases.keys() != release_ids
                 or any(row.run_mode != "retrospective" for row in releases.values())):
             raise ServingUnavailable("Replay releases do not match the pinned manifest")
+        for release in releases.values():
+            self.authorize_scope(release.scope_id)
         return releases
 
     @staticmethod
@@ -162,6 +174,7 @@ class ReleaseRepository:
         )
 
     def basin_scope(self, scope_id: str, release: Release | None = None, *, geometry: bool = False) -> dict:
+        self.authorize_scope(scope_id)
         if release is not None and release.scope_id != scope_id:
             raise UnknownRelease("Release does not belong to this basin scope")
         if release:

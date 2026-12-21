@@ -66,7 +66,10 @@ test("GIS workspace fits laptop, keeps timeline accessible and opens a basin fro
       },
     }),
   );
-  await page.route("**/api/v1/impact/basins/*", (route) => route.fulfill({ status: 404 }));
+  await page.route("**/api/v1/impact/basins/*?*", (route) => route.fulfill({ json: {
+    release_id: "gis1", target_time: target, status: "PUBLISHED", assessments: [], missing_window_hours: [1, 3, 6],
+    impact: { basin_id: basin, facility_count: 2, population_estimate: 143, crossing_count: 1, road_length_m: 3200 },
+  } }));
   await page.goto("/");
   await expect(page.getByText(/1 lưu vực · Đánh giá/)).toBeVisible();
   await expect(page.locator(".map-stage")).toBeInViewport({ ratio: 0.98 });
@@ -83,12 +86,39 @@ test("GIS workspace fits laptop, keeps timeline accessible and opens a basin fro
   await search.press("Enter");
   await expect(page.getByRole("combobox", { name: "Chọn lưu vực" })).toHaveValue(basin);
   await expect(page.getByRole("heading", { name: "Lưu vực " + basin })).toBeVisible();
+  const settings = page.getByRole("button", { name: "Cài đặt tài khoản" });
   const views = page.getByRole("group", { name: "Góc nhìn nghiệp vụ" });
-  await views.getByRole("button", { name: "Điều phối di chuyển" }).click();
+  const navigation = page.getByRole("navigation", { name: "Màn hình dashboard" });
+  const help = navigation.getByRole("button", { name: "Hướng dẫn" });
+  await expect(navigation.getByRole("button", { name: "Cài đặt tài khoản" })).toBeVisible();
+  expect((await settings.boundingBox())!.y).toBeGreaterThan((await help.boundingBox())!.y);
+  await expect(views).toBeHidden();
+  await settings.click();
+  await expect(views).toBeVisible();
+  await views.getByRole("button", { name: "Cán bộ điều phối" }).click();
+  const officer = page.getByRole("region", { name: "Tổng hợp nguy cơ và tác động" });
+  await expect(officer).toBeVisible();
+  await officer.getByLabel("Mức ưu tiên").selectOption("MONITOR");
+  await expect(officer).toContainText("1 / 1 lưu vực");
+  await expect(page.locator(".map-caption")).toContainText("Đang hiển thị 1/1 lưu vực");
+  await expect(page.getByLabel("Chú giải bản đồ")).toContainText("Thống kê toàn tỉnh");
+  await expect(officer).toContainText("143 người");
+  await expect(officer).toContainText("3,2 km");
+  await officer.getByRole("button", { name: "So sánh tuyến sơ tán" }).click();
   await expect(page.getByRole("region", { name: "Định tuyến theo mốc hiện tại" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Chọn lưu vực" })).toHaveValue(basin);
   await expect(page.getByRole("button", { name: /Tới 02:00/ })).toHaveAttribute("aria-pressed", "true");
-  await views.getByRole("button", { name: "Theo dõi địa bàn" }).click();
+  await settings.click();
+  await views.getByRole("button", { name: "Tra cứu người dân" }).click();
+  const lookup = page.getByRole("region", { name: "Tra cứu nguy cơ theo địa bàn" });
+  await expect(lookup.getByText("Theo dõi", { exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Chọn lưu vực" })).toHaveValue(basin);
+  await expect(page.getByRole("button", { name: /Tới 02:00/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Phát lại lịch sử" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("region", { name: "Định tuyến theo mốc hiện tại" })).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "Màn hình dashboard" })).toHaveCount(0);
+  await settings.click();
+  await views.getByRole("button", { name: "Khí tượng thủy văn" }).click();
   await expect(page.getByRole("combobox", { name: "Chọn lưu vực" })).toHaveValue(basin);
   await expect(page.getByRole("button", { name: /Tới 02:00/ })).toHaveAttribute("aria-pressed", "true");
   await search.fill("moc chau");
@@ -98,7 +128,7 @@ test("GIS workspace fits laptop, keeps timeline accessible and opens a basin fro
   await page.getByRole("button", { name: "Phóng to bản đồ" }).click();
   await expect(views).toBeHidden();
   await page.keyboard.press("Escape");
-  await expect(views).toBeVisible();
+  await expect(settings).toBeVisible();
   await page.emulateMedia({ media: "print" });
   await expect(views).toBeHidden();
   await expect(page.getByRole("region", { name: "Bản đồ lưu vực" })).toBeVisible();
@@ -107,7 +137,150 @@ test("GIS workspace fits laptop, keeps timeline accessible and opens a basin fro
     await page.pdf({ path: info.outputPath("gis-a4.pdf"), preferCSSPageSize: true, printBackground: true });
   await page.emulateMedia({ media: "screen" });
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(views).toBeHidden();
+  const mobileMap = (await page.locator(".map-stage").boundingBox())!;
+  expect(mobileMap.width).toBeGreaterThanOrEqual(365);
+  expect(mobileMap.height).toBeGreaterThanOrEqual(280);
+  await settings.click();
+  await expect(views).toBeVisible();
+  expect((await page.locator(".map-stage").boundingBox())!.width).toBe(mobileMap.width);
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeFocused();
+  await expect(views).toBeHidden();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("resident Live opens directly and shows real zero rain separately from a stale assessment", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const end = new Date(Date.now() - 60_000).toISOString();
+  const start = new Date(Date.parse(end) - 60 * 60_000).toISOString();
+  const release_id = "resident-stale";
+  await page.route("**/api/v1/impact/releases/latest?*", route => route.fulfill({ json: new URL(route.request().url())
+    .searchParams.get("product_view") === "PROJECTED" ? { status: "NO_DATA", release: null } : {
+    status: "STALE", release: {
+      release_id, scope_id: scope, run_mode: "operational", product_view: "CURRENT",
+      target_times: [end], published_at: end, freshness_deadline: end, basin_version: "v1",
+    },
+  } }));
+  await page.route("**/api/v1/map/layers/basins?*", route => {
+    expect(new URL(route.request().url()).searchParams.get("window_hours")).toBe("3");
+    return route.fulfill({ json: {
+      release_id, target_time: end, status: "STALE", type: "FeatureCollection",
+      features: [{ type: "Feature", properties: {
+        basin_id: basin, priority_level: "NOT_FLAGGED", data_status: "OK", rainfall_mm: 12,
+      }, geometry: { type: "Polygon", coordinates: [
+        [[103.5, 21], [104, 21], [104, 21.5], [103.5, 21.5], [103.5, 21]],
+      ] } }],
+    } });
+  });
+  await page.route("**/api/v1/live/grid?*", route => route.fulfill({ json: {
+    basin_ids: [basin], sources: [{
+      source: "gsmap_now", status: "SILVER", model_run_time: null,
+      windows: [{ window_start: start, window_end: end, value_mm: 0, coverage: 1 }],
+    }],
+  } }));
+  await page.route("**/api/v1/live/grid/events?*", route => route.fulfill({
+    contentType: "text/event-stream", body: "event: heartbeat\ndata: {}\n\n",
+  }));
+  await page.route("https://api.open-meteo.com/v1/forecast?*", route => route.fulfill({
+    headers: { "Access-Control-Allow-Origin": "*" }, json: {
+      current: { time: Date.now() / 1000, temperature_2m: 18, relative_humidity_2m: 81, wind_speed_10m: 7 },
+      hourly: { time: [Date.now() / 1000 + 3600], precipitation: [0], precipitation_probability: [20] },
+    },
+  }));
+  await page.route("**/api/v1/map/layers/basins/base?*", route => route.fulfill({ json: {
+    scope_id: scope, basin_version: "v1", type: "FeatureCollection", features: [{
+      type: "Feature", properties: { basin_id: basin }, geometry: { type: "Polygon", coordinates: [
+        [[103.5, 21], [104, 21], [104, 21.5], [103.5, 21.5], [103.5, 21]],
+      ] },
+    }],
+  } }));
+  const toolCalls: string[] = [];
+  await page.route("**/geography/places.geojson", route => route.fulfill({ json: {
+    type: "FeatureCollection", features: ["Chiềng Sơn", "Chiềng Sơ"].map((name, rank) => ({
+      type: "Feature", properties: { name, rank }, geometry: { type: "Point", coordinates: [103.75, 21.25] },
+    })),
+  } }));
+  await page.route(/\/api\/v1\/(routing\/|impact\/graph\/|live\/points)/, route => {
+    toolCalls.push(route.request().url());
+    return route.abort();
+  });
+  await page.goto("/tra-cuu");
+  const menu = page.getByRole("button", { name: "Cài đặt tài khoản" });
+  await menu.click();
+  await expect(page.getByRole("button", { name: "Tra cứu người dân" })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Trực tiếp", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const map = page.getByRole("region", { name: "Bản đồ lưu vực" });
+  await expect(map.getByRole("region", { name: "Xem lại trong Trực tiếp" })).toBeHidden();
+  await map.getByText("Xem lại", { exact: true }).click();
+  await expect(map.getByRole("region", { name: "Xem lại trong Trực tiếp" })).toBeVisible();
+  await map.getByText("Xem lại", { exact: true }).click();
+  const search = map.getByRole("searchbox");
+  await search.fill("Chiềng Sơ");
+  await expect(map.getByRole("button", { name: "Chiềng Sơ", exact: true })).toBeVisible();
+  await search.press("Enter");
+  const lookup = map.getByRole("region", { name: "Tra cứu nguy cơ theo địa bàn" });
+  await expect(lookup.getByRole("heading", { name: "Chiềng Sơ", exact: true })).toBeVisible();
+  await expect(lookup).toContainText("Bản đánh giá gần nhất đã quá hạn.");
+  await expect(lookup).toContainText("Mưa vệ tinh gần nhất · 0 mm");
+  await expect(lookup).not.toContainText(/Không gắn cờ|12 mm/);
+  await expect(page.locator(".legend")).toContainText("Ranh giới và địa hình tham khảo");
+  await expect(page.getByRole("combobox", { name: "Lớp hiển thị" })).toHaveCount(0);
+  await expect(page.getByText("Mã điều khiển")).toHaveCount(0);
+  await page.getByLabel("Xem nguy cơ").selectOption("PROJECTED");
+  await expect(lookup).toContainText("Chưa có dự báo nguy cơ lũ đã công bố");
+  const sections = page.getByRole("group", { name: "Chức năng người dân" });
+  await sections.getByRole("button", { name: "Thời tiết" }).click();
+  const weather = page.getByRole("region", { name: "Thời tiết địa phương" });
+  await expect(weather).toContainText("18 °C");
+  await expect(weather).toContainText("81 %");
+  await expect(weather).toContainText("7 km/h");
+  await expect(weather).toContainText("0 mm");
+  await expect(weather).toContainText("20 %");
+  await sections.getByRole("button", { name: "Sự kiện lũ" }).click();
+  await expect(page.getByRole("region", { name: "Sự kiện lũ lịch sử" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Duyệt bằng chứng" })).toHaveCount(0);
+  await sections.getByRole("button", { name: "Sơn La" }).click();
+  await expect(page.getByRole("region", { name: "Thông tin Sơn La" })).toBeVisible();
+  await sections.getByRole("button", { name: "Thời tiết" }).click();
+  await expect(weather).toContainText("18 °C");
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  expect(toolCalls).toEqual([]);
+});
+
+test("all roles can see the same spatial rain layer with zero and missing kept distinct", async ({ page }) => {
+  const second = "4120068010";
+  await page.route("**/api/v1/impact/releases/latest?*", route => route.fulfill({ json: { status: "NO_DATA", release: null } }));
+  await page.route("**/api/v1/map/layers/basins/base?*", route => route.fulfill({ json: {
+    scope_id: scope, basin_version: "v1", type: "FeatureCollection",
+    features: [basin, second].map((id, i) => ({ type: "Feature", properties: { basin_id: id }, geometry: { type: "Polygon",
+      coordinates: [[[104+i/4, 21], [104.2+i/4, 21], [104.2+i/4, 21.2], [104+i/4, 21.2], [104+i/4, 21]]] } })),
+  } }));
+  await page.route("**/api/v1/live/grid?*", route => route.fulfill({ json: { basin_ids: [basin, second], sources: [] } }));
+  await page.route("**/api/v1/map/rain?*", route => {
+    const query = new URL(route.request().url()).searchParams;
+    return route.fulfill({ json: query.get("source") === "ifs_precip" ? { values: {}, status: "NO_DATA" } : {
+      scope_id: scope, basin_version: "v1", source: "gsmap_now", status: "SILVER",
+      window_start: "2026-12-19T18:00:00Z", window_end: "2026-12-19T19:00:00Z",
+      values: { [basin]: 0 }, coverage: { [basin]: 1 },
+    } });
+  });
+  await page.goto("/tra-cuu");
+  await page.getByLabel("Chọn lưu vực").selectOption(basin);
+  const maps = page.getByRole("group", { name: "Bản đồ mưa" });
+  const legend = page.getByLabel("Chú giải bản đồ");
+  for (const role of ["Tra cứu người dân", "Cán bộ điều phối", "Khí tượng thủy văn"]) {
+    await page.getByRole("button", { name: "Cài đặt tài khoản" }).click();
+    await page.getByRole("group", { name: "Góc nhìn nghiệp vụ" }).getByRole("button", { name: role }).click();
+    await maps.getByRole("button", { name: "Mưa đã qua" }).click();
+    await expect(page.locator(".map-caption")).toContainText("Mưa trung bình theo lưu vực");
+    await expect(page.locator(".map-caption")).toContainText("1/2 lưu vực có dữ liệu");
+    await expect(legend).toContainText("0 mm");
+    await expect(legend).toContainText("Thiếu dữ liệu");
+  }
+  await maps.getByRole("button", { name: "Mưa dự báo" }).click();
+  await expect(page.locator(".map-caption")).toContainText("Chưa có mưa đủ độ phủ");
 });
 
 test("event catalog filters by year, category and replay without fabricating a time", async ({ page }) => {
@@ -183,6 +356,11 @@ test("Live map separates missing values, zero, reference terrain and facility gr
         : { values: {} },
     }),
   );
+  await page.route("**/api/v1/map/rain?*", (route) => route.fulfill({ json: {
+    scope_id: scope, basin_version: "v1", source: "pdir_now", status: "SILVER",
+    window_start: "2025-07-26T18:00:00Z", window_end: target,
+    values: { [basin]: 0 }, coverage: { [basin]: 1 },
+  } }));
   await page.route("**/api/v1/map/layers/facilities?*", (r) =>
     r.fulfill({
       json: {
@@ -200,10 +378,10 @@ test("Live map separates missing values, zero, reference terrain and facility gr
   );
   await page.goto("/?mode=live");
   const tab = (name: string) => page.locator(".theme-tabs").getByRole("button", { name, exact: true }).click();
-  await tab("Lượng mưa");
+  await page.getByRole("button", { name: "Mưa đã qua" }).click();
   await expect(page.locator(".map-caption")).toContainText("1/1 lưu vực");
-  await expect(page.locator(".legend")).toContainText("Mưa tích lũy · 0");
-  await tab("Runoff");
+  await expect(page.locator(".legend")).toContainText(/0\s*mm/);
+  await tab("Dòng chảy mặt");
   await expect(page.locator(".map-caption")).toContainText("Không có số liệu");
   await tab("Lớp phủ");
   await expect(page.locator(".legend")).toContainText("Canh tác");

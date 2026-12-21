@@ -59,6 +59,7 @@ def replay_timeline(repository: Repository, replay_run_id: Identifier) -> dict:
     if len(runs) != 1:
         raise ServingUnavailable("Published replay identifier is duplicated")
     run = runs[0]
+    repository.authorize_scope(run["spatial_scope_id"])
     snapshot = int(run["slot_snapshot_id"])
     start = datetime.fromisoformat(run["timeline_start"])
     end = datetime.fromisoformat(run["timeline_end"])

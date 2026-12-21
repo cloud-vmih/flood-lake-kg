@@ -1,13 +1,107 @@
 import json
+from base64 import b64decode
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
-from flashflood_data.live.grid_services import AirflowArchive
+from flashflood_data.live.grid_receipts import TOPIC, InvalidGridReceipt
+from flashflood_data.live.grid_services import REJECTED_TOPIC, AirflowArchive, consume, grid_event
 from flashflood_data.live.grid_values import basin_values, hourly_cells
 
 START = datetime(2026, 12, 15, 6, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("publish_fails", [False, True])
+def test_malformed_grid_receipt_is_acknowledged_only_after_quarantine(monkeypatch, publish_fails):
+    kafka = pytest.importorskip("kafka")
+    partition = kafka.TopicPartition(TOPIC, 0)
+    record = SimpleNamespace(topic=TOPIC, partition=0, offset=12, key=b"original", value=b"{broken")
+    consumer = MagicMock()
+    consumer.__enter__.return_value = consumer
+    consumer.poll.side_effect = [{partition: [record]}, RuntimeError("fixture stopped")]
+    producer = MagicMock()
+    producer.__enter__.return_value = producer
+    calls = []
+
+    def confirm(*, timeout):
+        assert timeout == 15
+        if publish_fails:
+            raise RuntimeError("quarantine broker unavailable")
+        calls.append("quarantine")
+
+    producer.send.return_value.get.side_effect = confirm
+    consumer.commit.side_effect = lambda offsets: calls.append(offsets[partition].offset)
+    monkeypatch.setattr(kafka, "KafkaConsumer", lambda *_args, **_kwargs: consumer)
+    monkeypatch.setattr(kafka, "KafkaProducer", lambda **_kwargs: producer)
+
+    handler = MagicMock()
+    with pytest.raises(RuntimeError, match="quarantine broker unavailable|fixture stopped"):
+        consume("fixture", "flood-grid-test", handler)
+
+    args, kwargs = producer.send.call_args
+    assert args == (REJECTED_TOPIC,)
+    assert kwargs["key"] == f"{TOPIC}:0:12".encode()
+    payload = json.loads(kwargs["value"])
+    assert b64decode(payload["key_b64"]) == record.key
+    assert b64decode(payload["value_b64"]) == record.value
+    assert payload["consumer_group"] == "flood-grid-test"
+    handler.assert_not_called()
+    assert calls == ([] if publish_fails else ["quarantine", 13])
+
+
+def test_grid_consumer_ignores_only_the_other_known_weather_source():
+    assert grid_event(b'{"source_id":"tomorrow_io"}') is None
+    with pytest.raises(TypeError):
+        grid_event(b"[]")
+    for payload in (b"{}", b'{"kind":"unknown"}'):
+        with pytest.raises(ValueError):
+            grid_event(payload)
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_consumer_quarantines_bad_receipt_evidence_and_retries_storage_failures(monkeypatch, terminal):
+    kafka = pytest.importorskip("kafka")
+    partition = kafka.TopicPartition(TOPIC, 0)
+    event_id = "e" * 64
+    event = {"kind": "grid", "schema_version": 1, "event_type": TOPIC, "source_key": "pdir_now",
+             "source_id": "pdir_now", "product": "pdir_now_hourly", "event_id": event_id,
+             "receipt_uri": f"s3://staging/weather/grid-live/v1/{event_id}.json"}
+    record = SimpleNamespace(topic=TOPIC, partition=0, offset=12, key=None, value=json.dumps(event).encode())
+    consumer = MagicMock()
+    consumer.__enter__.return_value = consumer
+    consumer.poll.side_effect = [{partition: [record]}, TimeoutError("fixture complete")]
+    producer = MagicMock()
+    producer.__enter__.return_value = producer
+    monkeypatch.setattr(kafka, "KafkaConsumer", lambda *_args, **_kwargs: consumer)
+    monkeypatch.setattr(kafka, "KafkaProducer", lambda **_kwargs: producer)
+    failure = InvalidGridReceipt("invalid stored grid receipt") if terminal else TimeoutError("storage timeout")
+    handle = MagicMock(side_effect=failure)
+
+    with pytest.raises(TimeoutError, match="fixture complete" if terminal else "storage timeout"):
+        consume("fixture", "flood-grid-archive-test", handle)
+
+    handle.assert_called_once_with(event)
+    assert producer.send.call_count == consumer.commit.call_count == int(terminal)
+
+
+def test_consumer_stops_when_a_committed_offset_has_expired(monkeypatch):
+    kafka = pytest.importorskip("kafka")
+    partition = kafka.TopicPartition(TOPIC, 0)
+    consumer = MagicMock()
+    consumer.__enter__.return_value = consumer
+    consumer.poll.side_effect = kafka.errors.OffsetOutOfRangeError({partition: 15})
+    monkeypatch.setattr(kafka, "KafkaConsumer", lambda *_args, **kw: consumer)
+
+    handle = MagicMock()
+    with pytest.raises(kafka.errors.OffsetOutOfRangeError):
+        consume("fixture", "grid-archive-expired", handle)
+
+    handle.assert_not_called()
+    consumer.seek_to_beginning.assert_not_called()
+    consumer.commit.assert_not_called()
 
 
 def gfs(lead, values, *, origin=0):

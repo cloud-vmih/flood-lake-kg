@@ -1,4 +1,4 @@
-import type { FeatureCollection, MultiLineString, MultiPolygon, Polygon } from "geojson";
+import type { FeatureCollection, Geometry, MultiLineString, MultiPolygon, Polygon } from "geojson";
 
 export type RunMode = "operational" | "retrospective";
 export type ReleaseStatus = "PUBLISHED" | "STALE";
@@ -150,9 +150,12 @@ export interface RoutePath {
     mountain_fraction_of_covered: number | null;
     mountain_coverage_fraction: number | null;
     dem_coverage_fraction: number | null;
+    max_uphill_grade_p95_pct?: number | null;
+    steep_grade_threshold_pct?: number;
     steep_length_m: number;
     grade_unknown_length_m: number;
   };
+  surface?: { length_m_by_surface: Record<string, number>; unknown_length_m: number };
 }
 
 export interface RoutingResult extends ReleaseTarget {
@@ -169,6 +172,11 @@ export interface RoutingResult extends ReleaseTarget {
   detour: RoutePath | null;
   lookahead_missing?: string[];
   excluded_direction_count?: number;
+  excluded_baseline_segments?: {
+    road_edge_id: string;
+    direction: "forward" | "reverse";
+    reasons: { target_time: string; code: string; basin_ids: string[] }[];
+  }[];
 }
 
 export interface ReplayRun {
@@ -269,6 +277,7 @@ export interface BasinExplanation extends ReleaseTarget {
     }>;
   };
   overlay: FeatureCollection;
+  locations?: FeatureCollection<Geometry, { node_id: string }>;
   warnings: string[];
   roads: Array<{
     road_edge_id: string;
@@ -284,7 +293,7 @@ export async function get<T>(path: string, params: Record<string, string>, signa
   const search = new URLSearchParams(params).toString();
   const response = await fetch("/api/v1/" + path + (search ? "?" + search : ""), { signal, headers: simulationHeaders(simulation) });
   if (!response.ok) {
-    if (response.status === 404) throw new Error("Giờ hoặc release này chưa có dữ liệu công bố.");
+    if (response.status === 404) throw new Error("Chưa tìm thấy dữ liệu đã công bố cho mốc đang xem.");
     throw new Error("Chưa đọc được dữ liệu từ lakehouse.");
   }
   return response.json() as Promise<T>;
@@ -295,9 +304,10 @@ export function discover(
   mode: RunMode,
   signal: AbortSignal,
   product = "CURRENT",
+  publicRead = false,
 ): Promise<Discovery> {
   return get(
-    "impact/releases/latest",
+    publicRead ? "public/releases/latest" : "impact/releases/latest",
     {
       scope_id: scope,
       run_mode: mode,
@@ -307,22 +317,22 @@ export function discover(
   );
 }
 
-export function getRelease(release: string, signal: AbortSignal): Promise<Discovery> {
-  return get("impact/releases/" + encodeURIComponent(release), {}, signal);
+export function getRelease(release: string, signal: AbortSignal, publicRead = false): Promise<Discovery> {
+  return get((publicRead ? "public/releases/" : "impact/releases/") + encodeURIComponent(release), {}, signal);
 }
 
-export function listReplays(scope: string, signal: AbortSignal): Promise<{ runs: ReplayRun[] }> {
-  return get("replays", { scope_id: scope }, signal);
+export function listReplays(scope: string, signal: AbortSignal, publicRead = false): Promise<{ runs: ReplayRun[] }> {
+  return get(publicRead ? "public/replays" : "replays", { scope_id: scope }, signal);
 }
 
-export function loadReplay(replayId: string, signal: AbortSignal): Promise<ReplayTimeline> {
-  return get("replays/" + encodeURIComponent(replayId) + "/slots", {}, signal);
+export function loadReplay(replayId: string, signal: AbortSignal, publicRead = false): Promise<ReplayTimeline> {
+  return get((publicRead ? "public/replays/" : "replays/") + encodeURIComponent(replayId) + "/slots", {}, signal);
 }
 
-export async function loadBasinBase(scope: string, releaseId: string, signal: AbortSignal) {
+export async function loadBasinBase(scope: string, releaseId: string, signal: AbortSignal, publicRead = false) {
   const params: Record<string, string> = { scope_id: scope };
   if (releaseId) params.reference_release_id = releaseId;
-  const result = await get<BasinBase>("map/layers/basins/base", params, signal);
+  const result = await get<BasinBase>(publicRead ? "public/basins/base" : "map/layers/basins/base", params, signal);
   if (result.scope_id !== scope) throw new Error("Lakehouse trả ranh giới khác phạm vi.");
   return result;
 }
@@ -385,21 +395,21 @@ export function assertTarget(expected: ReleaseTarget, received: ReleaseTarget) {
   }
 }
 
-export async function loadBasins(target: ReleaseTarget, signal: AbortSignal, hours = 3): Promise<BasinLayer> {
-  const result = await get<BasinLayer>("map/layers/basins", { ...releaseParams(target), window_hours: String(hours) }, signal, target.simulation_id);
+export async function loadBasins(target: ReleaseTarget, signal: AbortSignal, hours = 3, publicRead = false): Promise<BasinLayer> {
+  const result = await get<BasinLayer>(publicRead ? "public/basins" : "map/layers/basins", { ...releaseParams(target), window_hours: String(hours) }, signal, target.simulation_id);
   assertTarget(target, result);
   if (result.window_hours != null && result.window_hours !== hours) throw new Error("Lakehouse trả nhầm cửa sổ.");
   return result;
 }
 
-export function listEvents(scope: string, signal: AbortSignal) {
-  return get<{ events: HistoricalEvent[]; truncated: boolean }>("events", { scope_id: scope }, signal);
+export function listEvents(scope: string, signal: AbortSignal, publicRead = false) {
+  return get<{ events: HistoricalEvent[]; truncated: boolean }>(publicRead ? "public/events" : "events", { scope_id: scope }, signal);
 }
 
-export function loadEvent(scope: string, id: string, replayId: string, signal: AbortSignal) {
+export function loadEvent(scope: string, id: string, replayId: string, signal: AbortSignal, publicRead = false) {
   const inputs: Record<string, string> = { scope_id: scope };
   if (replayId) inputs.replay_run_id = replayId;
-  return get<EventDetail>("events/" + encodeURIComponent(id), inputs, signal);
+  return get<EventDetail>((publicRead ? "public/events/" : "events/") + encodeURIComponent(id), inputs, signal);
 }
 
 export async function explainBasin(

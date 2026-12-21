@@ -7,7 +7,8 @@ def test_makefile_exposes_reproducible_pipeline_commands() -> None:
 
     assert "$(PYTHON) -m venv .venv" in makefile
     assert "$(VENV_PYTHON) -m pip install -r requirements.lock" in makefile
-    assert ".venv/bin/pytest -q" in makefile
+    assert "$(VENV_PYTHON) -m pytest -q" in makefile
+    assert "-r requirements/test.txt" in makefile
     assert ".venv/bin/ruff check src tests" in makefile
     assert ".venv/bin/flashflood-data build-aoi --root . --json-summary" in makefile
     assert "run-static" not in makefile
@@ -51,14 +52,21 @@ def test_readme_documents_national_hydro_subset_and_explicit_reset() -> None:
 
 
 def test_all_down_matches_all_up_profiles_without_removing_data() -> None:
-    result = subprocess.run(
-        ["make", "--dry-run", "lakehouse-all-down"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    import re
 
-    assert result.returncode == 0, result.stderr
-    assert "docker compose --profile query --profile query-ui --profile spark down" in result.stdout
-    assert "down -v" not in result.stdout
-    assert "--rmi" not in result.stdout
+    def command(target):
+        return subprocess.check_output(["make", "--dry-run", target], text=True)
+
+    down = command("lakehouse-all-down")
+    up = command("lakehouse-all-up")
+    assert set(re.findall(r"--profile (\S+)", down)) == set(re.findall(r"--profile (\S+)", up))
+    assert " down" in down
+    assert "down -v" not in down
+    assert "--rmi" not in down
+
+
+def test_simulation_checks_the_service_before_dashboard_authorization() -> None:
+    command = subprocess.check_output(["make", "--dry-run", "simulation-up"], text=True)
+    assert "kafka redis simulation-api simulation-worker" in command
+    assert "exec -T simulation-api" in command
+    assert "http://127.0.0.1:8080/api/v1/simulations/capabilities" in command

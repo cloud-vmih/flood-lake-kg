@@ -28,7 +28,10 @@ from flashflood_data.pipelines.flood_events.runtime import build_flood_silver_ru
 def flood_news_collection():
     @task(retries=1, retry_delay=timedelta(minutes=10))
     def collect_rss():
-        command = [sys.executable, "tools/news_crawl/discover_articles.py"]
+        conf = get_current_context()["dag_run"].conf or {}
+        if conf.get("review_only") is True or conf.get("archive_only") is True:
+            return
+        command = [sys.executable, "tools/news_crawl/discover_articles.py", "--refresh-limit", "4"]
         # Retry partial acquisition once before publishing the usable archive.
         if get_current_context()["ti"].try_number > 1:
             command.append("--allow-partial")
@@ -42,8 +45,15 @@ def flood_news_collection():
     def publish_news_bronze():
         from flashflood_data.pipelines.flood_events.news_batch import publish_news
 
+        if (get_current_context()["dag_run"].conf or {}).get("review_only") is True:
+            return {"review_only": True}
         runtime = build_flood_silver_runtime()
-        report = publish_news(runtime, runtime.root / "dataset/news_crawl/rss/acquisition.json")
+        conf = get_current_context()["dag_run"].conf or {}
+        report = publish_news(
+            runtime,
+            runtime.root / "dataset/news_crawl/rss/acquisition.json",
+            max_articles=conf.get("max_articles", 12),
+        )
         if not report["available"]:
             raise AirflowSkipException("No matching news articles in archive")
         return report
@@ -55,7 +65,9 @@ def flood_news_collection():
     mentions = submit_flood_application.override(task_id="flood_event_mentions")(
         mentions_plan, "{{ run_id }}"
     )
-    events_plan = pin_input_snapshots.override(task_id="pin_events")("silver_flood_events")
+    events_plan = pin_input_snapshots.override(task_id="pin_events")(
+        "silver_flood_events", mentions_plan
+    )
     mentions >> events_plan
     submit_flood_application.override(task_id="silver_flood_events")(events_plan, "{{ run_id }}")
 

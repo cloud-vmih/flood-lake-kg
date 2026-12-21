@@ -2,6 +2,9 @@
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import chain
+from random import uniform
+from time import sleep
 from typing import Any
 
 import pyarrow as pa
@@ -311,7 +314,7 @@ class IcebergTableStore:
         table = self.ensure_table(identifier)
         expression = EqualTo("object_id", object_id)
         table.refresh()
-        stored = table.scan(row_filter=expression).to_arrow().to_pylist()
+        stored = table.scan(row_filter=expression, limit=len(requested) + 1).to_arrow().to_pylist()
         if _canonical_rows(stored, keys) == _canonical_rows(payload.to_pylist(), keys):
             return _snapshot_id(table)
         table.overwrite(payload, overwrite_filter=expression)
@@ -326,6 +329,16 @@ class IcebergTableStore:
         """Atomically replace one object's rows without materializing all batches."""
         if (identifier[0] != "bronze" and not identifier[0].startswith("smoke_")) or identifier[1] not in BRONZE_KEYS:
             raise ValueError("object replacement requires a Bronze contract table")
+        nonempty = (batch for batch in batches if batch)
+        first = next(nonempty, None)
+        if first is None:
+            raise ValueError("Bronze parse produced no rows")
+        second = next(nonempty, None)
+        if second is None:
+            return self.replace_object_rows(identifier, object_id, first), len(first)
+        ordered_batches = chain((first, second), nonempty)
+        del first, second
+
         keys = BRONZE_KEYS[identifier[1]]
         schema = table_schema(identifier)
         table = self.ensure_table(identifier)
@@ -333,9 +346,7 @@ class IcebergTableStore:
         count = 0
         with DiskUniqueIndex() as seen, table.transaction() as transaction:
             transaction.delete(EqualTo("object_id", object_id))
-            for batch in batches:
-                if not batch:
-                    continue
+            for batch in ordered_batches:
                 requested = [dict(row) for row in batch]
                 if any(row.get("object_id") != object_id for row in requested):
                     raise ValueError("every Bronze row must match the requested object_id")
@@ -346,8 +357,6 @@ class IcebergTableStore:
                     raise ValueError("duplicate or missing Bronze business key in object batch")
                 transaction.append(pa.Table.from_pylist(requested, schema=schema))
                 count += len(requested)
-            if count == 0:
-                raise ValueError("Bronze parse produced no rows")
         return _snapshot_id(table), count
 
     def replace_objects_rows(
@@ -556,7 +565,11 @@ class IcebergTableStore:
             expression = _filters(keys)
         table = self.ensure_table(identifier)
         last_error: CommitFailedException | None = None
-        for _attempt in range(3):
+        # Independent Airflow writers share these Meta tables even when their
+        # data commits are serialized by different pools.
+        shared_audit = identifier in {("meta", "pipeline_runs"), ("meta", "lineage_edges")}
+        max_attempts = 6 if shared_audit else 3
+        for attempt in range(max_attempts):
             table.refresh()
             existing = table.scan(row_filter=expression).to_arrow().to_pylist()
             existing_keys = [tuple(row[name] for name in key_fields) for row in existing]
@@ -599,8 +612,10 @@ class IcebergTableStore:
                     table.append(pa.Table.from_pylist(missing, schema=schema))
             except CommitFailedException as error:
                 last_error = error
+                if shared_audit and attempt < max_attempts - 1:
+                    sleep(uniform(0.1, 0.25) * 2**attempt)
                 continue
             return _snapshot_id(table)
         raise CommitFailedException(
-            f"keyed upsert conflict after 3 attempts: {identifier[1]}"
+            f"keyed upsert conflict after {max_attempts} attempts: {identifier[1]}"
         ) from last_error

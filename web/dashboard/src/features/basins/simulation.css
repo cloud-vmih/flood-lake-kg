@@ -11,9 +11,9 @@
   flex-wrap: wrap;
 }
 .sim-banner {
-  color: #ffda96;
-  background: #392b1d;
-  border: 1px solid #71502b;
+  color: light-dark(#714500, #ffda96);
+  background: light-dark(#fff1d8, #392b1d);
+  border: 1px solid light-dark(#dfc18e, #71502b);
   gap: 8px 20px;
   padding: 12px 16px;
   border-radius: 9px;
@@ -30,7 +30,7 @@
   align-items: center;
   justify-content: center;
   background: var(--surface);
-  color: #bee3f7;
+  color: light-dark(#075778, #bee3f7);
   border-radius: 7px;
   padding: 9px 11px;
   gap: 6px;
@@ -42,7 +42,7 @@
   height: 15px;
 }
 .sim-play span {
-  color: #ffda96;
+  color: light-dark(#714500, #ffda96);
   font-size: 13px;
 }
 .simulation button:disabled {
@@ -54,8 +54,8 @@
   font-weight: 680;
 }
 .simulation button:hover:enabled {
-  background: #21506c;
-  color: white;
+  background: light-dark(#e7eff6, #21506c);
+  color: light-dark(#182e43, white);
 }
 .sim-controls, .sim-fields, .sim-preview, .sim-fields label:not(.sim-confirm), .sim-hours > div, .sim-pair {
   display: grid;
@@ -81,10 +81,10 @@
   flex: 1;
 }
 .simulation input:not([type=checkbox]), .sim-fields select {
-  border: 1px solid #314860;
+  border: 1px solid light-dark(#c6d5e2, #314860);
   border-radius: 7px;
-  background: #0d1b2c;
-  color: #edf5ff;
+  background: light-dark(#ffffff, #0d1b2c);
+  color: light-dark(#182e43, #edf5ff);
   padding: 8px;
 }
 .sim-pair {
@@ -157,7 +157,7 @@
   font-weight: 500;
 }
 .sim-hit {
-  color: #ffcf76;
+  color: light-dark(#714500, #ffcf76);
 }
 @media (max-width: 1400px) {
   .with-simulation .project { display: none; }

@@ -126,7 +126,7 @@ def _validate_input_contract(osm: Any, config: FacilitiesConfig) -> None:
     for value in crs_values:
         try:
             geotools_crs.decode(str(value).strip())
-        except Exception as error:  # noqa: BLE001 - JVM CRS errors cross the Spark boundary.
+        except Exception as error:
             raise ValueError(f"mapped OSM facilities contain an unknown CRS: {value!r}") from error
 
 

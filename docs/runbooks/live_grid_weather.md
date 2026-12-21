@@ -57,6 +57,21 @@ docker compose --profile live --profile live-grid logs -f \
   grid-weather-collector grid-weather-worker grid-weather-archive
 ```
 
+Bản tin Kafka của Grid sai định dạng hoặc khác receipt bất biến được lưu vào
+`weather.grid.rejected.v1` trước khi consumer cập nhật offset. Cả worker và
+archive kiểm receipt cùng manifest Raw. Kiểm log `grid event quarantined` rồi
+đối chiếu theo topic, partition và offset gốc. Hai consumer có thể lưu cùng một
+receipt vào topic này. Dùng khóa Kafka để đối chiếu các bản trùng. Nếu Kafka
+chưa xác nhận ghi bản cách ly, worker dừng để lần chạy sau đọc lại offset đó.
+Topic giữ dữ liệu 7 ngày. Lỗi đọc kho, cấu hình lưới không khớp hoặc lỗi ghi
+quarantine giữ offset để đọc lại sau khi xử lý. Nếu offset đã chốt nằm ngoài
+khoảng Kafka còn giữ, consumer dừng với `offset out of range`. Đối chiếu
+partition, khoảng bị mất, Raw và receipt trước khi bù hoặc quyết định vị trí
+đọc mới. Nhóm chưa từng có offset bắt đầu tại bản tin cũ nhất Kafka còn giữ.
+Khi nâng cấp stack đang có Kafka, chạy
+`docker compose --profile live run --rm --no-deps kafka-topic-init` trước khi
+nạp lại worker và archive. Bản tin Tomorrow.io được consumer riêng xử lý.
+
 Trong chế độ Trực tiếp, chọn basin để xem lượng mưa, runoff, giờ hiệu lực
 và độ phủ. Mốc `grid_receipt_ready` ghi thời điểm tải xong, còn
 `grid_receipt_sent` ghi lúc Kafka xác nhận. API trả mốc `generated_at`,
@@ -124,6 +139,17 @@ Mở <http://127.0.0.1:8097/?mode=live&threshold_demo=2025-07> và đổi mốc 
 trong lớp **Nguy cơ thử nghiệm**. Ca này kiểm tra receipt đến muộn, chống
 lặp và khả năng chuẩn bị bộ Gold đủ lưu vực. Giờ nhận được mô phỏng sau
 giờ hiệu lực 5 phút. Báo cáo thời gian xử lý đo riêng độ trễ của worker.
+
+Lượt nghiệm thu ngày 21/12/2026 dùng đợt mưa tháng 7/2025, xử lý 72 mốc cho
+179 lưu vực, kiểm tra thông báo trùng và đến muộn, đọc 150 quan hệ dòng chảy
+từ KG và chuẩn bị một bộ Gold đủ 179 lưu vực. Báo cáo nằm trong
+`dataset/lakehouse/staging/live-final-acceptance-2026-12-21/report.json`.
+Trong 12.888 cặp lưu vực và giờ, có 6.491 cặp ở trạng thái `PARTIAL` chưa có
+mức cảnh báo vì thiếu giá trị hoặc ngưỡng mưa dư. Bốn mốc có nhãn được đối
+chiếu đều ở mức Theo dõi. Độ trễ p95 của worker trong ca phát lại là 0,144 giây.
+Công bố Gold vận hành
+và độ trễ từ lúc nguồn phát hành đến dashboard cần nghiệm thu bằng dữ liệu
+Live mới trong mùa đã hiệu chỉnh.
 
 GFS giữ từng cycle và chỉ trừ hai lead cùng gốc tích lũy. Thiếu lead trước,
 thiếu trọng số hoặc độ phủ thấp thì giá trị là null. Bảng ngưỡng operational

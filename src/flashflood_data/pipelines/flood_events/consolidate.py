@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from flashflood_data.pipelines.flood_events.document_revision import utc_timestamp
 from flashflood_data.pipelines.flood_events.normalize import digest
 from flashflood_data.pipelines.flood_events.serialization import dumps
+from flashflood_data.shared.flood_review import times_overlap
 
 _FACTS = ("severity", "casualties", "affected_population", "damage_value", "damage_unit")
 
@@ -28,9 +29,11 @@ def match_event(mention, current_events, *, auto_match_threshold=0.9, auto_new_t
         or mention.get("time_precision") not in {"day", "exact", "range"}
     ):
         return EventMatchDecision("needs_review", None, 0.5)
-    start, end = utc_timestamp(mention["start_time"]), utc_timestamp(mention["end_time"])
-    if start is None or end is None:
+    start, end = utc_timestamp(mention.get("start_time")), utc_timestamp(mention.get("end_time"))
+    if start is None or (end is None and mention["time_precision"] != "exact"):
         return EventMatchDecision("needs_review", None, 0.5)
+    review = json.loads(mention.get("raw_facts_json") or "{}").get("review", {})
+    explicit = review.get("merge_into")
     matches = []
     for event in current_events:
         if (
@@ -39,8 +42,12 @@ def match_event(mention, current_events, *, auto_match_threshold=0.9, auto_new_t
         ):
             continue
         a, b = utc_timestamp(event.get("start_time")), utc_timestamp(event.get("end_time"))
-        if a and b and max(a, start) < min(b, end):
+        if times_overlap(start, end, a, b):
             matches.append(event)
+    if explicit:
+        if any(event["flood_event_id"] == explicit for event in matches):
+            return EventMatchDecision("auto_match", explicit, 1.0)
+        return EventMatchDecision("needs_review", None, 0.5)
     if len(matches) > 1:
         return EventMatchDecision("needs_review", None, 0.5)
     if matches:

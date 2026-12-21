@@ -13,17 +13,17 @@ type InventoryRow = { label: string; count?: number; length_km?: number; populat
                       coverage_fraction?: number; reference_year?: number };
 const format = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
 
-export function SonLa({ scope, onMap }: { scope: string; onMap: (section: Section) => void }) {
+export function SonLa({ scope, onMap, publicRead = false }: { scope: string; onMap?: (section: Section) => void; publicRead?: boolean }) {
   const [section, choose] = useState<Section>("population");
   const [state, setState] = useState<{ key: string; rows?: InventoryRow[]; error?: boolean }>();
   const key = scope + "/" + section;
   useEffect(() => {
     const request = new AbortController();
-    get<{ rows: InventoryRow[] }>("map/inventory/" + section, { scope_id: scope }, request.signal)
+    get<{ rows: InventoryRow[] }>((publicRead ? "public/inventory/" : "map/inventory/") + section, { scope_id: scope }, request.signal)
       .then((data) => { if (!request.signal.aborted) setState({ key, rows: data.rows }); })
       .catch(() => { if (!request.signal.aborted) setState({ key, error: true }); });
     return () => request.abort();
-  }, [key, section, scope]);
+  }, [key, section, scope, publicRead]);
   const result = state?.key === key ? state : undefined;
   const rows = result?.rows ?? [];
   const population = section === "population";
@@ -43,7 +43,7 @@ export function SonLa({ scope, onMap }: { scope: string; onMap: (section: Sectio
           <strong>{format.format(total)} {population ? "người ước tính" : distance ? "đoạn" : "công trình"}</strong>
           {distance && <span>{format.format(rows.reduce((sum, row) => sum + (row.length_km ?? 0), 0))} km trong lưu vực</span>}
           {population && <span>WorldPop {rows[0].reference_year} · {rows.length} xã, phường</span>}
-          {!population && <button onClick={() => onMap(section)}>Xem trên bản đồ</button>}
+          {!population && onMap && <button onClick={() => onMap(section)}>Xem trên bản đồ</button>}
         </div>
         <p className="muted">{population ? "Ước tính WorldPop trên phần có dữ liệu. Cột độ phủ cho biết tỷ lệ diện tích có dữ liệu của từng xã, phường."
           : "Thống kê trong phạm vi các lưu vực nghiên cứu. Cùng một đoạn hoặc công trình được đếm một lần."}</p>

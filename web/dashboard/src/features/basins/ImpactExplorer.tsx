@@ -1,9 +1,38 @@
 import "./impact.css";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 
-import { explainBasin, isPreview, type BasinExplanation, type GraphMode, type ReleaseTarget } from "../../api/client";
+import { explainBasin, isPreview, type BasinExplanation, type BasinGeometry, type GraphMode, type ReleaseTarget } from "../../api/client";
+import type { useImpactMap, VisibleNetwork } from "./impactNetwork";
+import { basinPriority, levels } from "./priority";
+import { themeTextColor } from "../../state/theme";
 
 const ImpactGraph = lazy(() => import("./ImpactGraph"));
+
+type ImpactMap = ReturnType<typeof useImpactMap>["map"];
+
+export function ImpactMapControl({ visible, toggle, map, setKind }: {
+  visible: boolean;
+  toggle: (visible: boolean) => void;
+  map: ImpactMap;
+  setKind: (kind: string) => void;
+}) {
+  return <div className="impact-map-control">
+    <label><input type="checkbox" checked={visible} onChange={event => toggle(event.target.checked)} /> Liên kết KG</label>
+    {visible && !!map?.kinds.length && <label>
+      Loại nút liên quan
+      <select value={map.activeKind} onChange={event => setKind(event.target.value)}>
+        <option value="">Tất cả</option>
+        {map.kinds.map(({ value, label, count }) => <option key={value} value={value}>{label} ({count})</option>)}
+      </select>
+    </label>}
+    {visible && <span>Bấm một điểm để mở nhánh liên quan.</span>}
+  </div>;
+}
+
+export function ImpactMapSummary({ map }: { map: NonNullable<ImpactMap> }) {
+  return <small>{map.focus} · {map.activeKind ? `${map.pointCount}/${map.total}` : map.pointCount} nút KG trên bản đồ</small>;
+}
+
 export function useExplanation(target: ReleaseTarget | null, basin: string, active: boolean) {
   const [focus, setFocus] = useState<{ key: string; feature?: string }>();
   const [mode, setMode] = useState<GraphMode>("nearby");
@@ -14,6 +43,9 @@ export function useExplanation(target: ReleaseTarget | null, basin: string, acti
   const simulation_id = target?.simulation_id;
   const graph_version = target?.graph_version;
   const key = JSON.stringify([id, time, basin, mode, hops, simulation_id, graph_version]);
+  const [network, storeNetwork] = useState<{ key: string; data: VisibleNetwork }>();
+  const [mapSelection, setMapSelection] = useState<{ key: string; id: string }>();
+  const onNetwork = useCallback((data: VisibleNetwork) => storeNetwork({ key, data }), [key]);
   useEffect(() => {
     if (!id || !time || !basin || !active) return;
     const controller = new AbortController();
@@ -31,6 +63,10 @@ export function useExplanation(target: ReleaseTarget | null, basin: string, acti
   const focusedFeature = current && focus?.key === key ? focus.feature : undefined;
   return {
     ...current,
+    network: current && network?.key === key ? network.data : undefined,
+    mapSelection: current && mapSelection?.key === key ? mapSelection : undefined,
+    onNetwork,
+    selectMapNode: (nodeId: string) => setMapSelection({ key, id: nodeId }),
     focusedFeature,
     onFocus: (feature?: string) => setFocus({ key, feature }),
     mode,
@@ -46,20 +82,26 @@ export function ImpactExplorer({
   basin,
   target,
   onSelect,
+  basinGeometry,
 }: {
   explanation: ReturnType<typeof useExplanation>;
   basin: string;
   target: ReleaseTarget | null;
   onSelect: (id: string) => void;
+  basinGeometry?: BasinGeometry | null;
 }) {
   const { data, mode, hops, setMode, setHops, loading, error } = explanation;
   const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
+  const properties = basinGeometry?.features.find(feature => feature.properties.basin_id === basin)?.properties;
+  const level = properties && levels[basinPriority(properties)];
   return (
     <aside className="basin-panel impact-panel" aria-label="Tác động và đồ thị tri thức">
-      <h2>Phơi nhiễm và đồ thị</h2>
-      {basin && <p className="impact-basin">Lưu vực {basin}</p>}
+      <h2>Phơi nhiễm tiềm năng và đồ thị tri thức</h2>
+      {basin && <p className="impact-basin">Lưu vực {basin}
+        {level && <span className="impact-priority" style={{ color: themeTextColor(level.color) }}>{level.label}</span>}
+      </p>}
       {!target ? (
-        <p className="muted">Mốc này chưa có release tác động.</p>
+        <p className="muted">Mốc này chưa có bản công bố tác động.</p>
       ) : !basin ? (
         <p className="muted">Chọn một lưu vực để xem các quan hệ và đối tượng liên quan.</p>
       ) : null}
@@ -97,15 +139,32 @@ export function ImpactExplorer({
       )}
       {data && (
         <>
+          {data.graph.status === "OK" && data.graph.rows.length > 0 && (
+            <Suspense fallback={<p>Đang tải đồ thị…</p>}>
+              <ImpactGraph
+                key={explanation.key}
+                rows={data.graph.rows}
+                locations={data.locations}
+                onNetwork={explanation.onNetwork}
+                mapSelection={explanation.mapSelection}
+                basinGeometry={basinGeometry}
+                graphVersion={data.graph.graph_version}
+                target={target ?? undefined}
+                onSelect={onSelect}
+                onFocus={explanation.onFocus}
+              />
+            </Suspense>
+          )}
+          <p className="muted">Màu lưu vực thể hiện mức ưu tiên. Chọn một nút hoặc đối tượng để xem quan hệ của nó.</p>
           {!isPreview(target) && <><dl className="impact-values">
             <div>
-              <dt>Dân số ước tính</dt>
+              <dt>Dân số có thể phơi nhiễm</dt>
               <dd>
                 {data.impact.population_estimate == null ? "—" : number.format(data.impact.population_estimate)}
               </dd>
             </div>
             <div>
-              <dt>Công trình</dt>
+              <dt>Công trình có thể phơi nhiễm</dt>
               <dd>{data.impact.facility_count ?? "—"}</dd>
             </div>
             <div>
@@ -119,22 +178,10 @@ export function ImpactExplorer({
               </dd>
             </div>
           </dl>
-          <p className="muted">Ước tính phơi nhiễm theo cửa sổ chính. Chưa xác nhận thiệt hại.</p></>}
+          <p className="muted">Nguồn Gold · Phơi nhiễm tiềm năng theo cửa sổ chính. Thiệt hại thực tế cần bằng chứng riêng.</p></>}
           <p className="muted">
             Phiên bản đồ thị <code title={data.graph.graph_version}>{data.graph.graph_version.slice(-12)}</code>
           </p>
-          {data.graph.status === "OK" && data.graph.rows.length > 0 && (
-            <Suspense fallback={<p>Đang tải đồ thị…</p>}>
-              <ImpactGraph
-                key={explanation.key}
-                rows={data.graph.rows}
-                graphVersion={data.graph.graph_version}
-                target={target ?? undefined}
-                onSelect={onSelect}
-                onFocus={explanation.onFocus}
-              />
-            </Suspense>
-          )}
           {data.graph.status !== "OK" ? (
             <p role="status">Chưa đọc được phiên bản đồ thị này. Vẫn có thể xem số liệu phơi nhiễm.</p>
           ) : data.graph.rows.length === 0 ? (

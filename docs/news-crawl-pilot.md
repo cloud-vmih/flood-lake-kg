@@ -1,6 +1,6 @@
 # Pilot crawl keyword tin lũ Sơn La
 
-Ngày chốt: **04/10/2026**. Trạng thái: **code triage đã vào repo, chưa DAG, chưa lịch chạy.**
+Các mục 1–4 ghi nhận đợt thử ngày 04/10/2026. Xem [quy trình hiện hành](runbooks/flood_news_review.vi.md) để nạp dữ liệu và duyệt trên dashboard.
 
 ## 1. Mục tiêu và phạm vi
 
@@ -49,19 +49,16 @@ chạy lại được).
   gitignore theo cả `dataset/`, máy nào cũng có, ngoài state Docker).
 - Test offline: `pytest tests/unit/news_crawl -q` (không cần mạng/Docker).
 
-## 5. Việc còn lại (theo thứ tự)
+## 5. Từ thu thập đến Silver
 
-1. Selector boc than bai rieng cho 6 domain chính (VTV, Nhân Dân, Tuổi Trẻ,
-   VnExpress, VietnamPlus, Báo Sơn La) vào `domains.yaml`.
-2. Trích số liệu có cấu trúc (ngày, xã, số nhà, thiệt hại) → tiền đề cho
-   `bronze.historical_event_raw`.
-3. DAG `flood_event_landing` manual (chưa lịch), rồi mới tính lịch quét mới.
+DAG `flood_news_collection` đã nối archive với Raw, Bronze và hai bước Silver.
+Mỗi đoạn trích tin báo cần người duyệt trước khi được dùng để hợp nhất sự kiện.
 
 ## 6. Quét RSS để tìm bài mới
 
 Chạy từ thư mục gốc của repo bằng `.venv/bin/python tools/news_crawl/discover_articles.py`.
 Danh sách mặc định nằm ở [feeds.txt](../config/news_crawl/feeds.txt), mỗi URL một dòng.
-Nguồn ban đầu gồm Tuổi Trẻ (Thời sự) và Báo Nhân Dân (Môi trường).
+Danh sách gồm Tuổi Trẻ, Nhân Dân, Báo Sơn La, VietnamPlus, VnExpress và Báo Chính phủ.
 Có thể truyền `--feed URL` nhiều lần để chọn nguồn riêng cho một lần chạy,
 hoặc `--feeds-file PATH` để dùng một danh sách khác.
 
@@ -70,8 +67,7 @@ lần đầu được chọn trong manifest, `updated_articles` đếm bài có 
 và `results` giữ các bài đã chọn qua các lần chạy cùng các URL cần thử lại.
 Truyền `--refresh` khi muốn kiểm tra lại nội dung các URL đang xuất hiện trên RSS.
 Trạng thái `partial` và mã thoát 1 cho biết có lỗi thu thập.
-Khi chạy CLI, kết quả dừng ở archive. DAG đọc toàn bộ manifest để nạp cả
-những bài đã lưu thủ công trước đó.
+Khi chạy CLI, kết quả dừng ở archive. DAG đọc manifest và nạp theo lô, mặc định tối đa 12 bài còn thiếu mỗi lượt.
 
 DAG Airflow `flood_news_collection` quét RSS lúc 07:00 hằng ngày theo giờ Việt Nam.
 DAG mới mặc định bật, dùng lại archive local và không chạy bù các ngày đã lỡ.
@@ -113,7 +109,7 @@ Từ thư mục gốc, chạy `.venv/bin/python tools/news_crawl/discover_articl
 Có thể thêm `--until 2026-07-31` để giới hạn ngày cuối của phần lịch sử.
 Hai mốc đều tính theo **ngày đăng bài**. RSS vẫn đọc danh sách tin hiện tại.
 
-Luồng lịch sử đọc sitemap tin theo tháng của Báo Nhân Dân, chọn các đường dẫn
+Luồng lịch sử đọc sitemap tin theo tháng của Nhân Dân và VietnamPlus, chọn các đường dẫn
 chứa từ khóa lũ và địa danh, kiểm ngày đăng từ metadata HTML và lọc lại toàn văn.
 Bài có tiêu đề chung chung có thể bị bỏ sót. Ngày cập nhật sitemap và ngày xảy ra lũ
 không được dùng thay cho ngày đăng. Đọc `history_candidates`, `errors` và
@@ -121,4 +117,4 @@ không được dùng thay cho ngày đăng. Đọc `history_candidates`, `error
 chạy lại với cùng khoảng ngày để thử lại.
 
 Sau đợt lấy bổ sung, dùng lệnh quét RSS ở mục 6 với cùng thư mục output.
-Cả hai cách lấy bài dùng chung archive và khóa URL chuẩn. Lượt Airflow tiếp theo sẽ xử lý cả các bài vừa bổ sung.
+Cả hai cách lấy bài dùng chung archive và khóa URL chuẩn. Các lượt Airflow tiếp theo sẽ xử lý dần các bài đã bổ sung.

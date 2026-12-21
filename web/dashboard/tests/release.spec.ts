@@ -69,7 +69,7 @@ test("shows basin details from the displayed release and keeps Live separate", a
   await expect(page.getByText("21,5 mm")).toBeVisible();
   await expect(page.getByRole("complementary").getByText("Thiếu dữ liệu")).toBeVisible();
   await page.getByRole("button", { name: "6 giờ" }).click();
-  await expect(page.getByText("Release này chưa có đánh giá 6 giờ.")).toBeVisible();
+  await expect(page.getByText("Bản công bố này chưa có đánh giá 6 giờ.")).toBeVisible();
   await page.getByRole("button", { name: "Trực tiếp" }).click();
   await expect(page.getByText("Chưa có release Live cho Sơn La.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Lưu vực 4120068000" })).toHaveCount(0);
@@ -177,6 +177,8 @@ test("routes on the current map with both snapped pins and clears the previous h
     } });
   });
   await page.goto("/?release=history-1&target=" + encodeURIComponent(target));
+  await page.getByRole("button", { name: "Cài đặt tài khoản" }).click();
+  await page.getByRole("button", { name: "Cán bộ điều phối", exact: true }).click();
   await page.getByRole("button", { name: "Điều phối di chuyển", exact: true }).click();
   await page.getByRole("button", { name: "Chọn điểm đi trên bản đồ" }).click();
   await page.getByRole("button", { name: "Chọn trên bản đồ Phù Yên", exact: true }).click();

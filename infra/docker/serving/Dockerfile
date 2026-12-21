@@ -5,6 +5,8 @@ COPY requirements/dashboard.txt /tmp/dashboard-requirements.txt
 RUN pip install --no-cache-dir -r /tmp/dashboard-requirements.txt
 COPY src/flashflood_data/serving/ /opt/dashboard/flashflood_data/serving/
 COPY src/flashflood_data/shared/replay_contract.py /opt/dashboard/flashflood_data/shared/
+COPY src/flashflood_data/shared/dashboard_operations.py /opt/dashboard/flashflood_data/shared/
+COPY src/flashflood_data/shared/flood_review.py /opt/dashboard/flashflood_data/shared/
 COPY src/flashflood_data/shared/release_routing.py /opt/dashboard/flashflood_data/shared/
 COPY src/flashflood_data/shared/basin_scope.py /opt/dashboard/flashflood_data/shared/
 COPY src/flashflood_data/shared/graph_identity.py /opt/dashboard/flashflood_data/shared/

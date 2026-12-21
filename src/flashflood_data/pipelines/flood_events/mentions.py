@@ -70,6 +70,7 @@ def extract_mentions_frame(documents, admin, inventory, *, config, admin_snapsho
             timezone_name=config.event_timezone,
             reviewed_locations=config.reviewed_locations,
         ).extract(doc):
+            item["_news"] = doc["document_type"] == "news"
             item["_evidence_valid"] = not validate_mention(item, doc)
             result.append(dumps(item))
         return result
@@ -81,6 +82,11 @@ def extract_mentions_frame(documents, admin, inventory, *, config, admin_snapsho
         row = json.loads(payload)
         candidates = [json.loads(r) for r in records if r]
         result = resolve_mention(row, candidates, admin_snapshot_id)
+        # A passing parser check cannot certify a news report as a flood observation.
+        if row["_news"]:
+            result["review_status"] = "needs_review"
+            result["quality_status"] = "warning"
+            result["quality_rule_ids"].append("news_independent_review_pending")
         return dumps(result)
 
     raw = documents.select(

@@ -4,3 +4,6 @@ neo4j==6.2.0
 httpx==0.28.1
 uvicorn==0.52.1
 PyYAML==6.0.3
+Authlib>=1.9.12,<2
+itsdangerous>=2.2,<3
+Pillow>=10,<13

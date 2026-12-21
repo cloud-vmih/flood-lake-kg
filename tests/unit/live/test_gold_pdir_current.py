@@ -7,7 +7,10 @@ import pytest
 from pyiceberg.catalog.sql import SqlCatalog
 
 from flashflood_data.pipelines.gold_basin_flood_assessment.live_pdir import plan_current
-from flashflood_data.pipelines.gold_basin_flood_assessment.publish import AssessmentPublisher, prepare_sets
+from flashflood_data.pipelines.gold_basin_flood_assessment.publish import (
+    AssessmentPublisher,
+    prepare_sets,
+)
 from flashflood_data.pipelines.gold_impact.assessment import current_assessment
 from flashflood_data.shared.basin_scope import assessment_scope_id
 from flashflood_data.shared.quality import load_quality_policy

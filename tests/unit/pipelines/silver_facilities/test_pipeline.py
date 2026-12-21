@@ -1,6 +1,6 @@
 """Build planning, revision selection, and Spark request contracts."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -14,7 +14,7 @@ from flashflood_data.pipelines.silver_facilities.pipeline import (
 from flashflood_data.shared.spark.models import PinnedSnapshot
 from flashflood_data.shared.spark.snapshots import BuildRecord
 
-_NOW = datetime(2026, 11, 1, tzinfo=timezone.utc)
+_NOW = datetime(2026, 11, 1, tzinfo=UTC)
 _PINS = tuple(PinnedSnapshot(name, index) for index, name in enumerate(INPUT_TABLES, start=1))
 
 
@@ -43,14 +43,14 @@ def test_osm_revision_selection_uses_metadata_time_and_rejects_ties() -> None:
 
 
 def test_execution_plan_is_deterministic_and_can_skip_completed_bundle() -> None:
-    kwargs = dict(
-        snapshots=_PINS,
-        base_config_hash="config-hash",
-        policy_id="policy-v1",
-        algorithm_version="facilities-v1",
-        contract_version="1",
-        osm_object_id="osm-current",
-    )
+    kwargs = {
+        "snapshots": _PINS,
+        "base_config_hash": "config-hash",
+        "policy_id": "policy-v1",
+        "algorithm_version": "facilities-v1",
+        "contract_version": "1",
+        "osm_object_id": "osm-current",
+    }
     first = build_facilities_execution_plan(**kwargs, history=())
     assert first.action == "build"
     assert first.missing_outputs == OUTPUT_TABLES

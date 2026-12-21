@@ -32,6 +32,7 @@ class Road:
     geometry_wkb: bytes | None = None
     forward_unknown: bool = False
     reverse_unknown: bool = False
+    surface: str | None = None
 
 
 @dataclass(frozen=True)

@@ -29,6 +29,7 @@ export function useLiveWeather(
   active: boolean,
   refreshRelease: () => void,
   historyAt = "",
+  publicRead = false,
 ): GridWeather | null {
   const [state, update] = useState<{ scope: string; basin: string; historyAt: string; data: GridWeather } | null>(null);
   // Re-filter at the source deadline even if the SSE connection goes quiet.
@@ -53,7 +54,7 @@ export function useLiveWeather(
   refresh.current = refreshRelease;
 
   useEffect(() => {
-    if (!active || historyAt) {
+    if (!active || historyAt || publicRead) {
       update(null);
       return;
     }
@@ -96,7 +97,7 @@ export function useLiveWeather(
       refresh.current();
     });
     return () => events.close();
-  }, [active, scope, historyAt]);
+  }, [active, scope, historyAt, publicRead]);
 
   useEffect(() => {
     if (!active) return;
@@ -111,7 +112,7 @@ export function useLiveWeather(
       const controller = new AbortController();
       current = controller;
       try {
-        const response = await fetch("/api/v1/live/grid" + (historyAt ? "/history?" : "?") + query,
+        const response = await fetch((publicRead ? "/api/v1/public/weather" : "/api/v1/live/grid") + (historyAt ? "/history?" : "?") + query,
                                      { signal: controller.signal });
         if (!response.ok) throw new Error("Weather unavailable");
         const data = (await response.json()) as GridWeather;
@@ -140,7 +141,7 @@ export function useLiveWeather(
       current?.abort();
       window.clearInterval(timer);
     };
-  }, [active, scope, basin, revision, historyAt]);
+  }, [active, scope, basin, revision, historyAt, publicRead]);
 
   if (!active || state?.scope !== scope) return null;
   if (state.basin !== basin || state.historyAt !== historyAt)

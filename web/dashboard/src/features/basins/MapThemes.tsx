@@ -16,7 +16,7 @@ import "./mapLayers.css";
 export const themes = [
   ["priority", "Nguy cơ", ShieldAlert],
   ["rainfall_mm", "Lượng mưa", CloudRain],
-  ["runoff_mm", "Runoff", Waves],
+  ["runoff_mm", "Dòng chảy mặt", Waves],
   ["soil_moisture", "Độ ẩm", Droplets],
   ["landcover", "Lớp phủ", Trees],
   ["elevation", "Độ cao", Mountain],
@@ -39,7 +39,7 @@ export function MapThemes({
 }) {
   return (
     <div className="theme-tabs" role="group" aria-label="Bản đồ chuyên đề">
-      {themes.map(([key, label, Icon]) => (
+      {themes.filter(([key]) => key !== "priority" && key !== "rainfall_mm").map(([key, label, Icon]) => (
         <button key={key} aria-pressed={metric === key} onClick={() => setMetric(key)}>
           <Icon />
           {label}
@@ -135,7 +135,7 @@ export function ThemeCaption({
     <>
       {end && surface?.source ? (
         <>
-          {sourceNames[surface.source]} · {surface.status === "PROVISIONAL" ? "Tạm tính" : "Silver"} ·{" "}
+          {sourceNames[surface.source] ?? surface.source} · {surface.status === "PROVISIONAL" ? "Tạm tính" : surface.status === "PUBLISHED" ? "Đã công bố" : "Silver"} ·{" "}
           {surface.window_start ? shortTime(surface.window_start) + "–" : ""}
           {localTime(end)}
           {late && <strong> · {forecast ? "Đã qua" : "Dữ liệu cũ"}</strong>}
@@ -157,6 +157,7 @@ export function ThemeLegend({ metric, state, selected }: { metric: Metric; state
   if (isRaster(metric))
     return (
       <>
+        {metric === "elevation" && <strong>Độ cao (m)</strong>}
         {rasters[metric].map((row) => (
           <span key={row.label}>
             <i style={{ background: row.color }} />
@@ -183,7 +184,7 @@ export function ThemeLegend({ metric, state, selected }: { metric: Metric; state
                 style={{ background: "linear-gradient(to right," + colors.join(",") + ")" }}
               />
               {valueLabel(high)}
-              {metric.startsWith("soil_moisture") ? "+" : ""}
+              {metric.startsWith("soil_moisture") || metric === "rainfall_mm" ? "+" : ""}
             </>
           )}
           {mapMetrics[metric].unit}

@@ -172,3 +172,69 @@ def test_progress_shows_feed_title_url_and_decision(tmp_path, capsys):
         collect([FEED], tmp_path, VOCABULARY, client)
         output = capsys.readouterr().out
         assert FEED in output and ARTICLE in output and f"[{decision}] Lũ Sơn La" in output
+
+
+def test_hypothetical_flood_is_not_an_observation(tmp_path):
+    client = Publisher()
+    client.body = "Sơn La dễ phát sinh sạt lở khi thiên tai, mưa lũ xảy ra. " * 8
+    assert collect([FEED], tmp_path, VOCABULARY, client)["results"] == []
+    client.body += "Ngày 20/7, lũ đã cuốn trôi cầu ở Sơn La."
+    assert collect([FEED], tmp_path, VOCABULARY, client, refresh=True)["new_articles"] == 1
+
+
+def test_local_news_map_restricts_article_hosts():
+    from flashflood_data.news.discovery import rss_candidates
+
+    xml = """<urlset xmlns="urn:test"><url><loc>https://baosonla.org.vn/lu-quet.html</loc></url>
+    <url><loc>https://other.example/lu.html</loc></url></urlset>"""
+    assert list(rss_candidates(xml, VOCABULARY)) == ["https://baosonla.vn/lu-quet.html"]
+
+
+def test_history_vietnamplus_month(tmp_path):
+    from datetime import date
+
+    from flashflood_data.news.history import discover_history
+
+    link = "https://www.vietnamplus.vn/lu-son-la-post123.vnp"
+
+    class Source:
+        def get(self, url):
+            if url == "https://www.vietnamplus.vn/sitemaps/news-2025-7.xml":
+                return FetchResult(
+                    ok=True, body=f"<urlset><url><loc>{link}</loc></url></urlset>".encode()
+                )
+            assert url == link
+            html = (
+                '<meta property="article:published_time" content="2025-07-27T10:00:00+07:00">'
+                + body
+            )
+            return FetchResult(ok=True, html=html, body=html.encode(), final_url=url)
+
+    body = "<article>" + "Lũ tại Sơn La gây ngập nhiều tuyến đường. " * 10 + "</article>"
+    day = date(2025, 7, 27)
+    assert discover_history(
+        day, day, tmp_path, VOCABULARY, Source(), publishers=("vietnamplus",)
+    ) == ({link: "2025-07-27"}, {})
+
+
+def test_history_does_not_publish_homonyms_or_forecasts_as_son_la_news():
+    from flashflood_data.news.screening import relevant_report
+
+    assert not relevant_report("Mưa lũ gây ngập tại Bình Thuận. Tinh thần đoàn kết.")
+    assert not relevant_report("Dự báo nguy cơ lũ quét tại Sơn La. Đề phòng mưa lũ.")
+    assert not relevant_report("Đất dốc ở Sơn La dễ sạt lở khi thiên tai, mưa lũ xảy ra.")
+    assert relevant_report("Sơn La khắc phục thiệt hại do lũ. Ngày mai dự báo mưa.")
+    assert relevant_report("Lũ quét cuốn trôi cầu ở huyện Mường La.")
+
+
+def test_short_photo_report_keeps_gallery_captions_without_related_items():
+    from flashflood_data.news.extractor import extract
+
+    caption = "Tại Sơn La, lũ quét đã làm thiệt hại nhiều ngôi nhà trong xã. " * 4
+    result = extract(
+        f'<article><div class="article__sapo">Sơn La</div>'
+        f'<div class="swiper photo-detail-img"><figure><figcaption>{caption}</figcaption></figure></div>'
+        "<aside><figcaption>Quảng cáo</figcaption></aside></article>"
+    )
+    assert caption.strip() in result["text"]
+    assert "Quảng cáo" not in result["text"]

@@ -33,7 +33,12 @@ from flashflood_data.pipelines.silver_road_access_points.reader import pinned_ro
 from flashflood_data.serving.routing.exposure import basin_exposure, route_exposure
 from flashflood_data.serving.routing.graph import AccessPoint, Network, project_geometry
 from flashflood_data.serving.routing.pins import PinIndex
-from flashflood_data.serving.routing.terrain import RoadTerrain, elevation_samples, less_steep_route
+from flashflood_data.serving.routing.terrain import (
+    RoadTerrain,
+    elevation_samples,
+    less_steep_route,
+    summarize_surface,
+)
 from flashflood_data.serving.simulation_scope import identity, matches
 from flashflood_data.shared.gold_impact_tables import RELEASE
 from flashflood_data.shared.release_routing import MapPoint, ReleaseRoadContext, ReleaseRouteRequest
@@ -146,6 +151,36 @@ class RoadStates:
             }
 
 
+def _baseline_exclusions(baseline, states, warnings, target, future_states):
+    """Explain exclusions on the traversed reference route in travel order."""
+    if baseline is None:
+        return []
+    frames = [(target, states, warnings)] + [
+        (target + timedelta(hours=lead), future, {})
+        for lead, future in enumerate(future_states, start=1)
+    ]
+    exclusions = []
+    for edge_id, direction in dict.fromkeys(
+        (ref["edge_id"], ref["direction"]) for ref in baseline["ordered_edge_refs"]
+    ):
+        key = edge_id, direction
+        reasons = []
+        for time, frame, frame_warnings in frames:
+            status = frame.routing_status(key, frame_warnings)
+            if status != "BASIN_WARNING" and not status.startswith("EXCLUDED_"):
+                continue
+            basins = frame_warnings.get(key) if status == "BASIN_WARNING" else None
+            detail = frame.exceptions.get(key, {})
+            reasons.append({
+                "target_time": time.isoformat(),
+                "code": status,
+                "basin_ids": sorted(basins or detail.get("contributing_basin_ids", [])),
+            })
+        if reasons:
+            exclusions.append({"road_edge_id": edge_id, "direction": direction, "reasons": reasons})
+    return exclusions
+
+
 class ReleaseRoadService:
     def __init__(self, catalog, store, read_exceptions, coverage_bucket="warehouse"):
         self.catalog = catalog
@@ -185,7 +220,8 @@ class ReleaseRoadService:
             version = And(version, In("road_edge_id", edge_ids))
         roads = self._read(
             PinnedSnapshot(ROAD, _snapshot(refs, ROAD)), version,
-            (*_ROAD_FIELDS, "geometry_wkb", "highway_class", "bridge", "tunnel", "osm_layer") if routing else _ROAD_FIELDS,
+            (*_ROAD_FIELDS, "geometry_wkb", "highway_class", "bridge", "tunnel", "osm_layer", "surface")
+            if routing else _ROAD_FIELDS,
         )
         profiles = self._read(
             PinnedSnapshot(PROFILE, _snapshot(refs, PROFILE)), And(
@@ -558,6 +594,11 @@ class ReleaseRoadService:
                                                                                item[0]))
             ]
             route["terrain"] = {**terrain.summarize(route), "profile_samples": elevation_samples(route, samples)}
+            route["surface"] = summarize_surface(route, network.roads)
+        excluded_baseline_segments = (
+            _baseline_exclusions(baseline, states, warnings, target, future_states)
+            if query.policy_mode == "strict" and main is None and not lookahead_missing else []
+        )
         return {
             "status": "NO_RELIABLE_ROUTE" if lookahead_missing else ("OK" if main else "NO_VERIFIED_ROUTE"),
             "release_id": query.release_id, "target_time": target.isoformat(),
@@ -569,6 +610,7 @@ class ReleaseRoadService:
             "route_selection_policy": _ROUTE_SELECTION_POLICY,
             "policy_mode": query.policy_mode, "lookahead_hours": query.lookahead_hours,
             "lookahead_missing": lookahead_missing, "excluded_direction_count": len(closed),
+            "excluded_baseline_segments": excluded_baseline_segments,
             "routing_basis": routing_basis,
             "origin": submitted["origin"], "destination": submitted["destination"], "pins": pins,
             "freshness_deadline": manifest["freshness_deadline"].isoformat(),

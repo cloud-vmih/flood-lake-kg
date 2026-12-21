@@ -17,7 +17,9 @@ LIVE_SIMULATION_OPERATOR_TOKEN=thay_bang_ma_vua_tao
 Có thể đặt `LIVE_SIMULATION_GOLD_ENABLED=false` để chỉ xem mưa, mưa dư và quan hệ thượng nguồn. Giữ nguyên `LIVE_PDIR_GOLD_ENABLED` và ngưỡng Live. Không cần cấu hình tài khoản vệ tinh hoặc Tomorrow.io để phát mưa tự tạo.
 
 **Bật lại sau khi đã cấu hình cả hai cờ và mã điều khiển** bằng `make simulation-up`.
-Lệnh này bật các dịch vụ phục vụ mô phỏng, kiểm tra API qua cổng 8097 và giữ nguyên trạng thái pause của các DAG.
+Lệnh bật các dịch vụ phục vụ mô phỏng, chờ API nội bộ trả về trạng thái tính năng
+và giữ nguyên trạng thái pause của các DAG. Để mở mô phỏng ở cổng 8097,
+đăng nhập bằng tài khoản có quyền `simulation.run` hoặc dùng chế độ xem thử trên loopback.
 Lệnh bật Live và streaming có danh sách dịch vụ riêng nên có thể thiếu tab **Mô phỏng**.
 Nếu API khởi động sau web, trang tự kiểm tra lại. Khi cần kiểm tra ngay, mở
 [đường dẫn mô phỏng](http://127.0.0.1:8097/?mode=simulation).

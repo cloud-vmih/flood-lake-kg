@@ -211,12 +211,31 @@ test("shows provisional exposure for this revision until Gold publishes", async 
     overlay: { type: "FeatureCollection", features: [] }, warnings: [], roads: [],
   } }));
   await page.route("**/api/v1/simulations/sim-demo/previews/1/*", route => {
-    const { action, origin, destination } = route.request().postDataJSON();
+    const { action, origin, destination, node_kind, node_id, target_time } = route.request().postDataJSON();
     const signature = { simulation_id, preview_id: "preview-1-" + revision, result_stage: "PROVISIONAL",
       target_time: start, graph_version: "g" };
     const graph = { status: "OK", graph_version: "g", rows: [] };
+    const root = { id: "basin11", kind: "BasinNode", key: "11" };
+    const road = { id: "road11", kind: "RoadEdgeNode", key: "r-road-11", label: "Đường thử A" };
+    const crossing = { id: "crossing11", kind: "CrossingNode", key: "x11", label: "Điểm giao thử B" };
+    const river = { id: "river11", kind: "RiverReachNode", key: "h11", label: "Đoạn sông thử C" };
+    if (action === "graph-links") {
+      expect(target_time).toBe(start);
+      expect(route.request().headers()["x-simulation-id"]).toBe(simulation_id);
+      const fromRoad = node_kind === "RoadEdgeNode";
+      expect(node_id).toBe(fromRoad ? road.id : crossing.id);
+      return route.fulfill({ json: { ...signature, graph: { ...graph, rows: [{
+        root: fromRoad ? road : crossing, depth: 1, node: fromRoad ? crossing : river,
+        edges: [fromRoad
+          ? { id: "b", source: crossing.id, target: road.id, label: "ON_ROAD" }
+          : { id: "c", source: crossing.id, target: river.id, label: "CROSSES" }],
+      }] } } });
+    }
     if (action === "explain") return route.fulfill({ json: {
-      ...signature, basin_id:"11", graph, impact: preview.basins[11],
+      ...signature, basin_id:"11", impact: preview.basins[11],
+      graph: { ...graph, rows: [{ root, node: road, depth: 1, edges: [
+        { id: "a", source: road.id, target: root.id, label: "INTERSECTS" },
+      ] }] },
       facilities: [{ id: "f", label: "Trạm xã A" }], warnings: [],
       roads: [{ road_edge_id: "r-road-11", highway_class:"primary", direction:"forward", hazard_flags:["AVOID_BY_POLICY"] }],
       overlay: { type:"FeatureCollection", features:[] },
@@ -236,6 +255,9 @@ test("shows provisional exposure for this revision until Gold publishes", async 
   await page.getByRole("button", { name: "Tác động và KG" }).click();
   await expect(page.getByText("17", { exact: true })).toBeVisible();
   await expect(page.getByText("Chưa đủ dữ liệu", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Xem điểm giao", exact: true }).click();
+  await page.getByRole("button", { name: "Xem đoạn sông", exact: true }).click();
+  await expect(page.locator(".graph-directory").getByRole("button", { name: /Đoạn sông thử C/ })).toBeVisible();
   await page.getByText(/Danh sách công trình/).click();
   await expect(page.getByText("Trạm xã A", {exact:true})).toBeVisible();
   await page.getByText(/Đoạn đường tạm tính/).click();
@@ -252,6 +274,7 @@ test("shows provisional exposure for this revision until Gold publishes", async 
   await page.evaluate(() => window.dispatchEvent(new Event("refresh-sim")));
   await expect(page.getByText("31", { exact: true })).toBeVisible();
   await expect(page.getByText("17", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Đoạn sông thử C", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Định tuyến" })).toBeEnabled();
 });
 

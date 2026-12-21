@@ -11,6 +11,7 @@ from pyiceberg.expressions.visitors import bind
 from pyiceberg.schema import Schema
 from pyiceberg.types import NestedField, StringType
 
+from flashflood_data.shared.metadata.service import MetaRecorder
 from flashflood_data.storage.iceberg_tables import IcebergTableStore, _filters
 
 
@@ -27,13 +28,14 @@ def _matches(row: dict[str, object], expression: object) -> bool:
 
 
 class _Scan:
-    def __init__(self, table: "_Table", expression: object) -> None:
+    def __init__(self, table: "_Table", expression: object, limit: int | None = None) -> None:
         self.table = table
         self.expression = expression
+        self.limit = limit
 
     def to_arrow(self) -> pa.Table:
         rows = [row for row in self.table.rows if _matches(row, self.expression)]
-        return pa.Table.from_pylist(rows, schema=self.table.schema)
+        return pa.Table.from_pylist(rows[: self.limit], schema=self.table.schema)
 
 
 class _Table:
@@ -50,9 +52,9 @@ class _Table:
     def refresh(self) -> None:
         pass
 
-    def scan(self, *, row_filter: object) -> _Scan:
+    def scan(self, *, row_filter: object, limit: int | None = None) -> _Scan:
         self.scan_filters.append(row_filter)
-        return _Scan(self, row_filter)
+        return _Scan(self, row_filter, limit)
 
     def overwrite(self, data: pa.Table, *, overwrite_filter: object) -> None:
         if self.fail_next_overwrites:
@@ -497,12 +499,15 @@ def test_keyed_silver_upsert_merges_grid_scope_without_duplicate_cells() -> None
     assert table.rows[0]["scope_ids"] == ["sonla-l12-h1", "vietnam-l12-h1"]
 
 
-def test_meta_upsert_refreshes_and_retries_optimistic_commit_conflict() -> None:
+def test_meta_upsert_refreshes_and_retries_optimistic_commit_conflict(monkeypatch) -> None:
     catalog = _Catalog()
     store = IcebergTableStore(catalog)
     identifier = ("meta", "pipeline_runs")
     table = store.ensure_table(identifier)
-    table.fail_next_appends = 1
+    table.fail_next_appends = 4
+    waits = []
+    monkeypatch.setattr("flashflood_data.storage.iceberg_tables.sleep", waits.append)
+    monkeypatch.setattr("flashflood_data.storage.iceberg_tables.uniform", lambda *_: 0.1)
     row = {
         "pipeline_run_id": "run-a",
         "orchestrator_run_id": None,
@@ -527,6 +532,30 @@ def test_meta_upsert_refreshes_and_retries_optimistic_commit_conflict() -> None:
 
     assert snapshot == 1
     assert table.rows == [row]
+    assert waits == [0.1, 0.2, 0.4, 0.8]
+
+
+def test_lineage_commit_retries_shared_table_conflicts(monkeypatch) -> None:
+    store = IcebergTableStore(_Catalog())
+    table = store.ensure_table(("meta", "lineage_edges"))
+    table.fail_next_appends = 4
+    waits = []
+    monkeypatch.setattr("flashflood_data.storage.iceberg_tables.sleep", waits.append)
+    monkeypatch.setattr("flashflood_data.storage.iceberg_tables.uniform", lambda *_: 0.1)
+    recorder = MetaRecorder(store)
+    row = {
+        "pipeline_run_id": "weather-bronze",
+        "input_object_id": "raw-object",
+        "output_table": "bronze.weather_raster_slice",
+        "output_snapshot_id": 901,
+        "transform_role": "parse",
+        "created_at": datetime(2026, 12, 11, tzinfo=UTC),
+    }
+
+    (edge_id,) = recorder.record_lineages([row])
+    assert recorder.record_lineages([row]) == (edge_id,)
+    assert [edge["lineage_edge_id"] for edge in table.rows] == [edge_id]
+    assert waits == [0.1, 0.2, 0.4, 0.8]
 
 
 def test_concurrent_conflicting_writes_produce_distinct_snapshots() -> None:
@@ -583,6 +612,22 @@ def test_batched_object_replacement_rejects_duplicate_keys_across_batches() -> N
             "a",
             iter([[_basin("a", feature_id="1")], [_basin("a", feature_id="1")]]),
         )
+
+
+def test_one_batch_vector_retry_keeps_committed_snapshot() -> None:
+    catalog = _Catalog()
+    store = IcebergTableStore(catalog)
+    table_id = ("bronze", "basin_polygon_raw")
+    store.replace_object_rows(table_id, "other", [_basin("other")])
+    original = [_basin("a", feature_id="1"), _basin("a", feature_id="2")]
+    initial, _ = store.replace_object_batches(table_id, "a", iter([original]))
+
+    repeated, count = store.replace_object_batches(table_id, "a", iter([[], original, []]))
+    changed, remaining = store.replace_object_batches(table_id, "a", iter([original[:1]]))
+
+    assert (repeated, count) == (initial, 2)
+    assert changed != initial and remaining == 1
+    assert {row["object_id"] for row in catalog.tables[table_id].rows} == {"a", "other"}
 
 
 def test_multi_object_replacement_commits_one_snapshot_and_preserves_other_objects() -> None:

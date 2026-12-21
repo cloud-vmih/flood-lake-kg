@@ -8,7 +8,7 @@ from time import monotonic
 from pyiceberg.expressions import And, EqualTo, In, IsNull
 
 from flashflood_data.live.grid_cache import publish_grid
-from flashflood_data.live.grid_receipts import load_receipt
+from flashflood_data.live.grid_receipts import InvalidGridReceipt, load_event_receipt
 from flashflood_data.live.grid_values import basin_values, hourly_cells
 from flashflood_data.live.state import PROVISIONAL_TOPIC
 from flashflood_data.pipelines.silver_weather.config import load_weather_aggregation_config
@@ -64,9 +64,7 @@ class GridWorker:
         return self.weights
 
     def process(self, event, redis, producer):
-        receipt = load_receipt(self.runtime, event["receipt_uri"])
-        if receipt.event() != event:
-            raise ValueError("Kafka grid event differs from its durable receipt")
+        receipt = load_event_receipt(self.runtime, event)
         row = receipt.row
         grid = self.runtime.read_source_grid()
         selection = json.loads(row.selection_json)
@@ -80,7 +78,7 @@ class GridWorker:
             run_id=receipt.event_id, parser_version=self.runtime.config.parser_version,
         )
         if evaluation.disposition == "block_object":
-            return "REJECTED"
+            raise InvalidGridReceipt("grid payload did not pass fatal data quality checks")
         windows = [
             {
                 "window_start": item["window_start"].isoformat(),

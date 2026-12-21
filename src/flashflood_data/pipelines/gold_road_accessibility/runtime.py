@@ -109,6 +109,7 @@ def make_roads(road_rows, profiles):
             forward_seconds=fwd[2], reverse_seconds=rev[2],
             forward_allowed=fwd[0], reverse_allowed=rev[0], geometry_wkb=row.get("geometry_wkb"),
             forward_unknown=fwd[1], reverse_unknown=rev[1],
+            surface=row.get("surface"),
         )
 
 

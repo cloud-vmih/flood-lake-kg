@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 
 import { listReplays, loadReplay, type ReplayRun, type ReplayTimeline } from "../../api/client";
 
-export function useReplay(scope: string, chosen: string, active: boolean) {
-  const key = JSON.stringify([scope, chosen]);
+export function useReplay(scope: string, chosen: string, active: boolean, publicRead = false) {
+  const key = JSON.stringify([scope, chosen, publicRead]);
   const [state, setState] = useState<{
     key: string; runs: ReplayRun[]; timeline: ReplayTimeline | null; error?: string;
   } | null>(null);
@@ -13,9 +13,9 @@ export function useReplay(scope: string, chosen: string, active: boolean) {
     const signal = controller.signal;
     async function fetchTimeline() {
       try {
-        const { runs } = await listReplays(scope, signal);
+        const { runs } = await listReplays(scope, signal, publicRead);
         const runId = chosen || runs[0]?.replay_run_id;
-        const timeline = runId ? await loadReplay(runId, signal) : null;
+        const timeline = runId ? await loadReplay(runId, signal, publicRead) : null;
         if (timeline && timeline.run.spatial_scope_id !== scope) {
           throw new Error("Replay không thuộc phạm vi đang xem.");
         }
@@ -29,7 +29,7 @@ export function useReplay(scope: string, chosen: string, active: boolean) {
     }
     void fetchTimeline();
     return () => controller.abort();
-  }, [scope, key, chosen, active]);
+  }, [scope, key, chosen, active, publicRead]);
 
   const current = active && state?.key === key ? state : null;
   return {

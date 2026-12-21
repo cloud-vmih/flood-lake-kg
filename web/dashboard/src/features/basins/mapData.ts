@@ -84,6 +84,7 @@ export const sourceNames: Record<string, string> = {
   era5_land: "ERA5-Land · 0–7 cm",
   era5_rain: "Mưa ERA5-Land",
   era5_runoff: "Runoff bề mặt ERA5-Land",
+  published_assessment: "Mưa theo release hồi cứu",
 };
 interface Surface {
   basin_version?: string;
@@ -94,6 +95,7 @@ interface Surface {
   status?: string;
   model_run_time?: string;
   values: Record<string, number | null>;
+  coverage?: Record<string, number | null>;
 }
 
 function useLayer<T>(path: string, params: Record<string, string>, interval = 0, revision = "") {
@@ -132,6 +134,41 @@ export function useFacilities(scope_id: string, release: string, active: boolean
 
 export function isRaster(metric: Metric): metric is "landcover" | "elevation" {
   return metric === "landcover" || metric === "elevation";
+}
+
+export function useRainMap(geometry: BasinGeometry | null, version: string | undefined, scope: string,
+                           options: { active: boolean; publicRead: boolean; forecast: boolean; hours: number;
+                             target?: string; release?: string; historical: boolean; source: string }) {
+  const params: Record<string, string> = {
+    scope_id: scope, source: options.forecast ? "ifs_precip" : options.source, window_hours: String(options.hours),
+  };
+  if (options.target) params.target_time = options.target;
+  if (options.release) params.release_id = options.release;
+  else if (options.historical) params.historical = "true";
+  const path = options.publicRead ? "public/rain" : "map/rain";
+  const response = useLayer<Surface>(options.active ? path : "", params, options.historical ? 0 : 30000);
+  const received = response?.data;
+  const mismatch = received?.basin_version && version && received.basin_version !== version;
+  const expiry = received?.expires_at ? Date.parse(received.expires_at) : 0;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!expiry || expiry <= Date.now()) return;
+    const timer = window.setTimeout(() => tick(n => n + 1), expiry - Date.now() + 1);
+    return () => window.clearTimeout(timer);
+  }, [expiry]);
+  const expired = expiry > 0 && expiry <= Date.now();
+  const surface = mismatch || expired ? undefined : received;
+  const mapped = useMemo(() => geometry && ({ ...geometry,
+    features: geometry.features.map(feature => ({ ...feature, properties: {
+      ...feature.properties, rainfall_mm: surface?.values[feature.properties.basin_id] ?? null,
+      rain_coverage: surface?.coverage?.[feature.properties.basin_id] ?? null,
+    } })),
+  }), [geometry, surface]);
+  const values = mapped?.features.flatMap(feature => feature.properties.rainfall_mm == null ? [] : [feature.properties.rainfall_mm]) ?? [];
+  const message = !options.active ? "" : expired ? "Bản tạm đã hết hạn"
+    : mismatch ? "Khác phiên bản lưu vực" : response?.error ? "Không tải được bản đồ mưa"
+    : !response ? "Đang tải bản đồ mưa…" : !values.length ? "Chưa có mưa đủ độ phủ cho mốc và cửa sổ này" : "";
+  return { mapped, surface, count: values.length, max: Math.max(0, ...values), message };
 }
 
 export function useThematicMap(
@@ -223,7 +260,7 @@ export function colorScale(metric: Metric, maximum: number) {
     : metric === "runoff_mm"
       ? ["#233b51", "#89e6de", "#28b4b9", "#6383f6", "#b59aff"]
       : ["#233b51", "#97e2ff", "#389de6", "#6152cf", "#e990fc"];
-  const high = moisture ? 0.6 : Math.max(maximum, 0.001);
+  const high = moisture ? 0.6 : metric === "rainfall_mm" ? 100 : Math.max(maximum, 0.001);
   return { colors, high };
 }
 

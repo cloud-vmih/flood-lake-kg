@@ -8,6 +8,14 @@ docker compose --profile query up -d --build --wait dashboard-routing dashboard-
 
 ## Cách dùng
 
+Đăng nhập nội bộ và cấp quyền theo [runbook phân quyền dashboard](../../docs/runbooks/dashboard-access.vi.md). Cổng người dân mở mặc định, còn các API phân tích và điều phối kiểm tra phiên cùng địa bàn được cấp.
+
+Chọn một trong ba góc nhìn ở đầu trang. Các góc nhìn dùng chung bản đánh giá, mốc giờ và lưu vực đang chọn.
+
+- **Khí tượng thủy văn** mở dashboard phân tích với cửa sổ 1, 3 và 6 giờ, lớp dữ liệu chuyên đề, nguồn, ngưỡng, độ phủ, KG, định tuyến và mô phỏng.
+- **Cán bộ điều phối** tổng hợp số lượng và tỷ lệ lưu vực theo mức ưu tiên, lọc theo địa bàn và xem dân số, công trình, điểm qua sông, chiều dài đường có khả năng phơi nhiễm theo từng lưu vực. Mở **Tác động theo lưu vực** để xem KG hoặc **Điều phối di chuyển** để chọn điểm đi, điểm đến và so sánh tuyến theo mốc. Mở trực tiếp tại [`/dieu-phoi`](http://127.0.0.1:8097/dieu-phoi).
+- **Tra cứu người dân** có bản đồ nguy cơ 3 giờ, tìm theo địa danh, mưa vệ tinh gần nhất, danh mục sự kiện lũ và thông tin Sơn La. Trong Trực tiếp, mục **Dự báo lũ** dùng bản đánh giá `PROJECTED` đã công bố. Mục **Thời tiết** lấy nhiệt độ, độ ẩm không khí, gió, lượng mưa và xác suất mưa theo giờ từ mô hình tại một điểm tham chiếu trong địa bàn chọn. Mở trực tiếp tại [`/tra-cuu`](http://127.0.0.1:8097/tra-cuu). [Nguồn thời tiết Open-Meteo](https://open-meteo.com/en/docs).
+
 ![Tổng quan 179 lưu vực Sơn La trong phiên phát lại lúc 01 giờ ngày 27/07/2025](../../docs/screenshots/dashboard-v2-son-la.png)
 
 1. Mở [Tổng quan](http://127.0.0.1:8097/) và nhấn **Theo dõi** để lọc đồng thời bản đồ và danh sách. Nhấn lại để bỏ lọc. Nút mũi tên trong bảng thứ hạng mở bảng đối chiếu tất cả lưu vực đang lọc.
@@ -25,6 +33,9 @@ Khi đổi lưu vực, chờ thông báo đang tải biến mất. Nếu mốc n
 
 - **Tổng quan, bản đồ và lưu vực** hiển thị thứ hạng, mưa, CN, mưa dư, runoff và độ ẩm theo cửa sổ 1/3/6 giờ. Chọn lưu vực để xem nguồn, độ phủ, ngưỡng và căn cứ đánh giá đã lưu.
 - **Phơi nhiễm và KG** đọc tác động đã công bố, mở lớp sông, công trình và đường có trong kết quả, và truy vấn quan hệ lân cận hoặc thượng/hạ lưu tối đa hai bước theo phiên bản graph của release.
+- **Tác động** chồng lớp KG lên bản đồ nguy cơ 3 giờ. Từ bản đồ nguy cơ, chọn **Xem tác động và KG** để xem lưu vực đang chọn. Mỗi nút có vị trí trong mạng đã mở có một điểm đại diện, kể cả đoạn đường và đoạn sông. Bấm điểm để mở tiếp nhánh. Màu lưu vực thể hiện mức ưu tiên, mũi tên xanh chỉ chiều về hạ lưu. Tắt **Liên kết KG** để xem riêng lớp nguy cơ.
+- **Đồ thị tri thức** ở bảng bên cạnh dùng cùng mạng đã mở. Bấm **Phóng to** để xem chi tiết, kể cả các nút thiếu tọa độ. **Tải thêm quan hệ** mở trang tiếp theo cho nút có nhiều liên kết. Nhãn cạnh mô tả quan hệ dòng chảy, giao cắt hoặc tiếp cận. Số liệu phơi nhiễm tiềm năng nằm trong phần tác động.
+- Cả hai chế độ KG có mặt trong Replay, Live khi đã có bản công bố, và Mô phỏng khi đã có tác động tạm. Các nhánh của mốc mô phỏng tạm được đọc theo đúng phiên, revision và phiên bản đồ thị.
 - **Sự kiện lịch sử** hiển thị hồ sơ, bằng chứng và liên kết tới các phiên **Phát lại lịch sử** tương ứng. Có thể phát, tạm dừng và tua từng giờ. Bản đồ, biểu đồ, tác động và tuyến cùng ghim theo mốc. Giờ thiếu release vẫn giữ ranh giới và hiện trạng thái thiếu đánh giá.
 - **So sánh tuyến** ghim A/B tại điểm nối vào mạng. Đường xanh là tuyến theo mức cảnh báo, tím là tuyến phụ khi có, nét chấm là tuyến ngắn nhất để đối chứng. Có thể bật chính sách bảo thủ và xét trước 1–6 giờ. Khi thiếu mốc xét trước, giao diện báo thiếu căn cứ cho tuyến theo rủi ro. Release thử nghiệm hiện nhãn **Mô phỏng**.
 - **Trực tiếp** theo dõi cập nhật qua SSE và kiểm tra định kỳ. Kết quả thời tiết tạm hoặc Silver có nhãn riêng. Phần CURRENT/PROJECTED hiển thị trạng thái chờ khi chưa có Gold tương ứng.

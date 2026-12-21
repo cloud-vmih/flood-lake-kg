@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Crosshair, Layers, LocateFixed, MapPin, Search, X } from "lucide-react";
 import type { BasinGeometry, RoutingPoint } from "../../api/client";
 import { folddiacritics, referenceLayers, within, type Focus, type Place, type ReferenceKey } from "./geography";
-import { sourceNames, type Facilities } from "./mapData";
+import { type Facilities } from "./mapData";
 import { forecastHours } from "./liveWeather";
 import { mapMetrics, type Metric } from "./Overview";
 
 export function MapTools({
+  simple = false,
   places,
   geometry,
   focus,
@@ -24,18 +25,19 @@ export function MapTools({
   routingPoints,
   live,
   historical,
-  rainSource,
-  setRainSource,
+  rainActive,
+  onLocate,
   horizon,
   setHorizon,
   availableForecastHours,
 }: {
+  simple?: boolean;
   places: Place[];
   geometry: BasinGeometry | null;
   focus: (value: Focus) => void;
   options: string[];
   selected: string;
-  select: (id: string) => void;
+  select: (id: string, area?: string) => void;
   metric: Metric;
   setMetric: (key: Metric) => void;
   hours: number;
@@ -47,8 +49,8 @@ export function MapTools({
   routingPoints?: RoutingPoint[];
   live: boolean;
   historical?: boolean;
-  rainSource: string;
-  setRainSource: (key: string) => void;
+  rainActive: boolean;
+  onLocate?: () => void;
   horizon: number;
   setHorizon: (n: number) => void;
   availableForecastHours?: ReadonlySet<number>;
@@ -71,13 +73,15 @@ export function MapTools({
           .map((f) => ({ name: f.properties.name!, focus: { point: f.properties.center } as Focus })),
         ...places
           .filter((p) => folddiacritics(p.properties.name).includes(term))
-          .map((p) => ({ name: p.properties.name, focus: { point: p.geometry.coordinates } as Focus })),
-      ].slice(0, 7)
+          .map((p) => ({ name: p.properties.name, focus: { point: p.geometry.coordinates, placeName: p.properties.name } as Focus })),
+      ].sort((a, b) =>
+        Number(folddiacritics(b.name) === term) - Number(folddiacritics(a.name) === term),
+      ).slice(0, 7)
     : [];
   function go(value: Focus) {
     const point = value.point;
     const id = value.basin ?? (point && geometry?.features.find((f) => within(point, f))?.properties.basin_id);
-    select(id ?? "");
+    select(id ?? "", value.placeName);
     focus(value);
     search("");
   }
@@ -102,13 +106,13 @@ export function MapTools({
     };
   }, []);
   return (
-    <div className="map-tools" ref={host}>
+    <div className={"map-tools" + (onLocate ? " resident-map-tools" : "")} ref={host}>
       <div className="search-map">
         <Search size={17} />
         <input
           type="search"
           aria-label="Tìm lưu vực hoặc địa danh"
-          placeholder={facilities ? "Tìm công trình, địa danh…" : "Tìm địa danh, mã lưu vực…"}
+          placeholder={onLocate ? "Tìm địa danh…" : facilities ? "Tìm công trình, địa danh…" : "Tìm địa danh, mã lưu vực…"}
           value={query}
           onFocus={() => setOpen(false)}
           onChange={(e) => search(e.target.value)}
@@ -128,7 +132,10 @@ export function MapTools({
           </div>
         )}
       </div>
-      <div className="layer-picker">
+      {onLocate && <button type="button" className="map-locate" onClick={onLocate} aria-label="Vị trí của tôi">
+        <Crosshair /><span>Vị trí của tôi</span>
+      </button>}
+      {!simple && <div className="layer-picker">
         <button
           aria-label="Lớp bản đồ"
           aria-expanded={open}
@@ -167,18 +174,8 @@ export function MapTools({
             </p>
           </section>
         )}
-      </div>
-      {live && metric === "rainfall_mm" && (
-        <select aria-label="Nguồn mưa" value={rainSource} onChange={(e) => setRainSource(e.target.value)}>
-          {(historical ? ["rain", "gsmap_standard", "era5_rain", "gsmap_now", "pdir_now", "ifs_precip"]
-            : ["rain", "gsmap_now", "pdir_now", "ifs_precip"]).map((id) => (
-            <option value={id} key={id}>
-              {sourceNames[id]}
-            </option>
-          ))}
-        </select>
-      )}
-      {live && !historical && (metric === "runoff_mm" || (metric === "rainfall_mm" && rainSource === "ifs_precip")) && (
+      </div>}
+      {!simple && !rainActive && live && !historical && metric === "runoff_mm" && (
         <select
           aria-label="Mốc dự báo bản đồ"
           value={horizon}
@@ -192,11 +189,11 @@ export function MapTools({
           ))}
         </select>
       )}
-      {published && (
+      {!simple && !rainActive && published && (
         <>
           {(!live || !["rainfall_mm", "runoff_mm"].includes(metric)) && (
             <select aria-label="Lớp hiển thị" value={metric} onChange={(e) => setMetric(e.target.value as Metric)}>
-              {Object.entries(mapMetrics).map(([key, row]) => (
+              {Object.entries(mapMetrics).filter(([key]) => key !== "rainfall_mm").map(([key, row]) => (
                 <option key={key} value={key}>
                   {row.label}
                 </option>

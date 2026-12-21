@@ -6,6 +6,7 @@ from pathlib import Path
 from pyiceberg.expressions import In
 
 from flashflood_data.news.archive import PARSER_VERSION, verified_article
+from flashflood_data.news.screening import relevant_report
 from flashflood_data.pipelines.flood_events.news_ingest import (
     article_identity,
     ingest_article,
@@ -15,7 +16,7 @@ from flashflood_data.shared.quality.policy import load_quality_policy
 from flashflood_data.storage.iceberg import SourceObjectInventory
 
 
-def pending_articles(runtime, records):
+def pending_articles(runtime, records, *, excluded=None):
     root = runtime.root
     policy = load_quality_policy(root / "config/quality/bronze_flood_news.yaml")
     articles = {}
@@ -24,6 +25,10 @@ def pending_articles(runtime, records):
             continue
         path = root / record["path"]
         article = verified_article(path)
+        if "content_text" in article and not relevant_report(article["content_text"]):
+            if excluded is not None:
+                excluded.append(article["canonical_url"])
+            continue
         _, object_id = article_identity(article)
         run_id = news_run_id(runtime.catalog.name, object_id, policy.policy_id)
         articles[object_id] = (path, run_id, article["content_text_checksum"])
@@ -64,9 +69,21 @@ def pending_articles(runtime, records):
     return [path for path, _, _ in articles.values()]
 
 
-def publish_news(runtime, manifest: Path):
+def publish_news(runtime, manifest: Path, *, max_articles=None):
     records = json.loads(manifest.read_text())["results"]
-    pending = pending_articles(runtime, records)
+    # Fresh RSS items can lack a date until Bronze parses the HTML. Prefer them
+    # to the dated historical backlog, newest publication first within history.
+    records.sort(key=lambda r: r.get("published_date") or "9999-12-31", reverse=True)
+    excluded = []
+    pending = pending_articles(runtime, records, excluded=excluded)
+    if excluded:
+        print(f"[Scope] {len(excluded)} articles retained locally for review only", flush=True)
+    remaining = 0
+    if max_articles is not None:
+        if type(max_articles) is not int or max_articles < 1:
+            raise ValueError("max_articles must be a positive integer")
+        remaining = max(len(pending) - max_articles, 0)
+        pending = pending[:max_articles]
     if pending:
         inventory = SourceObjectInventory(runtime.catalog)
         for index, path in enumerate(pending, 1):
@@ -86,6 +103,7 @@ def publish_news(runtime, manifest: Path):
             )
             print(f"[Bronze] {result['status']} | {article['canonical_url']}", flush=True)
     return {
-        "available": sum(row["status"] != "failed" for row in records),
+        "available": sum(row["status"] != "failed" for row in records) - len(excluded),
         "processed": len(pending),
+        **({"remaining": remaining} if max_articles is not None else {}),
     }

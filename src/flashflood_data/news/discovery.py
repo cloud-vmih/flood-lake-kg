@@ -9,12 +9,25 @@ from xml.etree import ElementTree
 
 from flashflood_data.news import extractor, keywords
 from flashflood_data.news.archive import archive_article
-from flashflood_data.news.history import discover_history
+from flashflood_data.news.history import discover_history, slug_pattern
+from flashflood_data.news.screening import only_risk
 from flashflood_data.news.seeds import canonicalize_url
 
 
 def rss_candidates(xml, vocabulary):
-    channel = ElementTree.fromstring(xml).find("channel")
+    root = ElementTree.fromstring(xml)
+    if root.tag.split("}")[-1] == "urlset":
+        hazard = slug_pattern(vocabulary["flood"])
+        for node in root.findall("{*}url/{*}loc"):
+            parts = urlsplit((node.text or "").strip())
+            if (
+                parts.scheme == "https"
+                and parts.netloc in {"baosonla.org.vn", "baosonla.vn"}
+                and hazard.search(parts.path.strip("/"))
+            ):
+                yield canonicalize_url("https://baosonla.vn" + parts.path)
+        return
+    channel = root.find("channel")
     if channel is None:
         raise ValueError("expected an RSS channel")
     for item in channel.findall("item"):
@@ -29,7 +42,17 @@ def rss_candidates(xml, vocabulary):
             yield canonicalize_url(url)
 
 
-def collect(feeds, directory, vocabulary, fetcher, *, refresh=False, history_window=None):
+def collect(
+    feeds,
+    directory,
+    vocabulary,
+    fetcher,
+    *,
+    refresh=False,
+    history_window=None,
+    publishers=("nhandan",),
+    refresh_limit=0,
+):
     """Keep an ingest-compatible manifest, including failed URLs for the next run."""
     directory.mkdir(parents=True, exist_ok=True)
     manifest = directory / "acquisition.json"
@@ -39,13 +62,34 @@ def collect(feeds, directory, vocabulary, fetcher, *, refresh=False, history_win
         previous = json.loads(manifest.read_text())
         pending_refresh.update(previous.get("pending_refresh", []))
         records = {row["url"]: row for row in previous["results"]}
+    # Rotate through recent captures; check at most a few URLs per daily run.
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    if refresh_limit:
+        recent = []
+        for url, row in records.items():
+            if row["status"] == "failed":
+                continue
+            if (
+                row.get("published_date")
+                and row["published_date"] < (now - timedelta(days=7)).date().isoformat()
+            ):
+                continue
+            captured = datetime.fromisoformat(
+                json.loads(Path(row["path"]).read_text())["retrieved_at"]
+            )
+            last = datetime.fromisoformat(row.get("last_checked", captured.isoformat()))
+            if now - captured <= timedelta(days=7) and now - last >= timedelta(hours=23):
+                recent.append((last, url))
+        pending_refresh.update(url for _, url in sorted(recent)[:refresh_limit])
     candidates = dict.fromkeys(url for url, row in records.items() if row["status"] == "failed")
     candidates.update(dict.fromkeys(sorted(pending_refresh)))
     errors = {}
     historical = {}
     if history_window:
         historical, errors = discover_history(
-            *history_window, directory, vocabulary, fetcher, refresh=refresh
+            *history_window, directory, vocabulary, fetcher, refresh=refresh, publishers=publishers
         )
         candidates.update(historical)
     feed_candidates = {}
@@ -97,6 +141,10 @@ def collect(feeds, directory, vocabulary, fetcher, *, refresh=False, history_win
         ):
             flood_hits = []
         places = keywords.place_hits(hits)
+        if flood_hits and places and only_risk(article["content_text"]):
+            print(f"[Loại tin chỉ nêu nguy cơ] {url}", flush=True)
+            records.pop(url, None)
+            continue
         if flood_hits and places:
             prior_path = records.get(url, {}).get("path")
             if prior_path is None:
@@ -107,10 +155,18 @@ def collect(feeds, directory, vocabulary, fetcher, *, refresh=False, history_win
                 decision = "Cập nhật"
             else:
                 decision = "Đã có"
+            previous_feeds = records.get(url, {}).get("feeds")
             publication_day = historical.get(url) or records.get(url, {}).get("published_date")
-            records[url] = {**result, "url": url, "title": article["title"]}
-            if sources.get(url):
-                records[url]["feeds"] = sources[url]
+            last_checked = records.get(url, {}).get("last_checked", article["retrieved_at"])
+            records[url] = {
+                **result,
+                "url": url,
+                "title": article["title"],
+                "last_checked": now.isoformat() if result["status"] == "archived" else last_checked,
+            }
+            feeds_for_article = sources.get(url) or previous_feeds
+            if feeds_for_article:
+                records[url]["feeds"] = feeds_for_article
             if publication_day:
                 records[url]["published_date"] = publication_day
             matched += 1

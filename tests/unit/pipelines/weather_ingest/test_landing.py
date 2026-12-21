@@ -7,7 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from flashflood_data.live.grid_receipts import load_receipt, restore_scoped, stage_receipt
+from flashflood_data.live.grid_receipts import (
+    InvalidGridReceipt,
+    load_event_receipt,
+    load_receipt,
+    receipt_key,
+    restore_scoped,
+    stage_receipt,
+)
 from flashflood_data.pipelines.static_landing.models import RegisteredBatch
 from flashflood_data.pipelines.weather_ingest.landing import WeatherLandingService
 from flashflood_data.pipelines.weather_ingest.lifecycle import ObjectLifecycleStore
@@ -195,9 +202,25 @@ def test_grid_receipt_handoff_reuses_canonical_raw_object_and_checks_checksum(tm
     assert landed.reused and landed.object_id == receipt.row.object_id
     assert len(inventory.rows) == 1
 
+    with pytest.raises(InvalidGridReceipt, match="differs from its durable receipt"):
+        load_event_receipt(runtime, {**receipt.event(), "scope_id": "different-scope"})
+
     store.data[receipt.row.object_uri.removeprefix("s3://")] = b"modified"
-    with pytest.raises(ValueError, match="checksum or size"):
+    with pytest.raises(InvalidGridReceipt, match="checksum or size"):
         restore_scoped(runtime, receipt, tmp_path / "corrupt")
+
+    key = receipt_key(receipt.uri)
+    store.data[key] = b"{broken"
+    with pytest.raises(InvalidGridReceipt, match="invalid stored grid receipt"):
+        load_receipt(runtime, receipt.uri)
+
+    store.data[key] = json.dumps({**receipt.model_dump(mode="json"), "scoped": {}}).encode()
+    with pytest.raises(InvalidGridReceipt, match="invalid stored grid receipt"):
+        load_receipt(runtime, receipt.uri)
+
+    del store.data[key]
+    with pytest.raises(KeyError):
+        load_receipt(runtime, receipt.uri)
 
 
 def test_publish_registers_dynamic_raw_payload_and_credential_free_manifest(tmp_path: Path) -> None:

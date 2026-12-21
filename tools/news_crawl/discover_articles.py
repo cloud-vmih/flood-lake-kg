@@ -43,7 +43,11 @@ def main():
         action="store_true",
         help="Continue with archived articles if some sources failed",
     )
+    parser.add_argument("--history-only", action="store_true")
+    parser.add_argument("--refresh-limit", type=int, default=0)
     args = parser.parse_args()
+    if args.history_only and not args.since:
+        parser.error("--history-only requires --since")
     if args.until and not args.since:
         parser.error("--until requires --since")
     end = args.until or datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date()
@@ -58,11 +62,13 @@ def main():
         except BlockingIOError:
             parser.exit(1, "Another collection is using this output directory\n")
         report = collect(
-            feeds,
+            [] if args.history_only else feeds,
             args.output,
             vocabulary,
             PoliteFetcher(timeout=15, retries=2),
             refresh=args.refresh,
+            publishers=("nhandan", "vietnamplus"),
+            refresh_limit=args.refresh_limit,
             history_window=(args.since, end) if args.since else None,
         )
     print(

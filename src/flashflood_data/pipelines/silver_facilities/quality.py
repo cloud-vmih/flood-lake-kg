@@ -114,7 +114,8 @@ def compile_facilities_quality_plans(
 
 
 def _with_unique_count(frame: Any, keys: tuple[str, ...]) -> Any:
-    from pyspark.sql import Window, functions as F
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
 
     return frame.withColumn(
         "_dq_business_key_count",
@@ -143,7 +144,8 @@ def prepare_facility_basin_quality_frame(
     basins: Any,
 ) -> Any:
     """Attach FK and geometry evidence to relation rows without changing output fields."""
-    from pyspark.sql import Window, functions as F
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
 
     facility_evidence = facilities.select(
         "facility_id",

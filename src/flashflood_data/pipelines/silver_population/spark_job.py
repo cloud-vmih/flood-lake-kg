@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +38,7 @@ from flashflood_data.shared.spark.publish import SparkTablePublisher
 from flashflood_data.shared.spark.quality import build_quarantine_frame, quality_rows
 from flashflood_data.shared.spark.session import build_spark_session
 
-_UTC = timezone.utc
+_UTC = UTC
 _ROOT = "/opt/flashflood"
 _AUXILIARY = {"quarantine.rejected_rows"}
 

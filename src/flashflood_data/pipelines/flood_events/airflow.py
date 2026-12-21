@@ -9,8 +9,14 @@ from flashflood_data.pipelines.flood_events.runtime import build_flood_silver_ru
 
 
 @task(retries=1, retry_exponential_backoff=True)
-def pin_input_snapshots(pipeline):
-    return build_flood_silver_runtime().plan(pipeline)
+def pin_input_snapshots(pipeline, mentions_plan=None):
+    from airflow.sdk import get_current_context
+
+    run = get_current_context()["dag_run"]
+    batch = mentions_plan.get("review_batch") if mentions_plan else None
+    if pipeline == "flood_event_mentions" and run.dag_id == "flood_news_collection":
+        batch = (run.conf or {}).get("review_batch")
+    return build_flood_silver_runtime().plan(pipeline, batch=batch)
 
 
 @task(retries=1, retry_exponential_backoff=True, pool="silver_writer")

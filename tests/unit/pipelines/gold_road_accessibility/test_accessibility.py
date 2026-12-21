@@ -8,7 +8,7 @@ from flashflood_data.pipelines.gold_road_accessibility.scenario import (
     evaluate_accessibility,
 )
 from flashflood_data.serving.routing.graph import AccessPoint, Network, Road
-from flashflood_data.serving.routing.terrain import RoadTerrain, less_steep_route
+from flashflood_data.serving.routing.terrain import RoadTerrain, less_steep_route, summarize_surface
 
 
 def test_directional_snap_and_travel_optimization():
@@ -49,6 +49,23 @@ def _terrain(*edges):
         "reverse_uphill_grade_p95_pct": reverse,
     } for edge, coverage, forward, reverse in edges]
     return RoadTerrain(lambda *args, **kwargs: rows, object(), "road-v1", "terrain-v1")
+
+
+def test_characteristics_use_traversed_length_and_grade_in_the_travel_direction():
+    start = AccessPoint("start", "untagged", 0.25)
+    end = AccessPoint("end", "paved", 0.5)
+    network = Network([
+        Road("paved", "a", "b", 1000, surface="asphalt"),
+        Road("untagged", "b", "c", 2000),
+    ], [start, end])
+    route = network.route(start, end, metric="distance")
+    terrain = _terrain(("paved", 0.9, 16, 9), ("untagged", 0.6, 20, 30))
+    assert terrain.summarize(route)["max_uphill_grade_p95_pct"] == 9
+    assert terrain.summarize(route)["steep_length_m"] == 500
+    assert terrain.summarize(route)["grade_unknown_length_m"] == pytest.approx(550)
+    assert summarize_surface(route, network.roads) == {
+        "length_m_by_surface": {"asphalt": 500}, "unknown_length_m": 500,
+    }
 
 
 @pytest.mark.parametrize(("fraction", "steep_m", "has_alternative"), [(0.25, 1500, True), (0.75, 500, False)])

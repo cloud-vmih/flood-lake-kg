@@ -97,6 +97,14 @@ def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions
         assert baseline["ordered_edge_refs"] == output["risk_aware"]["ordered_edge_refs"]
         assert baseline["warning_distance_m"] == pytest.approx(500, abs=1)
         assert baseline["priority_review_distance_m"] == pytest.approx(100, abs=1)
+        strict = service.compare({**request, "policy_mode": "strict"})
+        assert strict["status"] == "NO_VERIFIED_ROUTE"
+        assert strict["excluded_baseline_segments"] == [
+            {"road_edge_id": edge, "direction": "forward", "reasons": [
+                {"target_time": TARGET.isoformat(), "code": "BASIN_WARNING", "basin_ids": [basin]},
+            ]}
+            for edge, basin in [("east", "A"), ("end", "B")]
+        ]
         return
     assert output["alternative"] is None
     assert output["detour"]["edge_ids"] == ["east", "reenter"]
@@ -107,11 +115,18 @@ def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions
     strict = service.compare({**request, "policy_mode": "strict"})
     assert strict["status"] == "NO_VERIFIED_ROUTE"
     assert strict["baseline"]["edge_ids"] == output["baseline"]["edge_ids"]
+    assert strict["excluded_baseline_segments"] == [
+        {"road_edge_id": "footprint", "direction": "forward", "reasons": [
+            {"target_time": TARGET.isoformat(), "code": "EXCLUDED_RISK", "basin_ids": ["A"]},
+        ]},
+    ]
+    assert output["excluded_baseline_segments"] == []
 
     future = service.compare({**request, "lookahead_hours": 1})
     assert future["status"] == "NO_RELIABLE_ROUTE"
     assert future["lookahead_missing"] == ["2025-07-26T19:00:00+00:00"]
     assert future["risk_aware"] is None
+    assert future["excluded_baseline_segments"] == []
 
     inbound = service.compare({**request, "origin": "b", "destination": "a"})
     assert inbound["status"] == "OK"

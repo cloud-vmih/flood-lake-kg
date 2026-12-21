@@ -16,6 +16,13 @@ ROAD_STATUS_UPDATED = Asset(
 def land_status_batch() -> dict:
     context = get_current_context()
     config = context["dag_run"].conf or {}
+    if "dashboard_report_id" in config:
+        if "object_uri" in config or not config.get("road_version"):
+            raise ValueError("dashboard road reports need a pinned road version and a single source")
+        return build_status_runtime().land_dashboard(
+            context["run_id"], report_id=config["dashboard_report_id"], checksum=config["sha256"],
+            road_version=config["road_version"],
+        )
     if not config.get("object_uri"):
         return {"action": "rematch"}
     return build_status_runtime().land(context["run_id"], uri=config["object_uri"], checksum=config.get("sha256"))

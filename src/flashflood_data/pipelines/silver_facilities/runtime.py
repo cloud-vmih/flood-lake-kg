@@ -7,8 +7,8 @@ import json
 import logging
 import os
 import time
-from contextlib import contextmanager
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -172,13 +172,9 @@ class FacilitiesRuntime:
 
     @property
     def algorithm_version(self) -> str:
-        return ":".join(
-            (
-                self.config.mapping_version,
-                self.config.geometry_processing_version,
-                self.config.algorithm_version,
-                self.config.revision_policy_version,
-            )
+        return (
+            f"{self.config.mapping_version}:{self.config.geometry_processing_version}:"
+            f"{self.config.algorithm_version}:{self.config.revision_policy_version}"
         )
 
     def _history(self) -> tuple[BuildRecord, ...]:
@@ -366,9 +362,9 @@ class FacilitiesRuntime:
                     for output in result.published_snapshots
                     if output.table in _AUXILIARY_OUTPUTS
                 )
-                if set(output.table for output in result.published_snapshots) != set(
+                if {output.table for output in result.published_snapshots} != {
                     output.table for output in auxiliary
-                ):
+                }:
                     raise ValueError("no-data Spark result contains an unexpected output")
                 with _timed_audit_phase("meta_audit_finalize_no_data"):
                     audit.finalize_no_data(

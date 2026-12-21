@@ -10,7 +10,13 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from flashflood_data.live.threshold_policy import REFERENCE_PATH, validate_reference
-from flashflood_data.pipelines.gold_basin_flood_assessment.models import BASIN, CURVE_NUMBER, WEATHER, canonical, digest
+from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
+    BASIN,
+    CURVE_NUMBER,
+    WEATHER,
+    canonical,
+    digest,
+)
 from flashflood_data.pipelines.gold_basin_flood_assessment.policy_a import ThresholdQualityGate
 from flashflood_data.pipelines.gold_scs_cn_reference.models import (
     HOUR,
@@ -21,7 +27,6 @@ from flashflood_data.pipelines.gold_scs_cn_reference.models import (
     SEASONAL_EXCESS_KIND,
     SEASONAL_GROUP,
     SEASONAL_MONTHS,
-    VIETNAM,
 )
 from flashflood_data.pipelines.gold_scs_cn_reference.seasonal import _study_period
 from flashflood_data.shared.basin_scope import assessment_scope_id

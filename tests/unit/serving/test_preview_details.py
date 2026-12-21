@@ -1,6 +1,37 @@
 from types import SimpleNamespace
 
+import pytest
+from pydantic import ValidationError
 from shapely import Point
+
+
+def test_preview_graph_links_reads_only_the_pinned_graph(monkeypatch):
+    from flashflood_data.serving.routing import preview
+    from flashflood_data.shared.simulation_preview import PreviewQuery
+
+    selector = {"action": "graph-links", "target_time": "2026-12-18T00:00:00Z",
+                "node_kind": "RoadEdgeNode", "node_id": "road11"}
+    with pytest.raises(ValidationError, match="requires a supported node"):
+        PreviewQuery.model_validate({**selector, "node_id": None})
+
+    frame = {"graph_version": "pinned-graph"}
+    driver = object()
+    runtime = SimpleNamespace(inputs=SimpleNamespace(repository=SimpleNamespace(driver=driver)))
+    monkeypatch.setattr(preview, "preview_inputs", lambda *_:
+                        ({"graph_version": frame["graph_version"], "road_version": "roads"}, {}, []))
+
+    def links(db, scope, kind, key, offset):
+        assert db is driver
+        assert offset == 0
+        assert (scope.graph_version, kind, key) == ("pinned-graph", "RoadEdgeNode", "road11")
+        return {"rows": [], "graph_version": scope.graph_version}
+
+    monkeypatch.setattr(preview, "graph_links", links)
+    request = SimpleNamespace(query=PreviewQuery.model_validate(selector))
+    assert preview.evaluate(None, runtime, request, frame, {}) == {
+        "graph": {"rows": [], "graph_version": "pinned-graph"},
+        "locations": {"type": "FeatureCollection", "features": []},
+    }
 
 
 def test_preview_facility_feature_uses_graph_version_even_with_superseded_geometry():

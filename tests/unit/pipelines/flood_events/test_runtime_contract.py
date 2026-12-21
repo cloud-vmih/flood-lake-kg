@@ -105,3 +105,11 @@ def test_project_review_catalog_is_carried_to_spark_without_sql_identifiers_inje
         parse_arguments(
             replace(request, arguments=("config_hash=" + "b" * 64, "catalog_name=bad;DROP TABLE x"))
         )
+
+
+def test_review_batch_reaches_spark_without_reading_later_decisions():
+    batch = "20261219201318123456-" + "e" * 64
+    request = application_request({**plan(), "review_batch": batch}, "manual")
+    assert parse_arguments(request)["review_batch"] == batch
+    with pytest.raises(ValueError):
+        parse_arguments(application_request({**plan(), "review_batch": "bad"}, "manual"))

@@ -29,6 +29,7 @@ from flashflood_data.pipelines.silver_road_access_points.runtime import (
     register_datasets,
 )
 from flashflood_data.shared.contracts import SourceObjectRow
+from flashflood_data.shared.dashboard_operations import HASH, directory
 from flashflood_data.shared.metadata.service import MetaRecorder
 from flashflood_data.shared.quality.models import QualityFinding
 from flashflood_data.shared.quality.quarantine import (
@@ -108,7 +109,25 @@ class RoadStatusRuntime:
             raise ValueError("road status inbox files must be CSV or GeoJSON")
         if self.objects.size(key) > self.config["max_file_bytes"]:
             raise ValueError("road status batch exceeds its configured byte limit")
-        payload = self.objects.read(key)
+        return self._land_payload(run_id, self.objects.read(key), uri, file_format, checksum)
+
+    def land_dashboard(self, run_id: str, *, report_id: str, checksum: str, road_version: str) -> dict:
+        if not isinstance(report_id, str) or not re.fullmatch(HASH, report_id):
+            raise ValueError("invalid verified dashboard road report ID")
+        path = directory() / "road-outbox" / (report_id + ".csv")
+        with path.open("rb") as stream:
+            payload = stream.read(self.config["max_file_bytes"] + 1)
+        if len(payload) > self.config["max_file_bytes"]:
+            raise ValueError("dashboard road status batch exceeds its configured byte limit")
+        if sha256(payload).hexdigest() != checksum:
+            raise ValueError("dashboard road status outbox checksum mismatch")
+        rows = tuple(csv.DictReader(payload.decode("utf-8").splitlines(keepends=True), strict=True))
+        if (len(rows) != 1 or rows[0].get("report_id") != report_id
+            or rows[0].get("road_version") != road_version or not rows[0].get("verified_by")):
+            raise ValueError("outbox evidence must match the approved report and its road version")
+        return self._land_payload(run_id, payload, "dashboard://road-reports/" + report_id, "csv", checksum)
+
+    def _land_payload(self, run_id: str, payload: bytes, uri: str, file_format: str, checksum: str) -> dict:
         batch = FileBatch.from_bytes(self.config["source_id"], file_format, payload, datetime.now(UTC))
         if batch.checksum != checksum:
             raise ValueError("road status input no longer matches the supplied SHA-256")

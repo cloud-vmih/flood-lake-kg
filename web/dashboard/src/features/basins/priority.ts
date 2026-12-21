@@ -7,6 +7,13 @@ export const levels = {
   UNKNOWN: { label: "Thiếu dữ liệu", color: "#849ab6" },
 } satisfies Record<Priority, { label: string; color: string }>;
 
+export const residentPriorityLabels = {
+  PRIORITY_REVIEW: "Cần chú ý",
+  MONITOR: "Theo dõi",
+  NOT_FLAGGED: "Chưa thấy tín hiệu vượt ngưỡng",
+  UNKNOWN: "Chưa đủ dữ liệu",
+};
+
 export function basinPriority(row: { priority_level?: string | null; data_status?: string | null }): Priority {
   if (row.priority_level === "MONITOR" && (row.data_status === "OK" || row.data_status === "PARTIAL"))
     return "MONITOR";

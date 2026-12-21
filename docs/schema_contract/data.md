@@ -717,8 +717,8 @@ ghi thứ tự bàn giao và trạng thái hiện tại.
 | `silver_river_crossings` | `river_crossing` |
 | `silver_road_routing_profile` | `road_edge_terrain`, `road_edge_travel_profile` |
 | `silver_road_access_points` | `road_access_point` |
-| `flood_event_mentions` (kế hoạch) | `source_document`, `flood_event_mention` |
-| `silver_flood_events` (kế hoạch) | `observed_flood_event`, `event_evidence`, `event_basin` |
+| `flood_event_mentions` | `source_document`, `flood_event_mention` |
+| `silver_flood_events` | `observed_flood_event`, `event_evidence`, `event_basin` |
 | Tính trạng thái đợt SCS–CN (đề xuất) | `basin_storm_state`, `basin_excess_interval` |
 | Tomorrow.io adaptive streaming (đề xuất) | `basin_monitoring_point`, `basin_1min_forecast` |
 
@@ -1397,26 +1397,27 @@ nhiều điểm. ID dùng khóa nguồn, phiên bản xử lý và vị trí đ�
 
 ### `silver.source_document` — `(document_id, document_version)`
 
-**Vai trò:** Giữ tài liệu nguồn có full text và revision chuẩn hóa để trích mention
-lại mà không crawl/parse Bronze lại. Contract theo plan Flood Events 09/10/2026.
+Tài liệu chuẩn hóa cho phép trích lại bằng chứng mà vẫn xác định được bản nguồn.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
-| `document_id` | string ! PK | ID tài liệu sau chuẩn hóa. |
-| `document_version` | string ! PK | Hash nội dung chuẩn hóa + source revision; không dùng run ID. |
-| `raw_object_id` | string ! FK | File gốc. |
-| `source_uri` | string ! | URI nơi công bố. |
-| `title` | string ? | Tiêu đề. |
-| `full_text` | string ! | Văn bản chuẩn hóa; evidence offsets trỏ đúng vào bản này. |
-| `document_type` | string ! | Báo cáo, tin, bảng sự kiện, v.v. |
-| `source_valid_time` | string ? | Thời gian nguồn mô tả nếu chưa đủ chính xác để cast. |
-| `extraction_version` | string ! | Phiên bản OCR/parse. |
+| `document_id`, `document_version` | string ! PK | Mã tài liệu và phiên bản theo nội dung cùng phiên bản nguồn. |
+| `document_type`, `source_id` | string ! | Loại tài liệu và mã nguồn. |
+| `source_record_id`, `article_key` | string ? | Mã dòng lịch sử hoặc mã bài báo. |
+| `object_id`, `source_revision` | string ! | Đối tượng Raw và phiên bản đầu vào. |
+| `title`, `source_url` | string ? | Tiêu đề và liên kết gốc. |
+| `content_text`, `content_text_checksum` | string ! | Văn bản chuẩn hóa dùng xác định vị trí đoạn trích và checksum. |
+| `source_fields_json` | json ? | Các trường gốc của tài liệu. |
+| `published_at` | timestamp ? | Thời gian xuất bản nếu biết. |
+| `retrieved_at` | timestamp ! | Thời gian lấy tài liệu. |
+| `is_current` | boolean ! | Phiên bản được chọn cho lần xử lý hiện tại. |
+| `normalization_version`, `quality_status` | string ! | Phiên bản chuẩn hóa và kết quả kiểm tra. |
 
-### `silver.flood_event_mention` — một dòng / `mention_id`; contract đích
+### `silver.flood_event_mention` — một dòng / `mention_id`
 
-**Vai trò:** Lưu các thông tin/candidate sự kiện được rule hoặc NLP trích ra,
-kèm vị trí chứng cứ trong đúng document version. Chưa phải sự kiện canonical.
-Một tài liệu có nhiều mention; nhiều mention có thể hợp nhất thành một event.
+Các quy tắc trích từng đoạn bằng chứng trong đúng phiên bản tài liệu.
+Tin báo vào hàng đợi `needs_review`. Chỉ các đoạn `accepted` được đưa vào bước hợp nhất sự kiện.
+[Quy trình duyệt](../runbooks/flood_news_review.vi.md) giữ nguyên mã đoạn trích và nội dung gốc khi sửa thông tin diễn giải.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
@@ -1427,16 +1428,24 @@ Một tài liệu có nhiều mention; nhiều mention có thể hợp nhất th
 | `evidence_start`, `evidence_end` | int ! | Khoảng ký tự nửa mở trong full text. |
 | `evidence_text` | string ! | Văn bản chứng cứ, phải khớp span. |
 | `evidence_text_hash` | string ! | SHA-256 của evidence text theo quy ước encoding. |
-| `event_start`, `event_end` | timestamp ? | Thời gian được trích, chưa tự suy nếu thiếu. |
-| `time_precision` | string ! | Độ chính xác thời gian trích được, gồm unknown. |
-| `reported_place` | string ? | Địa danh nguồn mô tả. |
-| `resolved_admin_id` | string ? | Địa danh hành chính đã resolve nếu đủ evidence. |
+| `start_time`, `end_time` | timestamp ? | Thời gian được trích, chưa tự suy nếu thiếu. |
+| `time_precision` | string ! | Sau khi duyệt, `day` bao trọn một ngày lịch UTC+7, `range` là khoảng có hai mốc, `exact` có thể chỉ có giờ bắt đầu. Đoạn chưa xác minh có thể là `unknown` hoặc `month`. |
+| `place_text` | string ? | Địa danh nguồn mô tả. |
+| `admin_id` | string ? | Địa danh hành chính đã resolve nếu đủ evidence. |
 | `geometry_wkb`, `crs` | binary ?, string ? | Vị trí/hình học nếu resolve được, có CRS. |
-| `extracted_facts_json` | json ! | Severity/casualties/affected population/damage cùng unit và evidence; schema có version trong config Events. |
-| `extractor_name`, `extractor_version` | string ! | Rule/model đã tạo mention. |
-| `confidence_score` | double ? | Score có phương pháp, không tự xem là xác suất đã hiệu chỉnh. |
-| `review_status`, `quality_status` | string ! | Trạng thái duyệt và DQ. |
-| `pipeline_run_id` | string ! FK | Provenance run extraction. |
+| `raw_facts_json` | json ! | Chi tiết gốc và quyết định tại `review` nếu đã duyệt, gồm người duyệt, thời gian, lý do, mã sự kiện được chọn và dữ liệu hiệu chỉnh. |
+| `event_type` | string ! | Loại sự kiện. |
+| `observed` | boolean ! | Đoạn trích mô tả hiện tượng đã xảy ra theo bộ quy tắc. |
+| `time_text`, `geometry_kind` | string ? | Cụm thời gian nguyên văn và loại hình học. |
+| `admin_snapshot_id` | long ? | Snapshot địa giới dùng đối chiếu. |
+| `footprint_verified` | boolean ! | Có bằng chứng xác minh phạm vi hay chưa. |
+| `severity`, `damage_unit` | string ? | Mức độ được mô tả và đơn vị thiệt hại. |
+| `casualties`, `affected_population` | long ? | Số người tử vong và số người chịu ảnh hưởng nếu biết. |
+| `damage_value` | double ? | Giá trị thiệt hại. |
+| `extractor_name`, `extractor_version`, `gazetteer_version` | string ! | Bộ trích xuất và phiên bản danh mục địa danh. |
+| `confidence` | double ! | Điểm của bộ trích xuất. |
+| `review_status`, `quality_status` | string ! | Trạng thái duyệt và kết quả kiểm tra. |
+| `quality_rule_ids` | list(string) ! | Mã quy tắc được ghi nhận. |
 
 ### `silver.observed_flood_event` — `(flood_event_id, event_revision)`
 
@@ -1446,16 +1455,19 @@ Một tài liệu có nhiều mention; nhiều mention có thể hợp nhất th
 | --- | --- | --- |
 | `flood_event_id` | string ! PK | ID sự kiện ổn định qua revision. |
 | `event_revision` | int ! PK | Phiên bản diễn giải từ evidence. |
-| `event_start` | timestamp ? | Mốc bắt đầu nếu biết. |
-| `event_end` | timestamp ? | Mốc kết thúc nếu biết. |
-| `reported_place` | string ? | Địa danh như nguồn mô tả. |
-| `event_geometry_wkb` | binary ? | Hình học sự kiện nếu xác định được. |
-| `event_geometry_kind` | string ? | `flood_footprint`, `reported_location` hoặc `administrative_reference`; chỉ footprint mới dùng tính diện tích ngập. |
-| `severity_level` | int ? | Mức độ được mã hóa; không suy diễn nếu thiếu. |
-| `source_document_id` | string ? FK | Tài liệu chính; evidence khác cần bảng lineage khi mở rộng. |
-| `confidence_level` | string ! | Độ tin cậy nhận dạng. |
-| `is_current` | boolean ! | Revision được chọn phục vụ truy vấn. |
-| `pipeline_run_id` | string ! FK | Run extraction/harmonize. |
+| `canonical_payload_hash` | string ! | Hash dùng phát hiện thay đổi nội dung đã hợp nhất. |
+| `event_type`, `time_precision` | string ! | Loại lũ và độ chính xác thời gian. |
+| `start_time`, `end_time` | timestamp ? | Khoảng sự kiện không bao gồm mốc cuối. Nếu chỉ biết giờ bắt đầu, giữ `end_time = null`. Khi ghép chỉ so sánh mốc đã biết. Replay tự động cần cả hai mốc. |
+| `admin_id`, `geometry_kind`, `crs` | string ? | Mã địa giới, loại hình học và hệ tọa độ. |
+| `geometry_wkb` | binary ? | Hình học được chọn khi hợp nhất. |
+| `footprint_verified` | boolean ! | Trạng thái xác minh phạm vi thực tế. |
+| `severity`, `damage_unit` | string ? | Mức độ được báo cáo và đơn vị thiệt hại. |
+| `casualties`, `affected_population` | long ? | Số người tử vong và số người chịu ảnh hưởng. |
+| `damage_value` | double ? | Giá trị thiệt hại. |
+| `fact_resolution_json` | json ! | Các giá trị thống nhất, còn thiếu hoặc xung đột theo trường. |
+| `is_current` | boolean ! | Phiên bản hiện hành. |
+| `match_policy_version`, `merge_policy_version` | string ! | Phiên bản quy tắc ghép và hợp nhất. |
+| `review_status`, `quality_status` | string ! | Trạng thái duyệt và kết quả kiểm tra. |
 
 ### `silver.event_basin` — `(flood_event_id, event_revision, basin_id, basin_version, relation_type)`
 
@@ -1467,34 +1479,26 @@ Một tài liệu có nhiều mention; nhiều mention có thể hợp nhất th
 | `event_revision` | int ! PK/FK | Revision sự kiện. |
 | `basin_id` | string ! PK/FK | Basin được gán. |
 | `basin_version` | string ! PK/FK | Geometry version. |
-| `relation_type` | string ! PK | Loại bằng chứng gán: footprint, reported location hoặc administrative reference theo policy Events. |
-| `spatial_relation` | string ! | Nằm trong/giao/địa danh liên quan. |
-| `affected_area_km2` | double ? | Diện tích giao giữa footprint ngập được xác minh và polygon basin, tính trong CRS bảo toàn diện tích. |
-| `affected_fraction_of_basin` | double ? | `affected_area_km2 / basin_area_km2`, trong khoảng 0–1. |
-| `area_estimation_method` | string ? | Phiên bản phương pháp/chứng cứ tạo footprint và tính diện tích. |
-| `evidence_id` | string ? | Tham chiếu chứng cứ gán basin. |
-| `qa_status` | string ! | QA địa danh, thời gian, giao không gian. |
-
-Nếu nguồn chỉ cho biết một điểm hoặc địa danh hành chính, vẫn có thể gán `spatial_relation`, nhưng để hai cột diện tích là `null`. Không dùng diện tích huyện/xã được nhắc trong báo cáo như diện tích thực sự bị ngập.
+| `relation_type` | string ! PK | `footprint_intersection`, `point_location` hoặc `admin_reference`. |
+| `method`, `method_version` | string ! | Cách liên kết và phiên bản áp dụng. |
+| `confidence` | double ! | Độ tin cậy của quan hệ. |
+| `affected_area_km2` | double ? | Diện tích giao khi đã xác minh vùng ngập. Để null với xã hoặc điểm tham chiếu. |
+| `footprint_verified` | boolean ! | Phạm vi đã được xác minh hay chưa. |
+| `quality_status` | string ! | Kết quả kiểm tra. |
 
 ### `silver.event_evidence` — `(flood_event_id, event_revision, mention_id, evidence_role)`
 
-**Vai trò:** Liên kết event revision với mention hỗ trợ, phản bác hoặc bổ sung bối cảnh.
-
-Một sự kiện có thể được xác nhận hoặc bác bỏ bởi nhiều mention. Mention giữ span/hash
-về phiên bản tài liệu nguồn. Bảng bridge này ghi provenance của nhãn sự kiện
-trước khi đưa sang Gold và Knowledge Graph. Phần tìm kiếm ngữ nghĩa được
-mô tả trong [thiết kế tham chiếu](outside_current_method.md#2-tìm-kiếm-ngữ-nghĩa-tài-liệu).
+Bảng này cho phép truy từ một phiên bản sự kiện về nhiều đoạn trích và bài báo.
 
 | Thuộc tính | Kiểu / ràng buộc | Ý nghĩa |
 | --- | --- | --- |
-| `flood_event_id` | string ! PK/FK | Sự kiện được nói đến. |
-| `event_revision` | int ! PK/FK | Revision diễn giải. |
-| `mention_id` | string ! PK/FK | Mention chứa evidence span/hash trong tài liệu nguồn có version. |
-| `evidence_role` | string ! PK | `supports`, `contradicts`, `context`. |
-| `extraction_version` | string ! | Phiên bản rule/NER/linking. |
-| `confidence_score` | double ? | Độ tin cậy liên kết, 0–1. |
-| `qa_status` | string ! | QA đối chiếu văn bản và thời gian. |
+| `flood_event_id` | string ! PK/FK | Mã sự kiện. |
+| `event_revision` | int ! PK/FK | Phiên bản diễn giải. |
+| `mention_id` | string ! PK/FK | Mã đoạn trích trong tài liệu. |
+| `evidence_role` | string ! PK | Pipeline hiện ghi `supports` cho đoạn trích được hợp nhất. |
+| `match_confidence` | double ! | Điểm ghép bằng chứng với sự kiện. |
+| `match_policy_version` | string ! | Phiên bản quy tắc ghép. |
+| `quality_status` | string ! | Kết quả kiểm tra. |
 
 ## 4. Gold và Serving — mô hình, đánh giá, sản phẩm
 

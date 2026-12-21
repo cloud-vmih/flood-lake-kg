@@ -29,7 +29,7 @@ test("Live allows a basin selection and displays Silver before any Gold release"
     }] : [] } });
   });
   await page.goto("/?mode=live");
-  await expect(page.getByText("1 lưu vực · Ranh giới Silver")).toBeVisible();
+  await expect(page.getByText("1 lưu vực · Ranh giới tham khảo")).toBeVisible();
   await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin);
   await expect(page.getByText(/Mưa PDIR‑Now.*0 mm.*Silver/)).toBeVisible();
   await expect(page.getByText("52,3 km²")).toBeVisible();
@@ -135,6 +135,51 @@ test("trial map and KPI filter use one data revision without a Gold release", as
   await expect(page.locator(".rank-list").getByRole("button")).toHaveCount(1);
   await expect(page.locator(".rank-list")).toContainText(basin);
   await expect(page.locator(".rank-list")).not.toContainText(other);
+});
+
+test("a Live revision replaces the trial map, legend and ranking together while Gold is published", async ({ page }) => {
+  let revision = 1;
+  let notify = () => {};
+  const event = new Promise<void>(resolve => { notify = resolve; });
+  const published = {
+    ...base, release_id: releaseId, target_time: time, status: "PUBLISHED",
+    features: [{ ...feature, properties: { ...feature.properties, priority_level: "NOT_FLAGGED", data_status: "OK" } }],
+  };
+  await page.route("**/api/v1/impact/releases/latest?*", route => route.fulfill({ json: {
+    status: "PUBLISHED", release: {
+      release_id: releaseId, scope_id: scope, run_mode: "operational", product_view: "CURRENT",
+      target_times: [time], published_at: time, freshness_deadline: "2099-01-01T00:00:00Z", basin_version: version,
+    },
+  } }));
+  await page.route("**/api/v1/map/layers/basins?*", route => route.fulfill({ json: published }));
+  await page.route("**/api/v1/live/grid?*", route => route.fulfill({ json: { basin_ids: [], sources: [] } }));
+  await page.route("**/api/v1/live/grid/events?*", async route => {
+    await event;
+    await route.fulfill({ contentType: "text/event-stream", body:
+      "event: live_assessment.updated\ndata: " + JSON.stringify({ scope_id: scope, revision: "rev-2" }) + "\n\n",
+    });
+  });
+  await page.route("**/api/v1/live/threshold-map?*", route => route.fulfill({ json: {
+    status: "EXPERIMENTAL", publication: "DEMO", scope_id: scope, basin_version: version,
+    target_time: new URL(route.request().url()).searchParams.get("demo_target"), threshold_version: "trial",
+    revision: `rev-${revision}`, levels: { [basin]: revision === 1 ? "PRIORITY_REVIEW" : "MONITOR" },
+  } }));
+  await page.goto("/?mode=live&threshold_demo=2025-07");
+  const kpi = page.getByRole("region", { name: "Lọc theo mức ưu tiên" });
+  const legend = page.locator(".legend");
+  try {
+    await expect(legend).toContainText(/Ưu tiên rà soát\s*1/);
+    await expect(kpi.getByRole("button", { name: /Ưu tiên rà soát\s*1/ })).toBeVisible();
+  } finally {
+    revision = 2;
+    notify();
+  }
+  await expect(legend).toContainText(/Theo dõi\s*1/);
+  await kpi.getByRole("button", { name: /Theo dõi\s*1/ }).click();
+  await expect(page.locator(".rank-list").getByRole("button")).toHaveCount(1);
+  await expect(page.locator(".rank-list")).toContainText(basin);
+  await kpi.getByRole("button", { name: /Không gắn cờ/ }).click();
+  await expect(page.locator(".rank-list").getByRole("button")).toHaveCount(0);
 });
 
 test("a delayed Live trial response cannot replace the selected demo hour", async ({ page }) => {

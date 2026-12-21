@@ -1,3 +1,4 @@
+import { ReviewInbox } from "./ReviewInbox";
 import { useEffect, useState } from "react";
 import { listEvents, loadEvent, type EventDetail, type HistoricalEvent } from "../../api/client";
 
@@ -20,13 +21,25 @@ export function Events({
   localTime,
   onReplay,
   onChoose,
+  publicView = false,
+  publicRead = false,
+  canReview = !publicView,
+  internalSession = false,
+  canPublish = true,
 }: {
   scope: string;
   initial: string;
   localTime: (value: string) => string;
   onReplay: (id: string) => void;
   onChoose: (eventId: string) => void;
+  publicView?: boolean;
+  publicRead?: boolean;
+  canReview?: boolean;
+  internalSession?: boolean;
+  canPublish?: boolean;
 }) {
+  const [review, reviewing] = useState(false);
+  const [refresh, refreshEvents] = useState(0);
   const [catalog, setCatalog] = useState<HistoricalEvent[] | null>(null);
   const [year, setYear] = useState("");
   const [kind, setKind] = useState("");
@@ -51,13 +64,17 @@ export function Events({
     const start = localTime(event.start_time);
     if (event.time_precision === "month") return start.slice(-7);
     if (event.time_precision === "day") return start.slice(6);
-    return event.time_precision === "range" && event.end_time ? start + " – " + localTime(event.end_time) : start;
+    if (!event.end_time) return start + " · chưa rõ giờ kết thúc";
+    return event.time_precision === "range" && event.end_time
+      ? start + " – " + localTime(event.end_time)
+      : start;
   }
   const [state, setState] = useState<{ id: string; event?: EventDetail; error?: string } | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
+    setError("");
     const controller = new AbortController();
-    listEvents(scope, controller.signal)
+    listEvents(scope, controller.signal, publicRead)
       .then(({ events, truncated }) => {
         if (!controller.signal.aborted) {
           setCatalog(events);
@@ -69,25 +86,41 @@ export function Events({
         if (!controller.signal.aborted) setError("Chưa đọc được danh mục sự kiện.");
       });
     return () => controller.abort();
-  }, [scope]);
+  }, [scope, refresh, publicRead]);
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
-    loadEvent(scope, selected, "", controller.signal)
+    loadEvent(scope, selected, "", controller.signal, publicRead)
       .then((event) => {
         if (!controller.signal.aborted) setState({ id: selected, event });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setState({ id: selected, error: "Chưa đọc được bằng chứng của sự kiện." });
+        if (!controller.signal.aborted)
+          setState({ id: selected, error: "Chưa đọc được bằng chứng của sự kiện." });
       });
     return () => controller.abort();
-  }, [scope, selected]);
+  }, [scope, selected, refresh, publicRead]);
   const detail = state?.id === selected ? state.event : null;
   const record = catalog?.find((event) => event.flood_event_id === selected);
+  if (review)
+    return (
+      <ReviewInbox
+        internalSession={internalSession}
+        canPublish={canPublish}
+        close={() => {
+          reviewing(false);
+          refreshEvents((n) => n + 1);
+        }}
+        events={catalog ?? []}
+      />
+    );
   return (
     <section className="events-page" aria-label="Sự kiện lũ lịch sử">
       <div className="overview-panel">
         <h2>Sự kiện lũ lịch sử</h2>
+        {canReview && <button className="review-open" onClick={() => reviewing(true)}>
+          Duyệt bằng chứng
+        </button>}
         <div className="event-filters">
           <select aria-label="Năm xảy ra" value={year} onChange={(e) => setYear(e.target.value)}>
             <option value="">Mọi năm</option>
@@ -104,8 +137,8 @@ export function Events({
             ))}
           </select>
           <label>
-            <input type="checkbox" checked={onlyReplay} onChange={(e) => toggleReplay(e.target.checked)} /> Có bản
-            phát lại
+            <input type="checkbox" checked={onlyReplay} onChange={(e) => toggleReplay(e.target.checked)} /> Có
+            bản phát lại
           </label>
         </div>
         {catalog && (
@@ -169,7 +202,7 @@ export function Events({
                 <strong>{source.title || source.place_text || "Ghi nhận sự kiện"}</strong>
                 {source.place_text && <p className="event-place">{source.place_text}</p>}
                 {source.published_at && <p className="muted">Đăng lúc {localTime(source.published_at)}</p>}
-                <p>{source.excerpt}</p>
+                {source.excerpt && <p>{source.excerpt}</p>}
                 {source.source_url && (
                   <a href={source.source_url} target="_blank" rel="noreferrer">
                     Đọc nguồn
@@ -177,6 +210,11 @@ export function Events({
                 )}
               </article>
             ))}
+            {!publicView && <EventGraph
+              key={detail.event.flood_event_id + detail.event.event_revision + scope}
+              scope={scope}
+              event={detail.event}
+            />}
             <h3>Lưu vực liên quan ({detail.basins.length})</h3>
             <ul>
               {detail.basins.map((row) => (
@@ -193,6 +231,65 @@ export function Events({
           </>
         )}
       </div>
+    </section>
+  );
+}
+
+type GraphResult =
+  | {
+      status: "OK";
+      graph_version: string;
+      documents: string[];
+      basins: { basin_id: string; relation: string }[];
+    }
+  | { status: "PENDING" | "UNAVAILABLE" };
+
+function EventGraph({ scope, event }: { scope: string; event: HistoricalEvent }) {
+  const [graph, show] = useState<GraphResult | null>(null);
+  const [busy, lock] = useState(false);
+  async function open() {
+    lock(true);
+    try {
+      const query = new URLSearchParams({ scope_id: scope, revision: String(event.event_revision) });
+      const response = await fetch(
+        "/api/v1/events/" + encodeURIComponent(event.flood_event_id) + "/graph?" + query,
+      );
+      if (!response.ok) throw Error();
+      show(await response.json());
+    } catch {
+      show({ status: "UNAVAILABLE" });
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <section>
+      <button className="review-open" disabled={busy} onClick={open}>
+        {busy ? "Đang truy vấn…" : "Xem liên kết trên đồ thị tri thức"}
+      </button>
+      {graph?.status === "PENDING" && <p>Đồ thị chưa đồng bộ phiên bản sự kiện này.</p>}
+      {graph?.status === "UNAVAILABLE" && <p>Chưa kết nối được đồ thị. Thử lại sau.</p>}
+      {graph?.status === "OK" && (
+        <>
+          <p className="muted" title={graph.graph_version}>
+            KG · {graph.graph_version.slice(0, 12)} · Sự kiện phiên bản {event.event_revision}
+          </p>
+          <ul>
+            {graph.documents.map((title) => (
+              <li key={title}>
+                {title} → đề cập → {eventName(event)}
+              </li>
+            ))}
+            {graph.basins.map((b) => (
+              <li key={b.basin_id + b.relation}>
+                {eventName(event)} → {b.relation === "AFFECTS" ? "ảnh hưởng đã xác minh" : "đối chiếu vị trí"}{" "}
+                → {b.basin_id}
+              </li>
+            ))}
+          </ul>
+          {!graph.documents.length && !graph.basins.length && <p>Chưa có liên kết.</p>}
+        </>
+      )}
     </section>
   );
 }

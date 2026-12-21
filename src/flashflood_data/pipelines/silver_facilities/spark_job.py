@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from flashflood_data.pipelines.silver_facilities.config import load_facilities_config
+from flashflood_data.pipelines.silver_facilities.pipeline import scoped_facilities_config_hash
 from flashflood_data.pipelines.silver_facilities.quality import (
     compile_facilities_quality_plans,
     evaluate_facilities,
@@ -22,7 +23,6 @@ from flashflood_data.pipelines.silver_facilities.quality import (
     facility_publish_frame,
     prepare_facility_basin_quality_frame,
 )
-from flashflood_data.pipelines.silver_facilities.pipeline import scoped_facilities_config_hash
 from flashflood_data.pipelines.silver_facilities.reader import read_facility_inputs
 from flashflood_data.pipelines.silver_facilities.transform import (
     build_facilities,
@@ -247,13 +247,9 @@ def _run(request: SparkApplicationRequest) -> SparkApplicationResult:
     base_config_hash = hashlib.sha256(
         config_path.read_bytes() + aoi_path.read_bytes() + policy_path.read_bytes()
     ).hexdigest()
-    algorithm_version = ":".join(
-        (
-            domain_config.mapping_version,
-            domain_config.geometry_processing_version,
-            domain_config.algorithm_version,
-            domain_config.revision_policy_version,
-        )
+    algorithm_version = (
+        f"{domain_config.mapping_version}:{domain_config.geometry_processing_version}:"
+        f"{domain_config.algorithm_version}:{domain_config.revision_policy_version}"
     )
     expected_signature = BuildSignature.create(
         snapshots=request.snapshots,

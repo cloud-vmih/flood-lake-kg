@@ -78,6 +78,8 @@ set_if_blank AIRFLOW_FERNET_KEY "$(fernet_key)"
 set_if_blank AIRFLOW_API_SECRET_KEY "$(random_urlsafe 32)"
 set_if_blank AIRFLOW_ADMIN_USERNAME admin
 set_if_blank AIRFLOW_ADMIN_PASSWORD "$(random_urlsafe 24)"
+set_if_blank FLOOD_REVIEW_AIRFLOW_PASSWORD "$(random_urlsafe 24)"
+set_if_blank ROAD_STATUS_AIRFLOW_PASSWORD "$(random_urlsafe 24)"
 set_if_blank AIRFLOW_UID "$(id -u)"
 set_if_blank NEO4J_PASSWORD "$(random_urlsafe 24)"
 
@@ -85,6 +87,8 @@ chmod 600 "$ENV_FILE"
 mkdir -p \
     "$LAKEHOUSE_DATA_ROOT/airflow/logs" \
     "$LAKEHOUSE_DATA_ROOT/staging" \
+    "$LAKEHOUSE_DATA_ROOT/staging/dashboard-access" \
+    "$LAKEHOUSE_DATA_ROOT/staging/dashboard-operations" \
     "$LAKEHOUSE_DATA_ROOT/staging/spark-checkpoints" \
     "$LAKEHOUSE_DATA_ROOT/staging/tomorrow-pilot/raw" \
     "$LAKEHOUSE_DATA_ROOT/minio" \

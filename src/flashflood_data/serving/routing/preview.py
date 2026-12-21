@@ -20,7 +20,12 @@ from flashflood_data.pipelines.gold_impact.road_policy import (
 )
 from flashflood_data.pipelines.gold_impact.runtime import ROAD, ROAD_STATUS, impact_runtime
 from flashflood_data.pipelines.gold_road_accessibility.runtime import make_roads
-from flashflood_data.serving.impact.explain import graph_neighbours, sample_graph
+from flashflood_data.serving.impact.explain import (
+    graph_links,
+    graph_locations,
+    graph_neighbours,
+    sample_graph,
+)
 from flashflood_data.serving.routing.release import RoadStates
 from flashflood_data.shared.release_routing import ReleaseRouteRequest
 from flashflood_data.shared.routing_policy import EXPERIMENTAL_BASIN_EXCLUSION
@@ -101,6 +106,9 @@ def evaluate(service, runtime, request, frame, basins):
     scope = SimpleNamespace(
         graph_version=graph["graph_version"], road_version=graph["road_version"]
     )
+    if query.action == "graph-links":
+        graph = graph_links(kg.driver, scope, query.node_kind, query.node_id, query.offset)
+        return {"graph": graph, "locations": _graph_locations(runtime, graph, pins)}
     if query.action == "route-graph":
         if not query.road_edge_ids:
             raise ValueError("Road identifiers required")
@@ -203,6 +211,21 @@ def _feature(row, props):
     }
 
 
+def _graph_locations(runtime, graph, pins):
+    def read(table, id_column, version_column, pairs):
+        if table not in pins:
+            return []
+        rows = runtime.inputs.read(
+            {"pins": pins}, table, row_filter=In(id_column, {key for key, _ in pairs}),
+            selected_fields=(id_column, version_column, "geometry_wkb", "crs"),
+        )
+        return [
+            (row[id_column], row[version_column], mapping(from_wkb(row["geometry_wkb"])))
+            for row in rows if row["crs"] == "EPSG:4326" and row["geometry_wkb"]
+        ]
+    return graph_locations(graph, read)
+
+
 def _explain(service, runtime, query, impact, scope, inputs, pins, assess):
     basin = query.basin_id
     kg = runtime.inputs.repository
@@ -266,6 +289,7 @@ def _explain(service, runtime, query, impact, scope, inputs, pins, assess):
     return {
         "basin_id": basin,
         "graph": graph,
+        "locations": _graph_locations(runtime, graph, pins),
         "impact": impact,
         "warnings": warnings,
         "facilities": [{"id": key, "label": value} for key, value in sorted(facilities.items())],

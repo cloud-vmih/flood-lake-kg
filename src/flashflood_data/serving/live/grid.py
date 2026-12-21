@@ -8,10 +8,9 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime
-
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from pydantic import AwareDatetime
 from redis.exceptions import RedisError
 from starlette.concurrency import run_in_threadpool
 
@@ -125,9 +124,9 @@ def _silver(repository, scope, target=None):
         SELECT basin_id, source_id, source_product, variable, value, valid_coverage_fraction, source_slice_id,
                to_iso8601(window_start) AS window_start, to_iso8601(window_end) AS window_end,
                to_iso8601(available_at) AS available_at, to_iso8601(model_run_time) AS model_run_time
-        FROM readings WHERE slot_rank <= IF(source_id IN ('gfs_surface', 'ifs_openmeteo'), 12, 1)
+        FROM readings WHERE slot_rank <= 12
         ORDER BY basin_id, source_id, window_end
-    """, max_rows=26 * len(by_basin))
+    """, max_rows=12 * len(series) * len(by_basin))
     source_keys = {identity: key for key, identity in series.items()}
     for row in rows:
         if row["basin_id"] not in by_basin:
@@ -232,6 +231,12 @@ async def _watch(request, scope):
     checked_release = -5.0
     heartbeat = monotonic()
     while not await request.is_disconnected():
+        if not request.app.state.access.preview:
+            from flashflood_data.serving.access import session_principal
+
+            principal = await session_principal(request)
+            if principal is None or scope not in principal.scopes:
+                return
         current = await _current(request.app.state, scope)
         revisions = {source: snapshot["event_id"] for source, snapshot in current.items()}
         if revisions != seen:

@@ -6,8 +6,10 @@ from enum import IntEnum
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, StringConstraints
 
+from flashflood_data.serving.access import check_scope
 from flashflood_data.serving.impact.repository import Release, ReleaseRepository, UnknownRelease
 from flashflood_data.serving.simulation_scope import identity, matches
 from flashflood_data.serving.trino import sql_text, weather_snapshot
@@ -20,13 +22,17 @@ router = APIRouter(prefix="/api/v1")
 def get_repository(request: Request) -> ReleaseRepository:
     repository = request.app.state.repository
     sid = request.headers.get("X-Simulation-ID")
-    if sid is None:
-        return repository
-    if not matches("simulation", sid, sid) or not request.url.path.startswith(
-        ("/api/v1/impact/", "/api/v1/map/layers/basins", "/api/v1/kg/")
-    ):
+    if sid is not None and (not matches("simulation", sid, sid) or not request.url.path.startswith(
+        ("/api/v1/impact/", "/api/v1/map/layers/basins", "/api/v1/kg/", "/api/v1/routing/")
+    )):
         raise UnknownRelease("Simulation unavailable")
-    return ReleaseRepository(repository.trino, sid)
+    access = request.app.state.access
+    if sid is not None and not access.preview:
+        principal = request.state.principal
+        if principal is None or "simulation.run" not in principal.permissions:
+            raise UnknownRelease("Simulation unavailable")
+    return ReleaseRepository(repository.trino, sid, lambda scope: check_scope(request, scope),
+                             access.allows_public_release if request.state.public else None)
 
 
 Repository = Annotated[ReleaseRepository, Depends(get_repository)]
@@ -114,6 +120,20 @@ def basin_detail(
         "status": release.status_at(datetime.now(UTC)),
         **repository.basin_detail(release, target, basin_id),
     }
+
+
+@router.get("/analysis/basin-evidence")
+def basin_evidence(repository: Repository, release_id: Identifier, target_time: AwareDatetime, basin_id: BasinId):
+    release = repository.get(release_id)
+    target = release.target(target_time)
+    data = repository.basin_detail(release, target, basin_id)
+    return JSONResponse({
+        "release_id": release_id, "target_time": target.isoformat(), "basin_id": basin_id,
+        "basin_version": release.basin_version, "graph_version": release.graph_version,
+        "input_snapshots": [ref.model_dump() for ref in release.input_snapshot_refs],
+        "output_snapshots": [ref.model_dump() for ref in release.output_snapshot_refs],
+        "assessments": data["assessments"], "missing_window_hours": data["missing_window_hours"],
+    }, headers={"Content-Disposition": 'attachment; filename="basin-evidence.json"'})
 
 
 @router.get("/map/layers/facilities")

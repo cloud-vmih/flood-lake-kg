@@ -1,4 +1,4 @@
-"""Find dated articles in Nhân Dân's monthly news sitemaps."""
+"""Find dated articles in publishers' monthly news sitemaps."""
 
 import gzip
 import json
@@ -21,7 +21,13 @@ def slug_pattern(words):
     return re.compile(r"(?:^|-)(?:" + "|".join(re.escape(slug(w)) for w in words) + r")(?=-|$)")
 
 
-def discover_history(start, end, directory, vocabulary, fetcher, *, refresh=False):
+PUBLISHERS = {"nhandan": "nhandan.vn", "vietnamplus": "www.vietnamplus.vn"}
+
+
+def discover_history(
+    start, end, directory, vocabulary, fetcher, *, refresh=False, publishers=("nhandan",)
+):
+
     month = start.replace(day=1)
     flood = slug_pattern(vocabulary["flood"])
     places = slug_pattern(
@@ -29,29 +35,31 @@ def discover_history(start, end, directory, vocabulary, fetcher, *, refresh=Fals
     )
     found, errors = {}, {}
     while month <= end:
-        sitemap = f"https://nhandan.vn/sitemaps/news-{month.year}-{month.month}.xml"
-        print(f"[Sitemap] {sitemap}", flush=True)
-        response = fetcher.get(sitemap)
-        if response.ok:
-            try:
-                body = response.body
-                if body.startswith(b"\x1f\x8b"):
-                    body = gzip.decompress(body)
-                root = ElementTree.fromstring(body)
-                if root.tag.split("}")[-1] != "urlset":
-                    raise ValueError("expected a news sitemap")
-                for entry in root.findall("{*}url/{*}loc"):
-                    url = (entry.text or "").strip()
-                    parts = urlsplit(url)
-                    if parts.scheme != "https" or parts.netloc != "nhandan.vn":
-                        continue
-                    path = parts.path.strip("/")
-                    if flood.search(path) and places.search(path):
-                        found[canonicalize_url(url)] = None
-            except (ElementTree.ParseError, ValueError, OSError, EOFError) as exc:
-                errors[sitemap] = str(exc)
-        else:
-            errors[sitemap] = response.error
+        for publisher in publishers:
+            host = PUBLISHERS[publisher]
+            sitemap = f"https://{host}/sitemaps/news-{month.year}-{month.month}.xml"
+            print(f"[Sitemap] {sitemap}", flush=True)
+            response = fetcher.get(sitemap)
+            if response.ok:
+                try:
+                    body = response.body
+                    if body.startswith(b"\x1f\x8b"):
+                        body = gzip.decompress(body)
+                    root = ElementTree.fromstring(body)
+                    if root.tag.split("}")[-1] != "urlset":
+                        raise ValueError("expected a news sitemap")
+                    for entry in root.findall("{*}url/{*}loc"):
+                        url = (entry.text or "").strip()
+                        parts = urlsplit(url)
+                        if parts.scheme != "https" or parts.netloc != host:
+                            continue
+                        path = parts.path.strip("/")
+                        if flood.search(path) and places.search(path):
+                            found[canonicalize_url(url)] = None
+                except (ElementTree.ParseError, ValueError, OSError, EOFError) as exc:
+                    errors[sitemap] = str(exc)
+            else:
+                errors[sitemap] = response.error
         month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
 
     eligible = {}

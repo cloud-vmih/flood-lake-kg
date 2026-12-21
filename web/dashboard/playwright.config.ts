@@ -11,7 +11,7 @@ export default defineConfig({
     },
   },
   webServer: process.env.DASHBOARD_TEST_URL ? undefined : {
-    command: "npm run dev -- --port 5176 --strictPort",
+    command: "VITE_DASHBOARD_TEST_ACCESS=true npm run dev -- --port 5176 --strictPort",
     url: baseURL,
     reuseExistingServer: !process.env.CI,
   },

@@ -1,4 +1,4 @@
-"""Pinned road terrain and experimental steepness comparisons."""
+"""Pinned road characteristics and experimental steepness comparisons."""
 
 import json
 from math import isfinite
@@ -46,6 +46,7 @@ class RoadTerrain:
 
     def summarize(self, route):
         mountain_covered = mountain = dem_covered = steep = grade_unknown = 0.0
+        max_grade = None
         for ref in route["ordered_edge_refs"]:
             edge, direction, length = ref["edge_id"], ref["direction"], ref["length_m"]
             row = self.rows.get(edge)
@@ -61,7 +62,11 @@ class RoadTerrain:
             grade = row[f"{direction}_uphill_grade_p95_pct"]
             # P95 labels the whole arc. Keep unsupported DEM length visible even
             # on qualifying arcs, and count an arc without usable P95 as unknown.
-            grade_unknown += length * (1 - dem_fraction) if self.grade_known(row, grade) else length
+            if self.grade_known(row, grade):
+                max_grade = grade if max_grade is None else max(max_grade, grade)
+                grade_unknown += length * (1 - dem_fraction)
+            else:
+                grade_unknown += length
             if (edge, direction) in self.steep_arcs:
                 steep += length
         total = route["length_m"]
@@ -70,6 +75,8 @@ class RoadTerrain:
             "mountain_coverage_fraction": min(1.0, mountain_covered / total) if total else None,
             "mountain_unclassified_fraction": max(0.0, 1 - mountain_covered / total) if total else None,
             "dem_coverage_fraction": min(1.0, dem_covered / total) if total else None,
+            "max_uphill_grade_p95_pct": max_grade,
+            "steep_grade_threshold_pct": _STEEP_GRADE_PCT,
             "steep_length_m": steep,
             "grade_unknown_length_m": grade_unknown,
         }
@@ -84,6 +91,19 @@ class RoadTerrain:
             row["road_edge_id"]: json.loads(row["profile_samples_json"])
             for row in rows if row["profile_samples_json"]
         }
+
+
+def summarize_surface(route, roads):
+    lengths = {}
+    unknown = 0.0
+    for ref in route["ordered_edge_refs"]:
+        surface = (roads[ref["edge_id"]].surface or "").strip().lower()
+        length = ref["length_m"]
+        if surface in {"", "unknown"}:
+            unknown += length
+        else:
+            lengths[surface] = lengths.get(surface, 0.0) + length
+    return {"length_m_by_surface": lengths, "unknown_length_m": unknown}
 
 
 def elevation_samples(route, by_edge):

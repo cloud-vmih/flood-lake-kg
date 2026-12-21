@@ -44,7 +44,8 @@ def _authoritative_objects(
     retrieval time provide deterministic fallbacks. Object IDs/checksums are never
     used to break a revision tie.
     """
-    from pyspark.sql import Window, functions as F
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
 
     candidates = source_objects.where(
         (F.col("source_id") == source_id) & (F.col("status") == "available")

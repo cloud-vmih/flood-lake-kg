@@ -1,0 +1,103 @@
+.review-open,
+.review .accept {
+  background: light-dark(#e2f4ed, #123d47);
+  border: 1px solid #397f88;
+  color: light-dark(#16614f, #b0f5ea);
+}
+.review-open,
+.review h2,
+.review details,
+.review form {
+  margin-block: 14px;
+}
+.review .overview-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.review-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 4px 16px;
+  margin-block: 12px;
+}
+.review-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.review input,
+.review select {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  border: 1px solid light-dark(#a7bfd3, #36506a);
+  background: var(--surface);
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+.review label {
+  display: block;
+  color: light-dark(#405e78, #c5d6e9);
+  margin: 5px 0;
+}
+.review blockquote,
+.review-message {
+  margin: 14px 0;
+  background: light-dark(#dfedf7, #102e40);
+  border-left: 3px solid var(--accent);
+  padding: 12px 16px;
+}
+.review a,
+.review summary {
+  color: light-dark(#075778, #81ddff);
+}
+.review .article {
+  white-space: pre-wrap;
+  max-height: 40vh;
+  overflow: auto;
+}
+.review article {
+  border-bottom: 1px solid var(--border);
+  padding: 10px 0;
+}
+.review-publish {
+  margin-block: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.review-publish .accept {
+  width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 40px;
+  padding: 8px 12px;
+}
+.review-publish p {
+  margin: 8px 0 0;
+  line-height: 1.5;
+  font-size: 14px;
+}
+.review-publish small {
+  display: block;
+  color: light-dark(#075778, #abc7d5);
+}
+.review-publish button:not(.accept) {
+  margin-top: 8px;
+}
+.review-quick {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  background: light-dark(#dfedf7, #102e40);
+  border: 1px solid #397f88;
+  border-radius: 10px;
+}
+.review-quick small {
+  color: light-dark(#405e78, #bed2df);
+}
+.review-quick button {
+  justify-self: start;
+}

@@ -1,0 +1,214 @@
+{
+  "replay_run_id": "replay-0d82cdeae035dbc438c81695d1b797f42e5bc1b6f3c819bd2c98ed6c710d9c99",
+  "slot": {
+    "local": "2025-07-27 03:00 UTC+7",
+    "product_view": "CURRENT",
+    "release_id": "risk-release-3fd72545aa47760ea4ba0acfd53a06bdb4e145486e82cb02898e1832b87b4f1f",
+    "target_time": "2025-07-26T20:00:00+00:00",
+    "graph_version": "kg-c26491c2bcf1dae611f3b1b9079f1e46683c3dd213804ae2ca08c7ccd02ac37c"
+  },
+  "total_slots": 12,
+  "basins": 179,
+  "analyst": {
+    "basin": "4120068000",
+    "filter": "RoadEdgeNode",
+    "map_nodes": 5,
+    "total_map_nodes": 10,
+    "graph_summary": "10 nút · 9 quan hệ"
+  },
+  "officer": {
+    "filter_count": 78,
+    "from": "Xốp Cộp",
+    "to": "Bệnh viện Đa khoa khu vực Phù Yên",
+    "policy": "published",
+    "profile": "car",
+    "road_version": "road-6f0fce19456259cfe362",
+    "routes": {
+      "risk_aware": {
+        "length_m": 180211.16993385612,
+        "travel_time_s": 14830.156943840024,
+        "warning_distance_m": 148275.7095600528,
+        "terrain": {
+          "mountain_fraction_of_covered": 1,
+          "mountain_coverage_fraction": 0.8378820518091774,
+          "mountain_unclassified_fraction": 0.1621179481908226,
+          "dem_coverage_fraction": 0.9764935758383329,
+          "max_uphill_grade_p95_pct": 72.40454243293004,
+          "steep_grade_threshold_pct": 8,
+          "steep_length_m": 144978.07585428059,
+          "grade_unknown_length_m": 4236.120199135544
+        },
+        "surface": {
+          "length_m_by_surface": {
+            "unpaved": 193.75190156099285,
+            "asphalt": 107447.88243992634,
+            "concrete": 4056.0751086202904
+          },
+          "unknown_length_m": 68513.4604837485
+        }
+      },
+      "baseline": {
+        "length_m": 180089.60700479447,
+        "travel_time_s": 14833.992315149457,
+        "warning_distance_m": 148275.7095600528,
+        "terrain": {
+          "mountain_fraction_of_covered": 1,
+          "mountain_coverage_fraction": 0.8384476335666156,
+          "mountain_unclassified_fraction": 0.16155236643338444,
+          "dem_coverage_fraction": 0.9762754467596912,
+          "max_uphill_grade_p95_pct": 72.40454243293004,
+          "steep_grade_threshold_pct": 8,
+          "steep_length_m": 144978.07585428059,
+          "grade_unknown_length_m": 4272.545469411582
+        },
+        "surface": {
+          "length_m_by_surface": {
+            "unpaved": 193.75190156099285,
+            "asphalt": 106889.05349401258,
+            "concrete": 4056.0751086202904
+          },
+          "unknown_length_m": 68950.72650060059
+        }
+      },
+      "detour": {
+        "length_m": 180135.93119190526,
+        "travel_time_s": 14947.114655979816,
+        "warning_distance_m": 148275.7095600528,
+        "terrain": {
+          "mountain_fraction_of_covered": 1,
+          "mountain_coverage_fraction": 0.83832451590637,
+          "mountain_unclassified_fraction": 0.16167548409362997,
+          "dem_coverage_fraction": 0.9762797036223565,
+          "max_uphill_grade_p95_pct": 72.40454243293004,
+          "steep_grade_threshold_pct": 8,
+          "steep_length_m": 145539.7856296354,
+          "grade_unknown_length_m": 4272.877676134839
+        },
+        "surface": {
+          "length_m_by_surface": {
+            "unpaved": 193.75190156099285,
+            "asphalt": 106248.56694845302,
+            "concrete": 4056.0751086202904
+          },
+          "unknown_length_m": 69637.537233271
+        }
+      }
+    }
+  },
+  "resident": {
+    "locality": "Chiềng Sơ",
+    "basin": "4121025390",
+    "screen_width_px": 390,
+    "lookup": "Chiềng Sơ\n\nCần chú ý\nĐánh giá lúc 03:00 27/07/2025\n\nMưa trong 3 giờ đánh giá · 20,21 mm\n\nLưu vực 4121025390"
+  },
+  "slots": [
+    {
+      "slot_time": "2025-07-26T12:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-a3aa6333291a3bc1cd9ccc2a1896a38a74bf1cea2d830aa5e4928a045e162b06",
+        "target_time": "2025-07-26T12:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T13:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-d8660cdeff8976af99aadc077395479436d57f8ad7123d80f71f0bff64274c33",
+        "target_time": "2025-07-26T13:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T14:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-623ae1403f2a657246a675d3f0ab0036a5f1cf7758325bc65b8b491e9ec30f07",
+        "target_time": "2025-07-26T14:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T15:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-82fb61428d15796a805840c097c08d0335e05392ff92a5f0755dcc8ff82b16f5",
+        "target_time": "2025-07-26T15:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T16:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-b0c9d9b5517d54f4571f0588382b06dcad8f6d9e3295764573e0e2004151a9a8",
+        "target_time": "2025-07-26T16:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T17:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-e50a23c19e6e11442f7e1f13e2a0b6774abe05bae1d0f2b4e0b52f929f8a769b",
+        "target_time": "2025-07-26T17:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T18:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-41cddc13efda9d92abd9ff93bb9275e88d8021c03abf850ebe19b3b0d09c76e1",
+        "target_time": "2025-07-26T18:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T19:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-901ed7f54c042d1b08e63272c08c7727389cda6f0f3d7c56128aa693e87c5320",
+        "target_time": "2025-07-26T19:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T20:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-3fd72545aa47760ea4ba0acfd53a06bdb4e145486e82cb02898e1832b87b4f1f",
+        "target_time": "2025-07-26T20:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T21:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-3790a76be8e7c47fb5363745135c89d3d3bfda81086469a0a7eae10bc3e43c0f",
+        "target_time": "2025-07-26T21:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T22:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-e81ed243acb1f9ee55934b56ed0fb8045ed98798877b8d41d7fce4800d65c833",
+        "target_time": "2025-07-26T22:00:00+00:00"
+      }
+    },
+    {
+      "slot_time": "2025-07-26T23:00:00.000000Z",
+      "data_status": "OK",
+      "current": {
+        "product_view": "CURRENT",
+        "release_id": "risk-release-76a61da4b3b9d801580f4f44ea7916d417776aab1def0623b0cf59efb73535ea",
+        "target_time": "2025-07-26T23:00:00+00:00"
+      }
+    }
+  ]
+}

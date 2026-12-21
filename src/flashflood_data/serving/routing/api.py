@@ -15,7 +15,12 @@ from flashflood_data.pipelines.gold_road_accessibility.runtime import (
     point_ref,
 )
 from flashflood_data.serving.routing.graph import Network
-from flashflood_data.serving.routing.terrain import RoadTerrain, elevation_samples, less_steep_route
+from flashflood_data.serving.routing.terrain import (
+    RoadTerrain,
+    elevation_samples,
+    less_steep_route,
+    summarize_surface,
+)
 from flashflood_data.shared.spark.models import PinnedSnapshot
 
 
@@ -145,6 +150,7 @@ class RoutingService:
                 ]
                 route["unknown_passability_length_m"] = self._unknown_length(route, network, conditions)
                 route["terrain"] = self._summarize_terrain(route, terrain, samples)
+                route["surface"] = summarize_surface(route, network.roads)
         return result
 
     @staticmethod

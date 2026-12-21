@@ -3,12 +3,16 @@
 import json
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+from neo4j import Query as Cypher
+from neo4j import RoutingControl
+from neo4j.exceptions import DriverError, Neo4jError
 
 from flashflood_data.serving.impact.api import BasinId, Identifier, Repository
 from flashflood_data.serving.impact.repository import UnknownRelease
 from flashflood_data.serving.replay.api import list_replays, replay_timeline
 from flashflood_data.serving.trino import ServingUnavailable, sql_text
+from flashflood_data.shared.graph_identity import identifier
 
 router = APIRouter(prefix="/api/v1/events")
 _EVENT = "silver.observed_flood_event"
@@ -38,7 +42,7 @@ def _pins(repository, job, tables):
     return pins
 
 
-def _event_rows(repository, pins, basin_version, *, event_id=None, basin_id=None):
+def _event_rows(repository, pins, basin_version, *, event_id=None, basin_id=None, linked_only=False):
     conditions = ["e.review_status = 'accepted'", "e.quality_status IN ('passed', 'warning')"]
     if event_id:
         conditions.append("e.flood_event_id = " + sql_text(event_id))
@@ -56,17 +60,19 @@ def _event_rows(repository, pins, basin_version, *, event_id=None, basin_id=None
           ON e.flood_event_id = b.flood_event_id AND e.event_revision = b.event_revision
           AND b.basin_version = {sql_text(basin_version)}
         WHERE {' AND '.join(conditions)}
-        GROUP BY 1,2,3,4,5,6,7,8,9,10,11 ORDER BY start_time DESC NULLS LAST, e.event_revision DESC, e.flood_event_id
+        GROUP BY 1,2,3,4,5,6,7,8,9,10,11
+        {"HAVING count(DISTINCT b.basin_id) > 0" if linked_only else ""}
+        ORDER BY start_time DESC NULLS LAST, e.event_revision DESC, e.flood_event_id
         LIMIT 51
     """, max_rows=51)
 
 
 @router.get("")
-def events(repository: Repository, scope_id: Identifier, basin_id: BasinId | None = None):
+def events(repository: Repository, scope_id: Identifier, basin_id: BasinId | None = None, linked_only: bool = False):
     context = repository.basin_scope(scope_id)
     version = context["basin_version"]
     pins = _pins(repository, "silver_flood_events", (_EVENT, _BASIN, _EVIDENCE))
-    rows = _event_rows(repository, pins, version, basin_id=basin_id)
+    rows = _event_rows(repository, pins, version, basin_id=basin_id, linked_only=linked_only)
     runs = defaultdict_runs(list_replays(repository, scope_id)["runs"])
     for row in rows:
         row["replay_runs"] = runs.get((row["flood_event_id"], row["event_revision"]), [])
@@ -107,6 +113,7 @@ def _source_evidence(row):
 @router.get("/{event_id}")
 def event_detail(
     repository: Repository, event_id: Identifier, scope_id: Identifier, replay_run_id: Identifier | None = None,
+    linked_only: bool = False,
 ):
     if replay_run_id:
         timeline = replay_timeline(repository, replay_run_id)["run"]
@@ -124,7 +131,7 @@ def event_detail(
         revision = None
     if not {_EVENT, _BASIN, _EVIDENCE, _MENTION, _DOCUMENT}.issubset(pins):
         raise ServingUnavailable("Event evidence snapshots are unavailable")
-    rows = _event_rows(repository, pins, version, event_id=event_id)
+    rows = _event_rows(repository, pins, version, event_id=event_id, linked_only=linked_only)
     event = next((row for row in rows if revision is None or revision == row["event_revision"]), None)
     if event is None:
         raise UnknownRelease("Reviewed event is unavailable")
@@ -148,3 +155,38 @@ def event_detail(
         ORDER BY e.confidence DESC, e.basin_id LIMIT 179
     """, max_rows=179)
     return {"event": event, "evidence": [_source_evidence(row) for row in evidence], "basins": basins}
+
+
+@router.get("/{event_id}/graph")
+def event_graph(
+    request: Request, repository: Repository, event_id: Identifier, scope_id: Identifier, revision: int,
+):
+    """Return an exact event on the latest graph, never an earlier revision as a fallback."""
+    driver = getattr(request.app.state, "kg_driver", None)
+    if driver is None:
+        return {"status": "UNAVAILABLE"}
+    version = repository.basin_scope(scope_id)["basin_version"]
+    pins = _pins(repository, "silver_flood_events", (_EVENT, _BASIN, _EVIDENCE))
+    query = """
+        MATCH (g:KG_GRAPH_VERSION {status:'READY',scope_id:$scope,basin_version:$version})
+        WITH g ORDER BY g.published_at DESC, g.graph_version DESC LIMIT 1
+        MATCH (e:KG_NODE {graph_version:g.graph_version,node_id:$node,business_key:$event,
+            business_version:$revision,review_status:'accepted',source_snapshot_id:$snapshot})
+        WHERE e:FloodEventNode
+        OPTIONAL MATCH (d:SourceDocumentNode)-[m:MENTIONS]->(e)
+        WHERE d.graph_version=g.graph_version AND m.graph_version=g.graph_version
+        WITH g,e,collect(DISTINCT coalesce(d.display_name,d.business_key))[..10] AS documents
+        OPTIONAL MATCH (e)-[r:AFFECTS|EVENT_LOCATION_REF]->(b:BasinNode)
+        WHERE b.graph_version=g.graph_version AND r.graph_version=g.graph_version
+        RETURN g.graph_version AS graph_version, documents,
+            collect(DISTINCT b{.basin_id, relation:type(r)})[..200] AS basins
+    """
+    try:
+        rows, _, _ = driver.execute_query(
+            Cypher(query, timeout=6), routing_=RoutingControl.READ,
+            scope=scope_id, version=version, event=event_id, revision=str(revision), snapshot=pins[_EVENT],
+            node=identifier("FloodEventNode", event_id, str(revision)),
+        )
+    except (DriverError, Neo4jError):
+        return {"status": "UNAVAILABLE"}
+    return {"status": "OK", **rows[0].data()} if rows else {"status": "PENDING"}

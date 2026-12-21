@@ -12,33 +12,58 @@
 
 ## Phạm vi và nguyên tắc
 
-Đây là kế hoạch nghiệm thu, chưa phải kết quả chạy kiểm thử. Phạm vi ngày 15/12/2026 gồm **34 entrypoint DAG**, các tiến trình ngoài Airflow, job hiệu chỉnh offline và đường đọc kết quả của dashboard. Lịch bên dưới lấy từ mã nguồn và cấu hình trong repo. Phải đối chiếu lại với cấu hình thật trên máy chạy.
+**Cập nhật ngày 21/12/2026.** Phạm vi gồm **39 file DAG** trong `airflow/dags/`, các tiến trình Kafka/Spark/Redis ngoài Airflow, job hiệu chỉnh offline và đường đọc của dashboard. Số file là mốc kiểm kê repo. Xác nhận số DAG và lịch thực tế trong Airflow trước khi chạy kiểm tra. Mỗi DAG và tiến trình có một dòng trong hồ sơ nghiệm thu.
 
 - Đọc hiện trạng trước. Các phép ghi, ngắt tiến trình, phát lại Kafka và mô phỏng lỗi dùng stack thử riêng với catalog, bucket, Neo4j, checkpoint, Redis, topic, consumer group và thư mục state tách biệt. Kiểm tra cả đường dẫn bind mount. Chỉ đổi tên Compose project chưa đủ để cô lập dữ liệu.
 - Không reset volume, xóa snapshot, xóa hàng đợi hoặc chạy lại toàn lịch sử để kiểm tra. Dùng dữ liệu mẫu cố định, không gọi lặp API trả phí. Không thay đổi job backfill đang chạy.
 - Lưu UTC, biểu diễn khoảng `[start, end)`, ghi rõ giờ Việt Nam khi đối chiếu mùa và UI. Phân biệt giờ quan trắc, giờ chạy mô hình, giờ hiệu lực, lúc nguồn khả dụng, lúc hệ thống nhận và lúc công bố. Không dùng giờ Airflow bắt đầu làm giờ mưa.
 - Phân biệt **đủ dòng**, **đủ giá trị hợp lệ**, **đủ điều kiện đưa vào mô hình**. Không tự điền 0 cho ô thiếu. Số basin kỳ vọng lấy từ phiên bản và phạm vi đã ghim. Con số 179 chỉ dùng đối chiếu với bộ Sơn La hiện có.
-- Chấm từng ca bằng `PASS`, `FAIL`, `BLOCKED` hoặc `NOT_APPLICABLE` kèm lý do. Test bị skip do không có Spark, dữ liệu, ngưỡng hay Neo4j là `BLOCKED`. DAG xanh chưa đủ chứng minh dữ liệu đúng.
-- Tách ba kết luận cuối cùng cho Live tạm thời, Live Gold và Historical Replay. Nếu thiếu bộ ngưỡng Live phù hợp thì vẫn kiểm được luồng dữ liệu, còn đánh giá cảnh báo Live phải ghi rõ phần chưa nghiệm thu.
+- Chấm từng ca bằng `PASS`, `FAIL`, `BLOCKED` hoặc `NOT_APPLICABLE` kèm lý do và bằng chứng. Ca chưa chạy giữ `PENDING`. Test bị skip do thiếu Spark, dữ liệu, ngưỡng hay Neo4j là `BLOCKED` nếu điều kiện đó thuộc phạm vi. Trạng thái task và kết quả đối soát dữ liệu ghi riêng.
+- Bàn giao riêng bốn chế độ **Live tạm qua Redis**, **Live Gold**, **Historical Replay** và **Mô phỏng**. Dùng bộ ngưỡng được công bố đúng nguồn, mùa và cửa sổ để nghiệm thu Live Gold. Khi ngoài mùa, có thể kiểm gate từ chối công bố, phát lại dữ liệu đúng mùa hoặc dùng phiên mô phỏng cô lập.
+
+### Kết quả đã có để lấy mốc so sánh
+
+| Phần | Bằng chứng từ lần rà soát trước | Việc còn phải nghiệm thu |
+|---|---|---|
+| Bộ test và môi trường | Python 2.150 pass, 42 skip. Playwright 42 pass, 2 skip. Lint, Spark/Sedona → Iceberg trên bảng tạm và API capabilities mô phỏng đã đạt. | Phân loại các ca skip theo môi trường. Chạy thử với dữ liệu đã công bố, lịch Airflow và stack sạch theo phạm vi. |
+| Weather và Meta | Đã sửa retry xung đột `meta.pipeline_runs`. Đối soát 7 lượt, chốt 4 `succeeded` và 3 `failed`. Còn 8 lượt `running` tại mốc đối soát. [Runbook đối soát](../../runbooks/iceberg_weather_maintenance.md#đối-soát-lượt-weather-còn-running). | Chụp lại danh sách 8 lượt hoặc trạng thái mới. Với mỗi lượt, nối Airflow → snapshot → DQ/lineage → pending/receipt. Chỉ sửa trạng thái khi đủ bằng chứng. |
+| Live PDIR | Phát lại 26–28/07/2025, 72 mốc × 179 lưu vực. Đã thử bản tin trùng, đến muộn và chuẩn bị bộ Gold. Có 6.491 cặp lưu vực và giờ chưa được phân mức vì thiếu giá trị hoặc ngưỡng mưa dư. [Bằng chứng và giới hạn](../../runbooks/live_grid_weather.md#kiểm-thử-đợt-2628072025). | Đo độ trễ từng chặng và đối soát cả đường archive. Nghiệm thu công bố tự động đến dashboard bằng dữ liệu Live mới trong mùa tháng 6–9 theo giờ Việt Nam. |
+
+Hai báo cáo cục bộ nằm ở `dataset/lakehouse/staging/weather-audit-reconciliation-2026-12-21/report.json` và `dataset/lakehouse/staging/live-final-acceptance-2026-12-21/report.json`. Có thể dùng kết quả trên làm baseline khi thư mục staging còn lưu. Mỗi đợt ghi lại commit, cấu hình và các snapshot của lần chạy mới.
+
+### Checklist các thay đổi đã sửa
+
+- [x] Bổ sung retry có giãn cách và đọc lại snapshot khi `meta.pipeline_runs` gặp xung đột Iceberg. Ca B01 xác nhận chạy lại sau khi hết retry giữ đúng một commit Silver và một receipt.
+- [x] Sửa bộ test Python và lệnh `make simulation-up`. API mô phỏng có healthcheck và lệnh bật chờ API phản hồi trên cổng nội bộ. [Runbook mô phỏng](../../runbooks/live_simulation.vi.md).
+- [x] Lưu bản tin Kafka Grid sai định dạng vào `weather.grid.rejected.v1` trước khi xác nhận offset. Đã kiểm cách ly, chạy tiếp và giữ offset nếu ghi cách ly thất bại. [Runbook Live Grid](../../runbooks/live_grid_weather.md#kiểm-tra).
+- [x] Mở rộng cách ly cho receipt Grid bị hỏng hoặc không khớp bản tin. Lỗi đọc kho giữ offset để retry. Offset ngoài khoảng Kafka còn giữ dừng rõ lỗi và không tự nhảy qua khoảng bị mất.
+- [x] Bổ sung retry có giãn cách cho `meta.lineage_edges` sau khi đối chiếu log ERA5 Bronze. Đã thử bốn xung đột liên tiếp và chạy lại cùng cạnh lineage mà không sinh bản ghi trùng.
+- [ ] Tạo topic cách ly trên stack vận hành và nạp lại Grid worker, archive khi được bật lịch. Đợt này đã chạy ca trên stack thử.
+
+Kết quả đợt triển khai lưu cục bộ tại `dataset/qa/pipeline_review/20261221T061851Z/`. `report.md` tổng hợp kết quả, `cases.csv` ghi từng ca và `inventory.csv` ghi 39 DAG. Tick dưới đây áp dụng đúng phạm vi đã kiểm. Mục chưa kiểm hết được giữ mở và ghi rõ phần đã có bằng chứng.
+
+Kết quả hai nhóm P0 ngày 22/12/2026 lưu ở `dataset/qa/pipeline_review/20261221T172048Z-p0/report.md`. Thư mục có ca kiểm Kafka thật, log `DAG.test()` cho hai DAG Gold và bằng chứng audit đã đối chiếu.
+
+Đợt kiểm bổ sung cho static lưu ở `dataset/qa/pipeline_review/20261221T174250Z-static/report.md`. Có bằng chứng smoke Raw/Bronze/DQ và truy vấn chỉ đọc trên các bảng static đã công bố.
 
 ## Thứ tự thực hiện
 
 | Đợt | Công việc | Điều kiện chuyển bước |
 |---|---|---|
-| 1 · P0 | 1–2. Kiểm kê DAG, nguồn, lịch, phụ thuộc và chụp số liệu gốc | Xác định được ai tải, ai ghi, khi nào chạy và cách xác nhận mỗi lần công bố |
-| 2 · P0 | 3–4. Chạy lại, kiểm tra chất lượng, đối soát thời gian và không gian | Loại trừ trùng khóa, mất dữ liệu và sai đơn vị trước khi kiểm Live |
-| 3 · P0 | 5–6. Dữ liệu đến trễ, restart, Gold, KG, API và Replay | Chứng minh được bản nào thay đổi, bản nào giữ nguyên và lý do |
-| 4 · P1 | 7–8. Đo tải, tối ưu, giám sát và diễn tập sự cố | Có số liệu trước/sau, phát hiện và phục hồi được lỗi |
-| 5 | 9. Kiểm thử xuyên suốt và bàn giao | Mỗi pipeline có bằng chứng và quyết định sử dụng |
+| 1 · P0 | Mục 1–2. Kiểm kê chỉ đọc, so 39 DAG và phụ thuộc, chụp baseline, chốt stack thử và dữ liệu mẫu | Danh sách DAG và dịch vụ đã đối soát, có hồ sơ nguồn, lịch, pool, khóa và snapshot đầu vào |
+| 2 · P0 | Mục 3–4. Kiểm theo thứ tự Raw/Meta → Bronze/DQ → Silver, ưu tiên Weather incremental và tái hiện lỗi chốt audit | Chạy lại và recovery giữ đúng dữ liệu, khác biệt được giải thích theo revision, thời gian và AOI |
+| 3 · P0 | Mục 5–6. Weather streaming, Gold/KG/Impact, Replay và dashboard; dùng mẫu archive trong mùa trước | Có bằng chứng theo ID xuyên hai nhánh và theo release. Live Gold ngoài mùa giữ trạng thái chờ nghiệm thu đúng mùa |
+| 4 · P1 | Mục 7–8. Đo riêng khi rảnh và khi backfill, diễn tập incident và kiểm tra nơi nhận cảnh báo | Có baseline, số đo sau sửa, thời gian phục hồi và kết quả đối soát backlog |
+| 5 · P0 | Mục 9. Nghiệm thu từng chế độ rồi bật lịch từng nhóm trên môi trường đích | Mỗi lượt bật có tiêu chí giữ lịch, điều kiện hoàn tác và người theo dõi |
 
-**Ca nên chạy đầu tiên** — Dùng fixture của một basin có đủ trọng số. Phát NOW 12:30 trước 12:00, phát lại 12:00 hai lần, rồi bổ sung bản sửa 12:00 khi đã có Gold. Theo dõi đồng thời giờ mới nhất trên web, số bản ghi lưu bền, revision được chọn và phạm vi tính bù. Ca này nối các mục 3, 4, 5 và 6 mà không cần chạy toàn bộ lịch sử.
+**Ca chạy đầu tiên sau khi chụp baseline** — Dùng fixture một basin có đủ trọng số để kiểm GSMaP NOW. Phát cửa sổ kết thúc 12:30 trước 12:00 UTC, phát lặp cửa sổ 12:00 rồi phát revision mới của nó. So Redis/latest, hai cửa sổ Bronze/Silver và biên nhận sau khi xử lý hết hàng đợi. Dùng ca PDIR riêng với tập basin đầy đủ và ngưỡng đúng mùa để kiểm lập kế hoạch Gold, rồi kiểm công bố trên stack thử. Ca một basin đủ để kiểm thứ tự và chống trùng, trong khi Impact cần bộ Assessment đủ phạm vi.
 
 ## 1. Kiểm kê hệ thống và chốt dữ liệu đối chứng
 
 **Đọc** `compose.yaml`, `airflow/dags/`, `config/pipelines/`, `config/quality/`, `src/flashflood_data/pipelines/`, `src/flashflood_data/live/`. Các đường dẫn trong lệnh tính từ thư mục gốc repo.
 
-- [ ] Tạo thư mục kết quả local theo lần kiểm tra. Ghi cả bản code chưa commit, chỉ lưu tên biến và cờ cấu hình cần thiết, loại thông tin đăng nhập.
-- [ ] So danh sách DAG dự kiến với DAG thực sự load được. Kiểm import error, paused, lịch đã parse, run đang chạy, active runs, trạng thái pool và service. Ghi chênh lệch giữa máy chạy và repo.
+- [x] Tạo thư mục kết quả local. Lưu commit, tình trạng worktree, hash DAG và cấu hình, trạng thái dịch vụ và snapshot đại diện. Ghi lịch vận hành là `BLOCKED` khi scheduler đang dừng.
+- [x] Đối chiếu 39 DAG import được trong Airflow cô lập với PostgreSQL của stack hiện tại. Ghi trạng thái pause, lịch tiếp theo, 10 pool, 5 run `running`, 1 run `queued` và 2 mục DAG stale. A01 đạt. Lượt chạy theo lịch vẫn theo dõi riêng ở A02.
 - [ ] Dùng Trino kiểm `SHOW TABLES`, `SHOW COLUMNS` và bảng metadata Iceberg của từng đầu ra. Đối chiếu schema vật lý, khóa, nullable, kiểu timestamp, partition và phiên bản parser với contract. Đánh dấu riêng bảng mới ở mức đề xuất.
 - [ ] Chốt mẫu kiểm gồm một bộ static đủ quan hệ, hai ngày weather chứa biên tháng, hai cycle dự báo chồng giờ, một ca mưa dài có đoạn đọc lùi, một đợt lũ giữ riêng và một tuyến cắt nhiều basin. Dùng fixture cho ca lỗi. Ghim snapshot và bản nguồn trước khi so sánh.
 
@@ -47,29 +72,34 @@ QA_DIR="dataset/qa/pipeline_review/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$QA_DIR"
 git rev-parse HEAD > "$QA_DIR/commit.txt"
 git status --short > "$QA_DIR/worktree.txt"
-find airflow/dags -maxdepth 1 -name '*.py' -printf '%f\n' | sed 's/\.py$//' | sort > "$QA_DIR/expected-dags.txt"
+find airflow/dags -maxdepth 1 -name '*.py' -print | sort > "$QA_DIR/expected-dag-files.txt"
 docker compose config --quiet
 docker compose --profile '*' ps > "$QA_DIR/services.txt"
 docker compose exec -T airflow-scheduler airflow dags list -o json > "$QA_DIR/dags.json"
 docker compose exec -T airflow-scheduler airflow dags list-import-errors -o json > "$QA_DIR/import-errors.json"
 docker compose exec -T airflow-scheduler airflow pools list -o json > "$QA_DIR/pools.json"
 docker compose --profile query exec -T trino trino --execute \
-  'SELECT job_name, status, started_at, finished_at FROM lakehouse.meta.pipeline_runs ORDER BY started_at DESC LIMIT 100' > "$QA_DIR/runs.csv"
+  "SELECT pipeline_run_id, job_name, status, started_at, finished_at
+   FROM lakehouse.meta.pipeline_runs WHERE status = 'running' ORDER BY started_at" > "$QA_DIR/running-runs.csv"
 ~~~
+
+- [ ] Trước ca ghi, xác nhận URL dịch vụ, database/catalog hoặc namespace đích, bucket, mount và state của stack thử đều trỏ đúng nơi. Chạy `docker compose -p flood-qa -f compose.yaml -f "$QA_OVERRIDE" config --quiet` sau khi tạo override riêng cho cổng host, volume/mount và cấu hình dịch vụ. Dùng đúng tiếp đầu lệnh đó cho các thao tác ghi trên stack thử. Nếu chưa có cấu hình tách đủ dữ liệu, chạy fixture cục bộ trước và đánh dấu ca ghi dịch vụ thật là `BLOCKED`.
 
 **Đầu ra dùng chung** trong `$QA_DIR`. ID snapshot và ID lớn lưu dạng chuỗi khi chuyển qua JSON/JavaScript.
 
 | File cần tạo trong đợt kiểm tra | Nội dung tối thiểu |
 |---|---|
-| `inventory.csv` | DAG/job, owner tải, trigger, nguồn và phạm vi, input/output, khóa, phiên bản, pool, checkpoint, retention |
-| `cases.csv` | case_id, pipeline, phạm vi, trạng thái đầu, sự kiện thử, mong đợi, thực tế, verdict, đường dẫn bằng chứng |
+| `inventory.csv` | DAG/job, owner tải và ghi, lịch mặc định/thực tế, cờ bật, trạng thái pause, trigger payload, nguồn/phạm vi, input/output, khóa, phiên bản, pool, checkpoint, retention |
+| `cases.csv` | case_id, ưu tiên, người thực hiện, pipeline, phạm vi, trạng thái đầu, lệnh hoặc fixture, mong đợi, thực tế, verdict, đường dẫn bằng chứng hoặc điều kiện kiểm lại |
 | `pins.json` | commit, hash code/config liên quan, checksum, scope, basin/grid, snapshots, policy, cutoff, graph và release |
 | `diffs/` | Khóa thiếu/thừa/trùng, giá trị khác, lý do loại, lineage và truy vấn đã chạy |
 | `latency.csv`, `incidents.md`, `report.md` | Thời gian từng bước, tài nguyên, xử lý sự cố, kết luận và việc phải sửa |
 
+Gắn mã ca ổn định, ví dụ `B01` cho Weather audit sau commit, `L01` cho mưa đến sai thứ tự và `R01` cho Replay chưa đủ release. Mỗi lần chạy thêm `attempt` và `run_id` vào hồ sơ để có thể so trước và sau khi sửa.
+
 ## 2. Kiểm tra lịch, phụ thuộc và cách trigger
 
-**Đọc** `airflow/dags/*.py`, các file `airflow.py` trong package tương ứng, `config/pipelines/weather/*.yaml`, `config/pipelines/gold/*.yaml`. Lịch tính theo UTC. Các hàng có nhiều DAG cần có kết quả riêng cho từng DAG trong `inventory.csv`.
+**Đọc** `airflow/dags/*.py`, các file `airflow.py` trong package tương ứng, `config/pipelines/weather/*.yaml`, `config/pipelines/gold/*.yaml`. Cron trong bảng dùng UTC trừ hàng ghi giờ Việt Nam. Các hàng có nhiều DAG cần có kết quả riêng cho từng DAG trong `inventory.csv`.
 
 ### 2.1. Nhóm chạy tay hoặc khi đầu vào thay đổi
 
@@ -79,10 +109,11 @@ docker compose --profile query exec -T trino trino --execute \
 | `bronze_quality_backfill` | Chạy tay khi đổi rule hoặc cần audit dữ liệu cũ. Duyệt kết quả audit trước apply. Audit có thể ghi Meta/quarantine. |
 | `silver_basin_topology` → `silver_basin_static_features`, `silver_basin_curve_number` | Khi basin hoặc raster liên quan đổi. Hai nhánh sau dùng basin đã audit và bộ raster riêng. |
 | `silver_population`, `silver_facilities` | Có WorldPop và địa giới tương ứng, hoặc OSM và AOI exposure, cùng phiên bản basin. |
+| `silver_settlements` | Tổng hợp điểm dân cư OSM và GeoNames, gán quan hệ với địa giới và basin. Kiểm trùng cụm, tên và cùng phiên bản đầu vào mà road access points dùng. |
 | `silver_river_network`, `silver_road_network` → `silver_river_crossings` | Cập nhật theo HydroRIVERS, OSM và basin. Chờ cả hai mạng trước khi cập nhật giao cắt. |
-| `silver_road_routing_profile`, `silver_road_access_points` | Có road version. Profile cần DEM, lớp núi và cấu hình tốc độ. Điểm nối cần OSM place và facilities. |
+| `silver_road_routing_profile`, `silver_road_access_points` | Có road version. Profile cần DEM, lớp núi và cấu hình tốc độ. Điểm nối cần bản settlements và facilities phù hợp. |
 | `road_status_ingest` | Có báo cáo mới thì truyền `object_uri` và checksum. Thiếu URI là nhánh ghép lại báo cáo với mạng đường. Kiểm asset `road_status_updated`. |
-| `historical_flood_to_bronze` → `flood_event_mentions` → `silver_flood_events` | Workbook hoặc tin đã được `tools/migrations/ingest_flood_news.py` nạp. Chốt bằng chứng trước hợp nhất sự kiện và liên kết basin. |
+| `historical_flood_to_bronze` → `flood_event_mentions` → `silver_flood_events` | Workbook hoặc tin đã được nạp Bronze. Đối chiếu đoạn trích, quyết định duyệt, hợp nhất sự kiện và liên kết basin. Đường thu thập và công bố lô tin nằm ở `flood_news_collection`. |
 | `silver_weather_backfill`, `silver_weather_aggregation` | Backfill cho lịch sử, mỗi tháng một task ghi. Aggregation là đường chạy cũ. Không chạy song song hai luồng cho cùng phạm vi. Đọc danh sách tháng trong plan, không giả định conf rỗng chỉ lấy tháng thiếu. |
 | `gold_basin_scs_cn_reference` | Chạy khi thay tập hiệu chỉnh, mùa hoặc phương pháp. Ghim bộ tham chiếu trước khi đánh giá. |
 | `gold_flood_replay` | Khi đã duyệt sự kiện và có release hồi cứu phù hợp. Kiểm từng slot, snapshot và chế độ `fill_missing` theo [runbook](../../runbooks/historical-replay.md). |
@@ -104,32 +135,42 @@ docker compose --profile query exec -T trino trino --execute \
 | `gold_road_accessibility` | Asset trạng thái đường hoặc `flood_assessment_updated` | Kịch bản độc lập. Xác minh hợp đồng sự kiện Assessment bên dưới |
 | `tomorrow_adaptive_monitoring` | Khi bật `TOMORROW_ADAPTIVE_ENABLED`, theo `impact_release_published` hoặc mỗi 5 phút | Phiên theo dõi theo release còn hiệu lực, vị trí và hạn mức |
 | `tomorrow_forecast_archive` | Khi bật `TOMORROW_ARCHIVE_ENABLED`, mỗi 5 phút, hoặc trigger tay | Receipt → Bronze và audit. Nhánh pilot Silver đòi hỏi conf và namespace thử |
+| `flood_news_collection` | 07:00 giờ Việt Nam; trigger tay với `archive_only` hoặc `review_only` | Kiểm tin đã lưu, bản sửa theo checksum, hồ sơ duyệt và lô quyết định công bố đúng một lần |
+| `gold_flood_replay_discovery` | 09:35 giờ Việt Nam | Hồ sơ đã duyệt, đủ mốc giờ và đủ release hồi cứu đã audit. Thiếu release thì chờ, timeline cùng version đã `READY` thì bỏ qua |
+| `gold_live_assessment` | Mỗi 5 phút trong tháng 6–9 giờ Việt Nam khi bật `LIVE_PDIR_GOLD_ENABLED`; nhánh mô phỏng trigger tay | Bộ PDIR hiện hành đủ basin và đúng tham chiếu/graph. Nhánh mô phỏng kiểm `simulation_id`, revision và phạm vi công bố riêng |
+| `iceberg_weather_maintenance` | Phút 35 mỗi giờ, pause khi tạo, mặc định `inspect` | Kiểm báo cáo kích thước file và manifest. `apply` chạy trên phạm vi con sau khi đo baseline và đối chiếu bằng chứng |
 
 **Các điểm P0 cần xác minh trước khi bật tự động**
 
 - [ ] Kiểm hai chế độ tải loại trừ nhau. Với nguồn nằm trong `WEATHER_GRID_STREAM_SOURCES`, lịch DAG nguồn là `None`. Collector kiểm NOW và PDIR mỗi 60 giây, GFS mỗi 180 giây. Bridge gọi DAG bằng `mode=ingest_manifest` và `grid_receipt_uri`. Thử chuyển quyền tải hai chiều, đảm bảo không bỏ trống hay tải hai lần.
 - [ ] Kiểm `emit_bronze_change` khi bật/tắt `WEATHER_INCREMENTAL_ENABLED`. PDIR, `live` và `ingest_manifest` có ngoại lệ. Không có slice mới thì không tạo thay đổi giả. Khi mất asset, kiểm nhịp quét pending và phát hiện riêng trường hợp chưa tạo manifest.
-- [ ] Hai file `basin_flood_assessment.yaml` và `impact.yaml` đang đặt `enable_operational_schedule: false` trong repo. Kiểm lịch thực, cờ pause, readiness của ngưỡng và worker trước khi bật trên stack thử.
+- [ ] Hai file `basin_flood_assessment.yaml` và `impact.yaml` đang đặt `enable_operational_schedule: false` trong repo. Kiểm lịch thực, cờ pause, readiness của ngưỡng và worker trước khi bật trên stack thử. Ghi riêng lịch của `gold_live_assessment`, nhánh `publish_selected_frame` và lịch discovery của Replay để biết nguồn nào thực sự tạo run.
 - [ ] Đối chiếu cả URI và payload. Assessment phát `flood_assessment_published` chứa `sets[]`, còn `gold_road_accessibility/airflow.py` nghe `flood_assessment_updated` và đọc ID ở cấp ngoài. Test một lần publish thật. Nếu vẫn dùng nhánh kịch bản, chốt adapter chọn đúng set. Nếu chỉ dùng Impact cho Live, ghi rõ DAG kịch bản chạy riêng. Không kết luận nhánh này tự chạy chỉ từ tên DAG.
 - [ ] Cho hai manifest tới trong cùng run và một manifest tới sau khi lập plan. Pause rồi resume trên môi trường thử. Xác nhận mọi ID được xử lý hoặc có lý do tồn đọng. Kiểm trường hợp máy nghỉ qua nhiều chu kỳ vì `catchup=False` và cơ chế bù của ứng dụng là hai việc riêng.
 
 ### 2.3. Cách kích hoạt và kiểm kết quả
 
-Trên Airflow UI, kiểm lịch trước khi unpause vì lịch định kỳ có thể chạy ngay. Chọn **Trigger DAG**, nhập JSON của ca thử, lưu run ID. Ví dụ CLI dưới đây là các ca độc lập trên stack thử. Chờ audit đầu ra trước khi trigger bước phụ thuộc.
+Trên Airflow UI của stack thử, kiểm lịch trước khi unpause vì lịch định kỳ có thể chạy ngay. Chọn **Trigger DAG**, nhập JSON của ca thử, lưu run ID. CLI dưới đây dùng override đã xác nhận ở mục 1 và có thể chạy từng ca độc lập. Chờ audit đầu ra trước khi trigger bước phụ thuộc. Với mẫu SoilGrids, đặt sẵn fixture hợp lệ theo AOI để kiểm tái sử dụng file cục bộ.
 
 ~~~bash
-docker compose exec -T airflow-scheduler airflow dags trigger static_source_landing \
+qa_airflow() {
+  docker compose -p flood-qa -f compose.yaml -f "${QA_OVERRIDE:?Thiếu file override của stack thử}" \
+    exec -T airflow-scheduler airflow "$@"
+}
+
+qa_airflow dags trigger static_source_landing \
   --conf '{"source_id":"soilgrids_2_0"}'
-docker compose exec -T airflow-scheduler airflow dags trigger static_source_to_bronze \
+qa_airflow dags trigger static_source_to_bronze \
   --conf '{"source_id":"soilgrids_2_0"}'
-docker compose exec -T airflow-scheduler airflow dags trigger gfs_surface_ingest \
+qa_airflow dags trigger gfs_surface_ingest \
   --conf '{"mode":"backfill","start":"2026-12-13T18:00:00Z","end":"2026-12-14T00:00:00Z","object_limit":1}'
-docker compose exec -T airflow-scheduler airflow dags trigger silver_weather_incremental
-docker compose exec -T airflow-scheduler airflow dags trigger gold_basin_flood_assessment \
+qa_airflow dags trigger silver_weather_incremental
+qa_airflow dags trigger flood_news_collection --conf '{"review_only":true}'
+qa_airflow dags trigger gold_basin_flood_assessment \
   --conf '{"start":"2022-06-24T00:00:00Z","end":"2022-06-24T06:00:00Z","as_of_time":"2026-12-04T00:00:00Z"}'
 ~~~
 
-GFS chọn một cycle khởi tạo. Silver incremental tự tìm pending, không đảm bảo lấy chính cycle vừa trigger khi còn backlog. Assessment hồi cứu dùng dữ liệu độc lập, kỳ vọng 6 giờ × 3 cửa sổ nếu đủ đầu vào. Đối chiếu task cuối, `meta.pipeline_runs`, snapshot, trạng thái DQ và dữ liệu đích. Ghi `skip` kèm lý do cụ thể.
+GFS chọn một cycle khởi tạo. Dùng fixture mô phỏng nguồn khi cycle mẫu đã nằm ngoài phạm vi dữ liệu có thể tải. Silver incremental tự tìm pending, vì vậy cần đối chiếu đúng `change_id`. Ca duyệt lũ cần lô quyết định đã lưu trên stack thử. Assessment hồi cứu dùng dữ liệu độc lập, kỳ vọng 6 giờ × 3 cửa sổ cho mỗi basin nếu đủ đầu vào. Đối chiếu task cuối, `meta.pipeline_runs`, snapshot, trạng thái DQ và dữ liệu đích. Ghi `skip` kèm lý do cụ thể.
 
 ## 3. Chạy lại, xử lý lỗi giữa chừng và bảo toàn dữ liệu
 
@@ -140,14 +181,25 @@ GFS chọn một cycle khởi tạo. Silver incremental tự tìm pending, khôn
 - [ ] Gửi hai yêu cầu trùng nhau đồng thời, gồm incremental và backfill cùng tháng. Mô phỏng xung đột commit Iceberg. Kiểm phiên bản mới không bị kết quả cũ ghi đè và retry không nhân đôi dữ liệu.
 - [ ] Dừng có kiểm soát sau từng mốc dưới đây trên fixture. Chạy tiếp bằng cùng định danh và so với lần không bị ngắt.
 
+- [x] B01 · Thử hết retry do 6 lần xung đột audit sau commit Silver, rồi chạy lại cùng `change_id`. Đã xác nhận giữ pending đến khi audit xong, chỉ có một commit đầu ra và một receipt.
+- [x] B02 · Kiểm Iceberg MERGE và chạy lại cho NOW lệch nửa giờ, fallback ERA5 khi thiếu ô, revision PDIR đúng phạm vi và lead GFS đi qua biên tháng.
+- [x] S02 · Kiểm Raw static dùng lại object và manifest trên MinIO/Iceberg cô lập. Sửa ghi Bronze vector một lô để lần parse lại với nội dung giống hệt giữ snapshot. Ca ngắt sau commit trước lúc ghi lineage và chạy lại đã đạt.
+- [x] S03 · Kiểm phục hồi staging của `silver_basin_static_features` bằng fixture. Lô hợp lệ đã commit staging được dùng lại. Payload hỏng hoặc manifest của build khác bị phát hiện trước khi ghi.
+- [ ] Chạy lại DAG Silver Static với raster thật trong môi trường thử để đối soát toàn bộ snapshot output trước và sau retry.
+- [x] Chốt 3 audit theo từng receipt Tomorrow.io sau khi đối chiếu checksum Raw, snapshot, DQ và 60 dòng Bronze mỗi receipt. Một lượt được phục hồi lineage từ registry và snapshot gốc. Giữ nguyên trạng thái Airflow và offset Kafka.
+- [ ] Đối soát tiếp 5 lượt audit `running` còn lại. Một lượt Silver incremental còn pending và Airflow chưa kết thúc. Các lượt khác cần bổ sung bằng chứng tương ứng với lần chạy trước khi chốt.
+
 | Điểm ngắt | Bằng chứng bắt buộc sau phục hồi |
 |---|---|
 | Sau upload Raw, trước đăng ký | Đúng checksum, URI, manifest và một `object_id` hợp lệ. Liệt kê file staging hoặc object mồ côi |
 | Sau commit Bronze, trước Meta hoặc phát asset | Khôi phục audit và manifest cần thiết. Không parse trùng hoặc đánh dấu xong khi còn thiếu bằng chứng |
 | Sau commit tháng Silver, trước xác nhận pending | Đối chiếu manifest Spark, snapshot và `receipts/<change_id>.json`. Không mất thay đổi khi chạy lại |
+| Sau commit Silver, audit `meta.pipeline_runs` gặp xung đột | Retry đọc snapshot mới, audit chỉ có một dòng cho khóa run. Nếu hết retry, đối chiếu `orchestrator_run_id`, manifest, snapshot, DQ và lineage trước khi sửa trạng thái. Giữ nguyên hàng đợi và receipt trong lúc đối soát |
 | Sau ghi một phần Impact, trước `PUBLISHED` | API vẫn đọc release trước. Chạy tiếp hoàn tất đúng bộ output cùng `release_id` |
 | Sau ghi slot Replay, trước run `READY` | Web chưa thấy timeline dở dang. Lần sau dùng đúng snapshot slot |
 | Sau ghi Parquet trước biên nhận offline | Kiểm lại checksum, tái sử dụng phần hợp lệ, chỉ tải bù phần chưa lưu. Đầu ra offline không tự đăng ký vào lakehouse |
+
+**Ca B01 cần chạy trước** — Cố định một `change_id` có commit Silver thành công. Trong test, cho lần ghi audit gặp xung đột bốn lần rồi thành công. Kiểm `refresh` lại snapshot và giãn cách giữa các lần thử. Trên stack thử, lặp thêm trường hợp hết retry rồi chạy tiếp. Đạt khi còn đúng một đầu ra nghiệp vụ, khóa không trùng và `change_id` có biên nhận phù hợp. Dùng [`test_iceberg_tables.py`](../../../tests/unit/storage/test_iceberg_tables.py) và [`test_incremental_runtime.py`](../../../tests/unit/pipelines/silver_weather/test_incremental_runtime.py) làm điểm bắt đầu. Với các lượt `running` trên dữ liệu hiện tại, dùng [runbook đối soát](../../runbooks/iceberg_weather_maintenance.md#đối-soát-lượt-weather-còn-running).
 
 **Cách so** — Với mỗi bảng, kiểm khóa vật lý và khóa nghiệp vụ theo [schema](../../schema_contract/data.md). Dùng `GROUP BY ... HAVING count(*) > 1` và so hai chiều bằng `EXCEPT ALL` trên các cột nghiệp vụ của hai snapshot đã ghim. Loại cột kỹ thuật như ID lần chạy, giữ nguyên revision, giờ hiệu lực, nguồn và trạng thái chất lượng. So số thực theo sai số đã ghi trong rule/test của từng biến. Nếu không có sai số quy định, báo chênh lệch để duyệt. Với hình học, so CRS và tính tương đương không gian.
 
@@ -155,6 +207,12 @@ GFS chọn một cycle khởi tạo. Silver incremental tự tìm pending, khôn
 
 ## 4. Kiểm tra đầy đủ, chính xác, nhất quán giữa các tầng
 
+- [x] B03 · Kiểm khóa nghiệp vụ trong mẫu Silver từ 19/12 đến trước 21/12/2026 UTC. Có 22.375 dòng và 0 khóa trùng.
+- [x] B04 · Truy nguyên 3.043 giá trị runoff IFS null của cycle `20/12 00Z` từ Silver về Bronze và Raw đã cắt AOI. Cả 17 lát Bronze và payload Raw đã cắt đều thiếu giá trị runoff.
+- [x] B04 · Kiểm phản hồi Open-Meteo trước cắt AOI tại một điểm Sơn La. Runoff đều `null` trong sáu lead của mỗi cycle `00Z` ngày 19, 20 và 21/12/2026. Mưa và ẩm đất có giá trị. Ca độ đầy đủ runoff vẫn `FAIL` trong phạm vi mẫu này.
+- [x] S04 · Kiểm DQ static trên Iceberg cô lập. Dòng warning hợp lệ vào bảng đích, dòng vi phạm vào `rejected_rows` và object fatal vào `rejected_objects`. Retry giữ nguyên số dòng đích và quarantine.
+- [x] S05 · Đối chiếu dữ liệu static hiện tại. `silver.dim_basin` có 179 ID L12 với geometry hợp lệ. Không thấy khóa trùng ở `bronze.basin_polygon_raw`, `bronze.raster_coverage` và `silver.basin_static_feature`. Cả 113 dòng raster coverage có checksum khớp registry.
+- [ ] Nghiệm thu nhóm hydrology trong Silver Static. Bản hiện tại thiếu `tc_hours` ở 179 lưu vực và cấu hình đang bật `terrain`, `soil`, `landcover`, `atlas`. Cần dữ liệu hướng dòng chảy native đạt QA trước khi công bố các chỉ số hydrology.
 - [ ] Tạo bảng kỳ vọng độc lập theo lịch nguồn, thời gian bắt đầu/kết thúc, cutoff, lag, sản phẩm, cycle/lead, biến, tầng đất, phạm vi và danh sách basin. Không sinh danh sách kỳ vọng từ những giờ đã có trong Bronze. Trừ tập thực tế theo từng chiều để tìm cả khoảng trống ở giữa chuỗi và phần thừa.
 - [ ] Phân loại từng thiếu hụt thành chưa tới hạn, nguồn chưa có, lỗi tải, thiếu Raw, chưa parse, quarantine, thiếu cell, thiếu giá trị, chưa aggregate, bị loại do policy hoặc chưa công bố. Tách số dòng có mặt, số có giá trị và số đạt coverage. Raw hết hạn đúng lifecycle là trường hợp riêng.
 - [ ] Chọn mẫu thủ công tại biên AOI, hợp lưu, biên tháng, mốc 00 UTC và mốc 00 giờ Việt Nam. Tính độc lập từ dữ liệu nhỏ, kiểm các bước sau.
@@ -211,7 +269,7 @@ GROUP BY business_key_hash HAVING count(*) > 1;
 - [ ] Dùng fixture có đồng hồ UTC kiểm soát được. Lưu `source`, `product`, `scope_id`, `event_id`, `object_id`, checksum, revision, cycle/issued time, biên hiệu lực, thời điểm nhận, Kafka topic/partition/offset, lần ghi Redis, Bronze, Silver và release. Mốc không đo được để trống và ghi lý do.
 - [ ] Đo riêng độ trễ nguồn, thời gian nằm trong hàng đợi, trễ từ phát hiện đến web, trễ lưu bền và trễ công bố Gold. Dự báo có thể được nhận trước giờ hiệu lực. Đo độ trễ dự báo so với giờ phát hành hoặc lúc thấy file đủ, không dùng giờ hiệu lực làm mốc phát hành.
 - [ ] Cố định một bản ghi ngay trước, đúng tại và ngay sau từng biên TTL, khoảng quét nguồn và hạn tính bù. So mã sự kiện trên cả hai nhánh. Chốt danh sách ID đã archive, đã bị loại có bằng chứng, đang chờ và mất dấu. Mỗi ID chỉ có một trạng thái cuối trên mỗi nhánh. Mục tiêu sau khi xử lý hết hàng đợi là 0 ID mất dấu.
-- [ ] Đối chiếu ba khái niệm độc lập. Watermark ingest dùng theo dõi khoảng đã nạp. Offset/checkpoint theo dõi phần Kafka đã xử lý. TTL Redis giới hạn thời gian hiển thị. `spark/jobs/tomorrow_stream.py` đang dùng `foreachBatch` và checkpoint, chưa khai báo `withWatermark`. Không suy ra có chính sách bỏ bản tin trễ theo event time chỉ vì đã có checkpoint.
+- [x] Đối chiếu watermark ingest, offset/checkpoint Kafka và TTL Redis. `spark/jobs/tomorrow_stream.py` dùng `foreachBatch` và checkpoint, chưa khai báo `withWatermark`.
 
 ### 5.2. Kiểm riêng từng nhánh
 
@@ -225,6 +283,14 @@ GROUP BY business_key_hash HAVING count(*) > 1;
 ### 5.3. Ma trận thử bắt buộc
 
 Mỗi ca bắt đầu từ cùng fixture. Phát theo thứ tự thời gian làm đối chứng, sau đó đổi thứ tự, lặp và ngắt. So trạng thái sau khi xử lý hết backlog với lần đối chứng cho cùng cutoff và cùng tập bản tin.
+
+- [x] L01–L04 · Kiểm trên Kafka và Redis thật ở stack thử. Mốc mới nhất giữ nguyên khi bản tin đến sai thứ tự, bị phát lại hoặc có bản sửa của slot cũ. Bản tin hết TTL không thay thế bản đang hiển thị. Phần archive và đối chiếu SSE của cả ma trận vẫn cần kiểm riêng.
+- [x] L08 · Ngắt sau khi Redis ghi nhưng trước khi chốt offset. Kafka phát lại và Redis nhận diện bản trùng. Hai điểm ngắt ở Raw/outbox vẫn để mở.
+- [x] L10a · Kiểm bản tin Kafka sai định dạng được cách ly nguyên vẹn trước khi chốt offset và kiểm giữ offset khi ghi cách ly lỗi.
+- [x] L10b · Kiểm receipt hỏng và mất kết nối kho với Kafka thật, bridge Airflow thử và Iceberg cô lập. Sau khi ngắt sau commit, lần đọc lại dùng cùng run và chỉ có một commit. Ca offset đã hết retention dừng và giữ nguyên offset đã chốt.
+- [ ] Đối soát các khoảng đã hết retention trên stack vận hành nếu phát hiện offset ngoài phạm vi. Kiểm Raw và receipt trước khi chọn cách bù từng khoảng.
+- [x] L11 · Phát lại sáu mốc thử của Tomorrow.io, kiểm mở, đóng và gửi lại release mà không mở phiên mới. Số request đến Tomorrow.io bằng 0.
+- [x] L13 · Thử giới hạn 20 receipt trên Kafka thật với writer SQLite cô lập. Sau khi ngắt ở lần ghi thứ 9, hai lượt sau xử lý 20 và 1 receipt, giữ đủ 21 khóa. Ca ghi Bronze qua Airflow vẫn cần kiểm riêng.
 
 | Ca | Thao tác | Kết quả phải kiểm |
 |---|---|---|
@@ -240,6 +306,7 @@ Mỗi ca bắt đầu từ cùng fixture. Phát theo thứ tự thời gian làm
 | L10 | Receipt hỏng, sai AOI, phiên bản lạ, offset cũ đã hết retention | Cách ly hoặc ghi đủ bằng chứng để phục hồi. Nếu chỉ log rồi commit offset mà không thể truy lại thì đánh FAIL. Không reset cả group để bỏ lỗi |
 | L11 | Phát hai dự báo Tomorrow.io cùng điểm nhưng khác giờ phát hành. Đổi thứ tự, tắt phiên rồi phát bản cũ | Dự báo cũ không ghi đè bản mới hoặc tự mở lại phiên. Lưu được lịch sử, không phát sinh thêm lượt gọi API vì replay |
 | L12 | Phát lại thay đổi sau khi Gold đã công bố hoặc sau khi đã mở Replay | Release cũ vẫn truy được, tính lại theo phạm vi mục 5.4 và công bố bản mới nếu đầu vào được chọn đổi. Timeline cũ giữ nguyên |
+| L13 | Tạo 21 receipt Tomorrow.io với `max_receipts=20`. Ngắt một lượt sau khi đã lưu Bronze và trước khi xác nhận kết quả | Đối chiếu từng receipt qua các lượt. Phần vượt giới hạn vẫn được xử lý ở lượt sau. Kiểm offset Kafka, audit, bản lưu Bronze và lỗi hỏng đầu vào. Chỉ kiểm Silver pilot khi có conf và namespace riêng |
 
 ### 5.4. Tính bù sau khi dữ liệu tới muộn
 
@@ -248,6 +315,7 @@ Mỗi ca bắt đầu từ cùng fixture. Phát theo thứ tự thời gian làm
 - [ ] Thử mốc kết thúc 12:30. Kiểm có trên Silver và Live tạm, không tự làm tròn thành mưa 12:00 hoặc 13:00 của Gold. Thử mất event sau ack. Nếu timer chỉ tính giờ mới nhất, đối chiếu các giờ cũ bằng danh sách thiếu riêng.
 - [ ] Ngoài phạm vi tự động, lập phiếu bù theo nguồn, cycle/window, basin, snapshot và lý do. Kiểm phụ thuộc đầu đợt khi thay đổi nằm trong warm-up. Thiếu object thì backfill nguồn, thiếu cell thì [repair AOI](../../runbooks/aoi_coverage_repair.md), thiếu Silver thì kiểm manifest và tháng cần dựng lại. Tính lại Assessment có giới hạn, sau đó Impact và Replay liên quan nếu cần.
 - [ ] So hai cutoff trước và sau khi nhận bản trễ. Lần tái hiện “đã biết tại thời điểm đó” phải loại bản chưa khả dụng. Lần hồi cứu dùng dữ liệu hiệu chỉnh ghi rõ cutoff mới. Không sửa lùi `available_at` để hợp thức hóa kết quả. Nếu không có bằng chứng thời điểm nhận lịch sử, ghi rõ hạn chế.
+- [ ] Đo phạm vi áp dụng trên từng luồng. Ca thử `live_targets()` thuộc `gold_basin_flood_assessment`. `gold_live_assessment` có lịch riêng và đọc bản PDIR hiện hành đã cache. Sau bản đến muộn, ghi mốc nào được worker tính lại, mốc nào Gold thực sự công bố và mốc nào cần chạy bù riêng. Kiểm lại release bị ảnh hưởng sau khi chạy bù.
 
 **Đạt khi** không có lần lùi giờ Live, không mất bản tin hợp lệ không giải thích được, không ghi trùng, không rò dữ liệu tương lai, và mọi khoảng trống ngoài phạm vi tự động có danh sách bù. Nếu chưa có cơ chế phát hiện tự động, ghi rõ bước vận hành thủ công và đầu việc cần bổ sung.
 
@@ -263,6 +331,13 @@ Mỗi ca bắt đầu từ cùng fixture. Phát theo thứ tự thời gian làm
 
 ## 6. Kiểm chứng phép tính Gold, KG, định tuyến và dashboard
 
+- [x] G01 · Kiểm OIDC với bốn tài khoản thử, phân quyền theo địa bàn, thu hồi phiên, đọc KG và lưu rồi mở lại kịch bản tuyến trên release đã công bố.
+- [x] G02 · Hai ca Playwright trên dashboard preview loopback cô lập đã đọc dữ liệu Replay thật, gồm 12 mốc của một timeline, KG và định tuyến.
+- [x] KG02 · Kiểm trên Neo4j cô lập việc công bố graph `READY`, chạy lại, truy vấn quan hệ hạ lưu và giữ đúng bằng chứng snapshot của graph cũ sau khi có phiên bản mới.
+- [x] G04 · Chạy `gold_live_assessment` và `gold_impact_and_publish` bằng Airflow `DAG.test()` với Redis và Iceberg cô lập, KG fixture. Công bố đủ 179 lưu vực, retry trả cùng release và các task phát asset vận hành ở trạng thái `skipped`.
+- [x] G03 · Kiểm gate ngoài mùa trong Airflow. Nhánh PDIR vận hành skip trong tháng 12 và không sinh dòng Gold vận hành.
+- [ ] G03 · Nghiệm thu công bố Live Gold tự động với sự kiện nguồn mới, bộ ngưỡng đúng mùa, scheduler và KG hoạt động.
+
 **Đọc** các package `gold_scs_cn_reference`, `gold_basin_flood_assessment`, `knowledge_graph`, `gold_impact`, `gold_road_accessibility`, `gold_flood_replay` trong `src/flashflood_data/pipelines/`, cùng `src/flashflood_data/serving/` và `web/dashboard/tests/`.
 
 - [ ] Tách năm và đợt dùng để hiệu chỉnh khỏi phần giữ riêng. Kiểm P99, Q33/Q67 và Policy A đúng mùa, nguồn, basin, cửa sổ, phiên bản và ngày công bố. Với ca thiếu reference, kiểm cờ fallback hoặc chưa phân loại. Không chuyển sang “không gắn cờ” khi thiếu căn cứ.
@@ -272,10 +347,15 @@ Mỗi ca bắt đầu từ cùng fixture. Phát theo thứ tự thời gian làm
 - [ ] Chọn set CURRENT 3 giờ đủ phạm vi. Đối chiếu `gold.basin_impact`, `gold.road_segment_impact`, `gold.release_settlement_accessibility` cùng `meta.risk_release_manifest`. Dựng lại trạng thái mọi chiều đường từ coverage và ngoại lệ. Không tự suy “đường mở” khi thiếu coverage.
 - [ ] Thử lệnh đóng đường, mở lại, hết hạn, điểm xuất phát trong vùng cảnh báo, đường vòng và mạng bị chia cắt. So baseline, chính sách đang chọn, tổng chiều dài, ETA, đoạn đi qua cảnh báo và ghim A/B. Đường đóng có bằng chứng phải bị loại đúng chiều. Không trả tuyến không liên thông. Ghi rõ mức mô phỏng và phần thiếu căn cứ.
 - [ ] So API và web với cùng `scope_id`, `target_time`, `release_id`, graph và policy. Chuyển liên tục Live ↔ Replay, tua nhanh và làm chậm một response cũ. Không trộn kết quả hai mốc. Thử slot `NO_DATA`, release chưa xuất bản, forecast quá hạn và mất kết nối Redis/Neo4j.
+- [ ] Dùng lô tin lũ có hai bài cùng mô tả một sự kiện, một đoạn bị loại và một hồ sơ thiếu giờ kết thúc. Công bố nhóm quyết định hai lần. Đối chiếu số hồ sơ, bản duyệt, quan hệ Neo4j và địa bàn giữa Silver và API. Với discovery, thử lần lượt thiếu release, đủ release và đã có timeline `READY`. Kiểm một slot hồi cứu từ UI đến revision và thời điểm thực hiện. [Runbook tin lũ](../../runbooks/flood_news_review.vi.md).
+- [ ] Kiểm đủ ba vai trò dashboard trên cùng mốc. Chuyên viên truy được nguồn, thời gian và phiên bản dữ liệu. Cán bộ điều phối truy đúng bản tác động và tuyến của phạm vi được phép. Người dân xem được bản đồ mưa và trạng thái dữ liệu. Gọi trực tiếp API bằng session thiếu quyền, session ngoài phạm vi và session đã đăng xuất. Đối chiếu với [runbook phân quyền](../../runbooks/dashboard-access.vi.md).
+- [ ] Kiểm mô phỏng bằng `COMPOSE_PROJECT_NAME=flood-qa COMPOSE_FILE="compose.yaml:${QA_OVERRIDE:?Thiếu file override của stack thử}" make simulation-up` sau khi có mã điều khiển và cấu hình thử, rồi mở dashboard qua cổng host của stack đó. Tạo phiên, chọn mốc đang phát, kiểm kết quả tạm và yêu cầu công bố. Hai kết quả phải cùng phiên, revision và graph. Thử mở release mô phỏng khi thiếu `X-Simulation-ID` phù hợp, đồng thời xác minh release này vắng mặt khỏi truy vấn Live và Replay mặc định. [Runbook mô phỏng](../../runbooks/live_simulation.vi.md).
 
 **Đạt khi** tính tay khớp theo độ chính xác lưu trữ, mỗi kết quả có nguồn và phiên bản xác định, API không phục vụ bản dở dang. Đúng kỹ thuật và độ chính xác dự báo là hai tiêu chí riêng. Đánh giá mô hình trên đợt giữ riêng, nêu số đợt đủ nhãn, tỷ lệ phát hiện, thời gian báo trước và khối lượng cảnh báo. Chỉ tính báo sai trên khoảng có nhãn đủ tin cậy.
 
 ## 7. Hiệu năng và tài nguyên
+
+- [x] Chụp baseline Compose và metadata Iceberg. Lưu số lượng file của Meta, Bronze và Silver Weather, cùng thời gian ghi Redis trong fixture. Chưa đo độ trễ từ nguồn đến dashboard khi chạy đồng thời với backfill.
 
 **Đọc** `compose.yaml`, `src/flashflood_data/pipelines/weather_ingest/airflow.py`, `src/flashflood_data/pipelines/silver_weather/{backfill_airflow,incremental_runtime}.py`, `src/flashflood_data/live/grid_services.py` và [nhật ký tối ưu](../../pipeline_performance_optimization_log.md).
 
@@ -294,7 +374,11 @@ docker compose --profile live --profile live-grid logs --since 30m \
 
 **Mục tiêu đo thử đề xuất** — p95 từ lúc collector phát hiện file đủ đến khi web hiển thị bản tạm ≤ 60 giây. Báo thêm thời gian từ lúc provider có file đến khi phát hiện nếu đo được. Chu kỳ kiểm GFS 180 giây có thể làm riêng phần chờ vượt 60 giây. Đo riêng độ trễ tới Silver và Gold, không gộp chúng vào mục tiêu bản tạm. Không OOM, không mất dữ liệu, backlog giảm khi hết tải đột biến. Chốt ngân sách vận hành theo số đo thực và thời hạn của từng sản phẩm.
 
+- [ ] Chạy `iceberg_weather_maintenance` ở chế độ `inspect` để lưu số lượng file, lần commit và thời gian đọc trước khi sửa. Sau đó chọn một bảng/phạm vi nhỏ trên stack thử và so trước/sau theo [runbook bảo trì](../../runbooks/iceberg_weather_maintenance.md). Kiểm khóa, giá trị, snapshot đã ghim và thời gian chờ writer. Chỉ đưa `apply` vào lịch sau khi kết quả truy vấn tương đương và có cải thiện đo được.
+
 ## 8. Monitoring và xử lý sự cố
+
+- [x] Diễn tập xung đột audit, restart consumer và bản tin Kafka lỗi trên stack thử. Lưu cách đối soát và phục hồi vào `incidents.md`. Giữ mục kiểm kênh nhận cảnh báo và backlog vận hành ở bên dưới.
 
 **Hiện có để kiểm** — Airflow UI, healthcheck và log Compose, Spark UI, Meta, Quarantine, Kafka offset, checkpoint, manifest và trạng thái release. Chưa coi hệ thống có cảnh báo chủ động chỉ vì có log. Xác minh nơi nhận và lịch sử cảnh báo trước khi ghi nhận đã có monitoring tự động.
 
@@ -313,22 +397,45 @@ docker compose --profile live --profile live-grid logs --since 30m \
 
 **Quy trình phục hồi** — Xác định bước cuối có bằng chứng thành công → phân biệt lỗi tạm thời với lỗi dữ liệu → chọn retry, clear task bị lỗi và downstream cần thiết, reprocess hoặc backfill → kiểm khóa, coverage, lineage và release → bật lại lịch → ghi nguyên nhân và test chống tái diễn. Pause DAG không dừng task đang chạy.
 
-## 9. Chạy bộ test và bàn giao
+## 9. Chạy bộ test, sửa lỗi và bàn giao
 
-- [ ] Chạy test hiện có theo nhóm dưới đây. Ghi số pass/fail/skip và lý do. Dùng môi trường Spark/Sedona và Neo4j thử cho integration cần dịch vụ thật. Đọc điều kiện trong test trước khi bật `FLASHFLOOD_RUN_LAKEHOUSE_INTEGRATION` hay `KG_TEST_NEO4J_URI`.
-- [ ] Chạy một đường đầy đủ từ nguồn → Live tạm → archive → Silver → Gold → KG/Impact → API. Chạy độc lập đường sự kiện lịch sử → Replay → web. Thực hiện thêm một lượt có trễ, trùng và restart. Đính kèm ID, log và diff đã kiểm.
+- [x] Chạy bộ test có sẵn trong phạm vi đợt này. Python đạt 2.153 ca, skip 42. Playwright đạt 42 ca dùng fixture, skip 2 trong lượt mặc định. Hai ca Replay thật đã chạy riêng và đạt. Bốn fixture Spark/Iceberg và kiểm OIDC/KG cũng đạt.
+- [ ] Phân loại các ca skip còn lại theo điều kiện môi trường và chạy các integration đang chờ. Đọc điều kiện trong test trước khi bật `FLASHFLOOD_RUN_LAKEHOUSE_INTEGRATION` hay `KG_TEST_NEO4J_URI`.
+- [ ] Phát cùng bộ receipt thử và đối chiếu hai nhánh. Nhánh cache đi đến Redis/SSE và Live tạm. Nhánh archive đi đến Bronze/Silver rồi đến Assessment hoặc làm bằng chứng đối soát cho Gold Live. Impact cần đồng thời Assessment, graph KG `READY` và đầu vào đủ phiên bản. Chạy độc lập đường sự kiện lịch sử → Replay → web. Thực hiện thêm một lượt có trễ, trùng và restart. Đính kèm ID, log và diff đã kiểm.
 - [ ] Với từng lỗi, lưu ca tái hiện thất bại trước khi sửa vào nhóm test tương ứng. Chạy lại ca đó và các nhóm phụ thuộc. Tách thay đổi theo nguyên nhân để có thể hoàn tác riêng.
-- [ ] Tổng hợp `report.md` theo DAG và tiến trình ngoài DAG. Mỗi dòng gồm mức sẵn sàng, ca đã thử, thiếu hụt, ảnh hưởng, cách chạy lại và bằng chứng. Ghi các cải tiến đã đo vào `docs/pipeline_performance_optimization_log.md`. Chỉ cập nhật runbook khi cách phục hồi đã được thử.
+- [x] Lưu `report.md`, `inventory.csv`, `cases.csv`, `pins.json`, truy vấn đối soát và log kiểm thử của đợt triển khai.
+- [ ] Hoàn tất kết luận vận hành theo từng DAG và tiến trình ngoài DAG. Ghi cải thiện hiệu năng vào `docs/pipeline_performance_optimization_log.md` sau khi có số đo trước và sau trên cùng phạm vi.
+
+### Bộ test bắt đầu theo đợt
+
+| Đợt | Mã và điểm bắt đầu | File cần đối chiếu khi ca thất bại |
+|---|---|---|
+| 1 | `make test`, `make lint`, `docker compose config --quiet`. Trên môi trường thử chạy `make spark-smoke` với cấu hình Compose thử tương ứng | `Makefile`, `compose.yaml`, `infra/docker/`, `tests/unit/test_lakehouse_compose.py` |
+| 2 | `.venv/bin/python -m pytest -q tests/unit/storage/test_iceberg_tables.py tests/unit/pipelines/weather_ingest tests/unit/pipelines/silver_weather tests/integration/silver/test_weather_incremental_scope.py` | `storage/iceberg_tables.py`, `pipelines/weather_ingest/changes.py`, `pipelines/silver_weather/incremental_runtime.py` dưới `src/flashflood_data/` |
+| 3 | `.venv/bin/python -m pytest -q tests/unit/live tests/unit/pipelines/gold_basin_flood_assessment tests/unit/pipelines/gold_impact tests/unit/pipelines/gold_flood_replay tests/unit/serving` | `src/flashflood_data/live/`, `spark/jobs/tomorrow_stream.py`, các package Gold và Serving, `airflow/dags/gold_live_assessment.py` |
+| 4 | `.venv/bin/python -m pytest -q tests/unit/pipelines/weather_maintenance`. Chạy thêm ca inspect và đo backlog theo mục 7–8 | `airflow/dags/iceberg_weather_maintenance.py`, `src/flashflood_data/pipelines/weather_maintenance/`, runbook bảo trì |
+| 5 | Build web, Playwright theo fixture rồi kiểm release thật theo lệnh dưới đây | `web/dashboard/tests/`, runbook Live, Replay và phân quyền |
+
+Chạy toàn bộ test để đối chiếu cuối đợt và lấy lý do skip.
 
 ~~~bash
 .venv/bin/python -m pytest -q -ra tests/contract tests/unit
 .venv/bin/python -m pytest -q -ra tests/integration
 make lint
-cd web/dashboard
-npm run build
-npm test
+(cd web/dashboard && npm run build && npm test)
 ~~~
 
-Để đối chiếu browser với dữ liệu đã công bố, dùng [bài test dashboard thật](../../../web/dashboard/README.md) sau khi đã có timeline mẫu. Test giao diện bằng fixture và test với lakehouse thật được báo cáo riêng.
+Để đối chiếu browser với dữ liệu đã công bố, chạy `published-data.spec.ts` với `DASHBOARD_DATA_SMOKE=1` và `DASHBOARD_TEST_URL` trỏ đến stack có timeline mẫu. [Lệnh và dữ liệu cần có](../../../web/dashboard/README.md#kiểm-thử-local). Báo riêng kết quả trình duyệt dùng fixture và kết quả dùng lakehouse thật.
 
-**Điều kiện kết thúc** — Mọi DAG và tiến trình ngoài DAG có kết luận theo phạm vi. Không còn lỗi P0, không còn khoảng thiếu chưa phân loại, có bằng chứng chạy lại, phục hồi, kiểm thời điểm và đối soát dữ liệu đến trễ. Mỗi phần bị chặn phải ghi rõ điều kiện để kiểm lại. Chỉ công nhận Live Gold khi đã kiểm đủ bộ ngưỡng đúng nguồn, lịch tự động, audit và release cuối trên web.
+### Điều kiện công bố và bật lịch
+
+| Phạm vi | Bằng chứng để bật hoặc bàn giao | Khi chưa đạt |
+|---|---|---|
+| Nạp batch và Silver | Khóa ổn định khi retry/chạy lại, đúng phạm vi, đủ snapshot/DQ/lineage và không mất pending khi restart | Giữ nguyên lịch của nhóm liên quan hoặc giới hạn chạy tay theo nguồn/khoảng giờ đã khoanh |
+| Live tạm | Thời điểm trên dashboard tiến đúng thứ tự, trạng thái hết hạn và thiếu dữ liệu rõ ràng, hai nhánh đối chiếu được theo receipt | Hiển thị dữ liệu bền gần nhất kèm tuổi dữ liệu theo khả năng đã kiểm. Khoanh nguồn bị lỗi và giữ biên nhận để xử lý bù |
+| Live Gold và Impact | Bộ ngưỡng đúng mùa, source và cửa sổ; READY graph; assessment, impact, accessibility và dashboard dùng cùng release; kiểm được lịch tự động và revision đến muộn | Giữ release tốt đã kiểm và trạng thái Live phù hợp. Tháng 12 kiểm gate `OUT_OF_SEASON`, ghi riêng phần công bố Live Gold chờ dữ liệu trong mùa |
+| Historical Replay | Có timeline READY, đủ release tương thích từng slot hoặc ghi rõ slot thiếu theo chế độ, tua mốc giữ đúng version và tuyến | Giữ timeline đang dùng, ghi giờ và nguyên nhân thiếu. Chạy bù đúng slot hoặc tạo lần replay mới với snapshot được ghim |
+| Mô phỏng | Bắt đầu phiên, xem bản tạm, chọn mốc công bố và định tuyến được theo quyền; xác minh phạm vi dữ liệu mô phỏng | Giữ hoặc tắt riêng chế độ mô phỏng theo kết quả kiểm. Phiên thử dùng bộ ngưỡng mô phỏng và release có định danh riêng |
+
+- [ ] Bật lịch theo nhóm sau khi đạt điều kiện tương ứng. Kiểm hai lượt thực tế theo lịch hoặc hai lần thay đổi đầu vào, đối chiếu lần tạo run, lần bỏ qua và kết quả ở đích. Ghi người trực và mốc kiểm lại. Khi cần hoàn tác, giữ receipt/checkpoint và bản đã công bố, dừng mở lượt mới cho nhóm lỗi, đợi lượt đang ghi tới điểm có thể đối soát rồi chạy lại đúng phạm vi theo mục 8.
+- [ ] Kết thúc đợt khi mọi DAG và tiến trình ngoài DAG có kết luận. Các nhóm cho phép chạy tự động phải sạch lỗi P0 và có bằng chứng chạy lại, phục hồi, kiểm thời điểm và dữ liệu đến trễ. Với mỗi `BLOCKED`, ghi người theo dõi, căn cứ còn thiếu và điều kiện kiểm lại.

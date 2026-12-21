@@ -18,8 +18,8 @@
   margin-bottom: 17px;
 }
 .routing-badge {
-  background: #443521;
-  color: #ffd27e;
+  background: light-dark(#fff1d8, #443521);
+  color: light-dark(#714500, #ffd27e);
   font-size: 11px;
   font-weight: 600;
   border-radius: 5px;
@@ -32,17 +32,16 @@
 }
 .route-stop {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  align-items: end;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: 9px;
   position: relative;
 }
 .route-field-mark {
   display: grid;
   place-items: center;
-  margin-bottom: 8px;
-  width: 21px;
-  height: 21px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   color: #101e30;
   font-weight: 800;
@@ -51,49 +50,52 @@
 .route-field-destination {
   background: #ffd27e;
 }
-.route-stop:first-child::after {
-  content: "";
-  position: absolute;
-  left: 10px;
-  top: calc(100% - 4px);
-  height: 44px;
-  border-left: 2px dotted #607b96;
-}
 .routing-form label {
-  color: #d9e7f8;
+  color: light-dark(#182e43, #d9e7f8);
   font-size: 12px;
   font-weight: 600;
 }
 .routing-form select,
 .route-stop button {
-  background: #0a1727;
-  border: 1px solid #304762;
+  background: light-dark(#ffffff, #0a1727);
+  border: 1px solid light-dark(#c6d5e2, #304762);
   border-radius: 7px;
-  color: #f6fbff;
+  color: light-dark(#182e43, #f6fbff);
   display: block;
-  height: 37px;
-  font-size: 13px;
+  min-height: 42px;
+  font-size: 14px;
   padding: 0 8px;
   width: 100%;
   margin-top: 5px;
 }
 .route-stop button {
-  width: 37px;
-  color: #42c6fc;
+  width: 42px;
+  color: light-dark(#075778, #42c6fc);
   display: grid;
   place-items: center;
 }
+.route-stop .route-stop-picker {
+  width: 100%;
+  min-height: 52px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  justify-items: start;
+  gap: 9px;
+  margin-top: 0;
+  padding: 8px;
+  text-align: left;
+}
+.route-stop-picker strong { color: var(--ink); }
 .route-stop button[aria-pressed="true"],
 .route-stop button:hover {
   border-color: #42c6fc;
-  background: #133955;
+  background: light-dark(#dfedf7, #133955);
 }
 .route-submit {
   background: #42c6fc;
   color: #082034;
   border: none;
   border-radius: 7px;
-  height: 39px;
+  min-height: 44px;
   justify-content: center;
   font-weight: 700;
 }
@@ -112,18 +114,19 @@
   display: grid;
   gap: 6px;
   padding: 12px;
-  background: #0c1929;
-  border: 1px solid #26394f;
+  background: light-dark(#ffffff, #0c1929);
+  border: 1px solid light-dark(#c6d5e2, #26394f);
   border-radius: 9px;
 }
 .route-summary-main {
-  background: #102b42;
-  border-color: #296580;
+  background: light-dark(#dfedf7, #102b42);
+  border-color: light-dark(#a7bfd3, #296580);
 }
 .route-summary label {
   cursor: pointer;
-  color: #fff;
+  color: light-dark(#182e43, #fff);
 }
+.route-summary label strong { font-size: 14px; }
 .route-summary input {
   margin-left: auto;
   accent-color: #42c6fc;
@@ -139,33 +142,63 @@
   border-top: 3px dashed #edf0f3;
 }
 .route-length {
-  color: white;
+  color: light-dark(#182e43, white);
   font-size: 18px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
 .route-length span,
 .route-summary p {
-  color: #afc4db;
+  color: light-dark(#405e78, #afc4db);
   font-size: 12px;
   font-weight: 400;
 }
 .route-summary .route-warning {
-  color: #ffce87;
+  color: light-dark(#714500, #ffce87);
 }
 .route-summary details {
   font-size: 12px;
 }
 .route-summary summary {
   cursor: pointer;
-  color: #82dafe;
+  color: light-dark(#075778, #82dafe);
+}
+.route-characteristics {
+  display: grid;
+  margin: 4px 0;
+  border-block: 1px solid var(--border);
+}
+.route-characteristics > div {
+  display: grid;
+  grid-template-columns: 5.6rem minmax(0, 1fr);
+  gap: 6px;
+  padding: 7px 0;
+}
+.route-characteristics > div + div { border-top: 1px solid var(--border); }
+.route-characteristics dt { color: var(--muted); }
+.route-characteristics dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.route-characteristics small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.route-summary .route-comparison { color: var(--ink); }
+.route-data-coverage ul {
+  margin: 5px 0 0;
+  padding-inline-start: 18px;
+  color: var(--muted);
 }
 
 .candidate-picker button {
-  color: #78e1f9;
+  color: light-dark(#075778, #78e1f9);
   border-radius: 5px;
-  background: #152d39;
-  border: 1px solid #315366;
+  background: light-dark(#e7eff6, #152d39);
+  border: 1px solid light-dark(#a7bfd3, #315366);
   padding: 7px 10px;
   cursor: pointer;
 }
@@ -175,9 +208,9 @@
 }
 .candidate-picker input {
   padding: 9px;
-  border: 1px solid #496572;
+  border: 1px solid light-dark(#a7bfd3, #496572);
   border-radius: 5px;
-  background: #102631;
+  background: light-dark(#f2f6fa, #102631);
   color: inherit;
 }
 .candidate-picker ul {
@@ -198,14 +231,31 @@
 }
 .candidate-picker small {
   display: block;
-  color: #adc2cf;
+  color: light-dark(#405e78, #adc2cf);
 }
 .candidate-picker li button:last-child {
-  color: #ffd27e;
+  color: light-dark(#714500, #ffd27e);
 }
 .route-stop-name { display: grid; gap: 4px; min-width: 0; align-self: center; }
-.route-stop-name small { color: #a9c4d2; }
-.route-stop-name strong { overflow-wrap: anywhere; font-size: 13px; }
-.route-evidence { border: 1px solid #294557; padding: 8px; border-radius: 7px; }
-.route-evidence summary { cursor: pointer; color: #a8e7f7; }
+.route-stop-name small { color: light-dark(#075778, #a9c4d2); }
+.route-stop-name strong { overflow-wrap: anywhere; font-size: 14px; }
+.route-evidence { border: 1px solid light-dark(#c6d5e2, #294557); padding: 8px; border-radius: 7px; }
+.route-evidence summary { cursor: pointer; color: light-dark(#075778, #a8e7f7); }
+
+.route-exclusions summary { cursor: pointer; color: light-dark(#075778, #a8e7f7); }
+.route-exclusions ul { max-height: 15rem; overflow-y: auto; padding-left: 1.3rem; }
+.route-exclusions li { margin-top: 0.6rem; overflow-wrap: anywhere; }
+.route-exclusions li p { margin: 0.2rem 0; }
 .route-evidence label { display: block; margin-top: 8px; }
+
+.routing-operations {
+  border-top: 1px solid var(--line);
+  margin-top: 1rem;
+  padding-top: .8rem;
+  min-width: 0;
+}
+.routing-operations details { margin: .8rem 0; overflow-wrap: anywhere; }
+.operations-form { display: grid; gap: .65rem; margin: .7rem 0; }
+.operations-field { display: grid; gap: .25rem; min-width: 0; }
+.operations-field :is(input, select, textarea) { width: 100%; min-width: 0; }
+.operations-hint { font-size: .83rem; }

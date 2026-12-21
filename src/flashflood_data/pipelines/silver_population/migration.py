@@ -17,7 +17,7 @@ def migrate_regional_population_count(table: Table) -> None:
     if isinstance(count_type, LongType):
         return
     if not isinstance(count_type, DoubleType):
-        raise ValueError(f"Unexpected regional population count type: {count_type}")
+        raise TypeError(f"Unexpected regional population count type: {count_type}")
 
     with table.transaction() as transaction:
         snapshot = table.current_snapshot()

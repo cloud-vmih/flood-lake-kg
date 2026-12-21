@@ -7,8 +7,8 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("redis")
 
-from flashflood_data.serving.live.grid import map_window
 from flashflood_data.serving.impact.api import facilities_map, moisture_map
+from flashflood_data.serving.live.grid import map_window
 
 
 def sample(source, hour, value, cycle=None):
@@ -54,15 +54,15 @@ def test_facility_layer_pins_snapshot_and_includes_unassigned_infrastructure():
             and "facility_basin FOR VERSION AS OF 44" in sql
         )
         return [
-            dict(
-                name=None,
-                facility_type="healthcare",
-                facility_id="id",
-                basins=None,
-                geometry_json=json.dumps({"type": "Point", "coordinates": [104, 21]}),
-                lon=104,
-                lat=21,
-            )
+            {
+                "name": None,
+                "facility_type": "healthcare",
+                "facility_id": "id",
+                "basins": None,
+                "geometry_json": json.dumps({"type": "Point", "coordinates": [104, 21]}),
+                "lon": 104,
+                "lat": 21,
+            }
         ]
 
     repo = SimpleNamespace(

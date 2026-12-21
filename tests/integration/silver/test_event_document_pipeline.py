@@ -121,3 +121,56 @@ def test_admin_revision_selection_keeps_every_asset_in_the_approved_version(spar
         ("new-a", "A"),
         ("b", "B"),
     }
+
+
+def test_curated_evidence_on_spark(spark):
+    from pathlib import Path
+
+    from flashflood_data.pipelines.flood_events.config import load_mention_config
+    from flashflood_data.pipelines.flood_events.curation import reviewed_frame
+    from flashflood_data.shared.flood_review import Decision
+
+    config = load_mention_config(Path("config/pipelines/flood_events/mentions.yaml"))
+    entry = Decision(
+        mention_id="a" * 64,
+        document_id="b" * 64,
+        document_version="c" * 64,
+        evidence_text_hash="d" * 64,
+        action="approve",
+        reviewer="test",
+        start_time="2025-07-27T02:00:00+07:00",
+        event_type="flash_flood",
+        admin_id="sonla_admin_2025:1",
+    ).model_dump(mode="json")
+    docs = spark.createDataFrame(
+        [("b" * 64, "c" * 64)], "document_id string, document_version string"
+    )
+    admin = spark.createDataFrame(
+        [
+            (
+                "obj",
+                "sonla_admin_2025",
+                "1",
+                "passed",
+                '{"a03_ten":"Xã A"}',
+                b"geometry",
+                "EPSG:4326",
+            )
+        ],
+        "object_id string, source_id string, source_feature_id string, quality_status string, "
+        "source_fields_json string, geometry_wkb binary, crs string",
+    )
+    inventory = spark.createDataFrame(
+        [("obj", "sonla_admin_2025", "asset", "2025-07-01", "2026-01-01", "available")],
+        "object_id string, source_id string, asset_id string, source_version string, retrieved_at string, status string",
+    )
+    prior = spark.createDataFrame(
+        [("a" * 64, "b" * 64, "c" * 64, "d" * 64, "needs_review", "{}", None, None, None, None)],
+        "mention_id string, document_id string, document_version string, evidence_text_hash string, "
+        "review_status string, raw_facts_json string, geometry_wkb binary,start_time timestamp, end_time timestamp, time_precision string",
+    )
+    result = reviewed_frame(prior, docs, admin, inventory, {entry["mention_id"]: entry}, config)
+    [row] = result.selectExpr("*", "hour(start_time) as utc_hour").collect()
+    assert row.review_status == "accepted" and row.geometry_wkb == b"geometry"
+    assert row.utc_hour == 19 and row._evidence_valid
+    assert row.end_time is None and row.time_precision == "exact"

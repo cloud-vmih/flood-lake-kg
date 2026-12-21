@@ -1,6 +1,15 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 test.skip(!process.env.DASHBOARD_DATA_SMOKE, "Requires the local lakehouse and the published Sơn La replay");
+
+async function chooseRouteEndpoints(page: Page) {
+  for (const [side, name] of [["đi", "Xốp Cộp"], ["đến", "Bệnh viện Đa khoa khu vực Phù Yên"]]) {
+    await page.getByRole("button", { name: `Chọn điểm ${side} trên bản đồ` }).click({ timeout: 45_000 });
+    await page.getByRole("searchbox", { name: "Tìm lưu vực hoặc địa danh" }).fill(name);
+    await page.getByRole("button", { name, exact: true }).first().click();
+    await page.getByRole("button", { name: `Chọn trên bản đồ ${name}`, exact: true }).click();
+  }
+}
 
 test("reads the published Sơn La replay, graph, route and event in the browser", async ({ page, request }) => {
   test.setTimeout(240_000);
@@ -30,23 +39,18 @@ test("reads the published Sơn La replay, graph, route and event in the browser"
   expect(event.basins.length).toBeGreaterThan(0);
 
   await page.goto(`/?replay=${run}`);
-  await expect(page.getByText(/179 lưu vực · Đánh giá CURRENT 3 giờ/)).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByText(/179 lưu vực · Đánh giá 3 giờ/)).toBeVisible({ timeout: 45_000 });
   await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin);
   await expect(page.getByText("Ngưỡng và mốc tham chiếu")).toBeVisible({ timeout: 45_000 });
   await expect(page.locator(".replay-chart canvas").first()).toBeVisible();
   await page.getByRole("button", { name: "6 giờ", exact: true }).click();
-  await expect(page.getByText(/179 lưu vực · Đánh giá CURRENT 6 giờ/)).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByText(/179 lưu vực · Đánh giá 6 giờ/)).toBeVisible({ timeout: 45_000 });
   await page.getByRole("button", { name: "Phơi nhiễm và KG", exact: true }).click();
   await expect(page.locator(".impact-graph canvas").first()).toBeVisible({ timeout: 45_000 });
   await expect(page.getByRole("checkbox", { name: "Sông", exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "So sánh tuyến", exact: true }).click();
-  for (const [side, name] of [["đi", "Xốp Cộp"], ["đến", "Bệnh viện Đa khoa khu vực Phù Yên"]]) {
-    await page.getByRole("button", { name: `Chọn điểm ${side} trên bản đồ` }).click({ timeout: 45_000 });
-    await page.getByRole("searchbox", { name: "Tìm lưu vực hoặc địa danh" }).fill(name);
-    await page.getByRole("button", { name, exact: true }).first().click();
-    await page.getByRole("button", { name: `Chọn trên bản đồ ${name}`, exact: true }).click();
-  }
+  await chooseRouteEndpoints(page);
   await page.getByRole("button", { name: "Tìm tuyến", exact: true }).click();
   await expect(page.getByText("Tuyến ngắn nhất để đối chứng")).toBeVisible({ timeout: 115_000 });
   await expect(page.getByText("Tuyến chính", { exact: true })).toBeVisible();
@@ -60,4 +64,106 @@ test("reads the published Sơn La replay, graph, route and event in the browser"
   await page.getByRole("button", { name: "Trực tiếp", exact: true }).click();
   await page.getByRole("button", { name: "Bản đồ và lưu vực", exact: true }).click();
   await expect(page.getByRole("region", { name: "Timeline phát lại" })).toHaveCount(0);
+});
+
+test("checks all twelve published hours, priority filters, terrain and routing roles", async ({ page, request }, info) => {
+  test.setTimeout(420_000);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const run = "replay-0d82cdeae035dbc438c81695d1b797f42e5bc1b6f3c819bd2c98ed6c710d9c99";
+  const basin = "4121025390";
+  const response = await request.get(`/api/v1/replays/${run}/slots`);
+  expect(response.ok()).toBeTruthy();
+  const { slots } = await response.json() as { slots: Array<{
+    slot_time: string; release_refs: { release_id: string; target_time: string; product_view: string }[];
+  }> };
+  expect(slots).toHaveLength(12);
+  const expected = slots.map(slot => slot.release_refs.find(ref => ref.product_view === "CURRENT")!);
+  expect(expected.every(Boolean)).toBeTruthy();
+  const observed = new Set<string>();
+  function referenceKey(ref: { release_id: string; target_time: string }) {
+    return `${ref.release_id}/${Date.parse(ref.target_time)}`;
+  }
+  page.on("response", async res => {
+    const path = new URL(res.url()).pathname;
+    const kind = path.endsWith("/map/layers/basins") ? "map"
+      : path.endsWith(`/impact/basins/${basin}`) ? "detail"
+        : path.endsWith("/routing/release-compare") ? "route" : "";
+    if (!kind || !res.ok() || res.request().redirectedFrom()) return;
+    const ref = await res.json().catch(() => null);
+    if (ref?.release_id && ref?.target_time) observed.add(`${kind}/${referenceKey(ref)}`);
+  });
+  await page.goto(`/?replay=${run}`);
+  const timeline = page.getByRole("region", { name: "Timeline phát lại" });
+  const tick = (i: number) => timeline.getByRole("button", { name: /^Tới/ }).nth(i);
+  const selector = page.getByRole("combobox", { name: "Chọn lưu vực" });
+  const detail = page.getByRole("complementary", { name: "Chi tiết lưu vực" });
+  const clock = new Intl.DateTimeFormat("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", timeStyle: "short" });
+  await expect(timeline.getByRole("button", { name: /^Tới/ })).toHaveCount(12);
+  await selector.selectOption(basin, { timeout: 45_000 });
+  await expect(detail.locator(".basin-stamp")).toContainText("19:00", { timeout: 45_000 });
+  const rendered = await page.evaluateHandle(() => {
+    const seen = new Set<string>();
+    const read = () => {
+      const stamp = document.querySelector(".basin-stamp")?.textContent?.trim().slice(0, 5);
+      if (stamp) seen.add(stamp);
+    };
+    read();
+    const observer = new MutationObserver(read);
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    return { seen, observer };
+  });
+  async function checkSlot(index: number) {
+    const key = referenceKey(expected[index]);
+    await expect.poll(() => observed.has(`map/${key}`) && observed.has(`detail/${key}`), { timeout: 45_000 }).toBeTruthy();
+    await expect(selector).toHaveValue(basin);
+    await expect(detail.locator(".basin-stamp")).toContainText(clock.format(new Date(slots[index].slot_time)), { timeout: 45_000 });
+  }
+  await timeline.getByRole("combobox", { name: "Tốc độ phát" }).selectOption("1000");
+  await timeline.getByRole("button", { name: "Phát", exact: true }).click();
+  await checkSlot(11);
+  await expect(tick(11)).toHaveAttribute("aria-pressed", "true");
+  expect(await rendered.evaluate(({ seen, observer }) => { observer.disconnect(); return [...seen]; }))
+    .toEqual(slots.map(slot => clock.format(new Date(slot.slot_time))));
+  expect(expected.every(ref => observed.has(`map/${referenceKey(ref)}`) && observed.has(`detail/${referenceKey(ref)}`))).toBeTruthy();
+  for (const index of [0, 6, 10, 8]) await tick(index).click();
+  await checkSlot(8);
+
+  const legend = page.locator(".legend");
+  const kpi = page.getByRole("region", { name: "Lọc theo mức ưu tiên" });
+  await expect(kpi.getByRole("button", { name: /Tổng lưu vực\s*179/ })).toBeVisible();
+  for (const [label, count] of [["Ưu tiên rà soát", 78], ["Theo dõi", 17], ["Không gắn cờ", 78], ["Thiếu dữ liệu", 6]] as const) {
+    const name = new RegExp(`${label}\\s*${count}`);
+    await kpi.getByRole("button", { name }).click();
+    await expect(page.locator(".rank-list").getByRole("button")).toHaveCount(count);
+    await expect(legend).toContainText(name);
+  }
+  await kpi.getByRole("button", { name: /Tổng lưu vực/ }).click();
+  await page.getByRole("button", { name: "Độ cao", exact: true }).click();
+  await page.getByLabel("Hiển thị bản đồ").click();
+  const overlay = page.getByRole("checkbox", { name: "Địa hình + nguy cơ" });
+  await overlay.check();
+  await tick(5).click();
+  await expect(overlay).toBeChecked({ timeout: 45_000 });
+  await expect(legend).toContainText("Ưu tiên rà soát");
+  await expect(legend).toContainText("Độ cao (m)");
+  await tick(8).click();
+  await expect(overlay).toBeChecked({ timeout: 45_000 });
+  await page.screenshot({ path: info.outputPath("monitoring-role.png") });
+
+  await page.getByRole("button", { name: "Cài đặt tài khoản" }).click();
+  await page.getByRole("button", { name: "Cán bộ điều phối" }).click();
+  await page.getByRole("button", { name: "Điều phối di chuyển" }).click();
+  await expect(tick(8)).toHaveAttribute("aria-pressed", "true");
+  await chooseRouteEndpoints(page);
+  await page.getByLabel("Cách chọn tuyến").selectOption("strict");
+  await page.getByRole("button", { name: "Tìm tuyến", exact: true }).click();
+  await expect.poll(() => observed.has(`route/${referenceKey(expected[8])}`), { timeout: 115_000 }).toBeTruthy();
+  await page.getByText(/Lý do loại đoạn trên tuyến đối chứng/).click({ timeout: 45_000 });
+  await expect(page.locator(".route-exclusions li").first()).toContainText(/Lưu vực|Thiếu dữ liệu|chính sách/);
+  await page.screenshot({ path: info.outputPath("routing-role.png") });
+
+  await tick(5).click();
+  await expect(page.getByRole("heading", { name: "Định tuyến", exact: true })).toBeVisible();
+  await expect.poll(() => observed.has(`route/${referenceKey(expected[5])}`), { timeout: 115_000 }).toBeTruthy();
+  await expect(tick(5)).toHaveAttribute("aria-pressed", "true");
 });

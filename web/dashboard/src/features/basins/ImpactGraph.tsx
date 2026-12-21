@@ -3,36 +3,25 @@ import { Expand, Maximize2, Minus, Plus, X } from "lucide-react";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { SimulationNotice } from "./useSimulation";
-import { assertTarget, get, type BasinExplanation, type ReleaseTarget } from "../../api/client";
-
-type Rows = BasinExplanation["graph"]["rows"];
-const kinds: Record<string, string> = {
-  BasinNode: "Lưu vực",
-  RiverReachNode: "Đoạn sông",
-  FacilityNode: "Công trình",
-  RoadEdgeNode: "Đoạn đường",
-  CrossingNode: "Điểm giao đường – sông",
-  FloodEventNode: "Sự kiện lũ",
-};
-const colors: Record<string, string> = {
-  BasinNode: "#47bffc",
-  RiverReachNode: "#80a6ff",
-  FacilityNode: "#ffcb77",
-  RoadEdgeNode: "#cd9eff",
-  CrossingNode: "#f4b888",
-  FloodEventNode: "#ff9191",
-};
-const relations: Record<string, string> = {
-  FLOWS_TO: "Chảy về",
-  INTERSECTS: "Giao lưu vực",
-  LOCATED_IN: "Nằm trong lưu vực",
-  AFFECTS: "Liên quan phạm vi đã xác minh",
-  ON_ROAD: "Nằm trên đường",
-  CROSSES: "Giao với đoạn sông",
-  EVENT_LOCATION_REF: "Địa điểm tham chiếu",
+import { assertTarget, get, isPreview, readPreview, type BasinExplanation, type BasinGeometry, type ReleaseTarget } from "../../api/client";
+import { basinPriority, levels } from "./priority";
+import {
+  networkNodes, nodeKinds, nodeTitle, predicates, type GraphRows as Rows,
+  type GraphLocations, type GraphNode, type VisibleNetwork,
+} from "./impactNetwork";
+type LinkedGraph = BasinExplanation["graph"] & { truncated?: boolean };
+type LinkResult = ReleaseTarget & { graph: LinkedGraph; locations?: GraphLocations };
+type Branch = LinkedGraph & { locations?: GraphLocations; nextOffset: number };
+const linkActions: Record<string, string> = {
+  RoadEdgeNode: "Xem điểm giao", CrossingNode: "Xem đoạn sông",
+  BasinNode: "Mở nhánh lưu vực", RiverReachNode: "Mở nhánh sông",
+  FacilityNode: "Mở nhánh công trình", SettlementNode: "Mở nhánh dân cư",
+  AccessPointNode: "Mở nhánh tiếp cận", FloodEventNode: "Mở nhánh sự kiện",
 };
 
-function GraphCanvas({ rows, selected, choose }: { rows: Rows; selected?: string; choose: (id: string) => void }) {
+function GraphCanvas({ rows, priority, selected, choose }: {
+  rows: Rows; priority: Map<string, keyof typeof levels>; selected?: string; choose: (id: string) => void;
+}) {
   const root = useRef<HTMLDivElement>(null);
   const instance = useRef<cytoscape.Core | null>(null);
   const select = useRef(choose);
@@ -40,31 +29,33 @@ function GraphCanvas({ rows, selected, choose }: { rows: Rows; selected?: string
   useEffect(() => {
     if (!root.current || !rows.length) return;
     const center = rows[0].root;
-    const nodes = new Map(rows.map(({ node }) => [node.id, node]));
-    for (const { root: parent } of rows) {
-      if (!nodes.has(parent.id)) nodes.set(parent.id, {
-        ...parent, label: parent.key, kind: parent.kind ?? "BasinNode",
-      });
-    }
+    const nodes = networkNodes(rows);
     const edges = new Map(rows.flatMap((row) => row.edges.map((edge) => [edge.id, edge] as const)));
     const graph = cytoscape({
       container: root.current,
       maxZoom: 3,
       minZoom: 0.05,
       elements: [
-        ...Array.from(nodes.values(), (node) => ({
-          data: { ...node, color: colors[node.kind] ?? "#8da6bf" },
-          classes: node.id === center.id ? "focus" : "",
-        })),
+        ...Array.from(nodes.values(), (node) => {
+          const level = node.kind === "BasinNode" ? priority.get(node.key) : undefined;
+          return {
+            data: { ...node, label: nodeTitle(node), color: nodeKinds[node.kind]?.color ?? "#8da6bf",
+              priorityColor: level ? levels[level].color : "#eefaff" },
+            classes: [node.id === center.id ? "focus" : "", level ? "has-priority" : ""].join(" "),
+          };
+        }),
         ...Array.from(edges.values())
           .filter((edge) => nodes.has(edge.source) && nodes.has(edge.target))
-          .map((data) => ({ data })),
+          .map((edge) => ({
+            data: { ...edge, caption: predicates[edge.label] ?? edge.label },
+            classes: edge.label === "FLOWS_TO" || edge.label === "RIVER_FLOWS_TO" ? "flow" : "",
+          })),
       ],
       layout: {
         name: "concentric",
         animate: false,
         padding: 20,
-        minNodeSpacing: 42,
+        minNodeSpacing: 72,
         concentric: (node) =>
           node.id() === center.id ? 3 : 2 - (rows.find((r) => r.node.id === node.id())?.depth ?? 1),
         levelWidth: () => 1,
@@ -74,31 +65,36 @@ function GraphCanvas({ rows, selected, choose }: { rows: Rows; selected?: string
           selector: "node",
           style: {
             label: "data(label)",
-            width: 13,
-            height: 13,
+            width: 22,
+            height: 22,
             "background-color": "data(color)",
             color: "#ecf6ff",
-            "font-size": 10,
+            "font-size": 13,
             "text-outline-color": "#0a1727",
             "text-outline-width": 2,
             "text-wrap": "ellipsis",
-            "text-max-width": "76px",
-            "text-margin-y": -4,
+            "text-max-width": "135px",
+            "text-margin-y": -7,
           },
         },
-        { selector: "node.focus", style: { "background-color": "#65e3bf", width: 22, height: 22 } },
-        { selector: "node.active", style: { "border-width": 3, "border-color": "#fff" } },
+        { selector: "node.focus", style: { "border-width": 3, "border-color": "#eefaff", width: 34, height: 34 } },
+        { selector: "node.has-priority", style: { "border-width": 4, "border-color": "data(priorityColor)" } },
+        { selector: "node.active", style: { "underlay-color": "#f4fcff", "underlay-opacity": 0.4, "underlay-padding": 6 } },
         {
           selector: "edge",
           style: {
-            width: 1.3,
-            "line-color": "#536e8a",
-            "target-arrow-color": "#8ca7c4",
+            width: 2.2,
+            "line-color": "#718aa8",
+            "target-arrow-color": "#a5bfd9",
             "target-arrow-shape": "triangle",
             "curve-style": "bezier",
           },
         },
-        { selector: "edge.active", style: { width: 2.5, "line-color": "#42c6fc" } },
+        { selector: "edge.flow", style: { width: 3, "line-color": "#60d9b7", "target-arrow-color": "#60d9b7" } },
+        { selector: "edge.active, edge.flow", style: {
+          label: "data(caption)", color: "#e6f4ff", "font-size": 11,
+          "text-background-color": "#122338", "text-background-opacity": 0.95, "text-background-padding": "3px",
+        } },
       ],
     });
     instance.current = graph;
@@ -110,7 +106,7 @@ function GraphCanvas({ rows, selected, choose }: { rows: Rows; selected?: string
       observer.disconnect();
       graph.destroy();
     };
-  }, [rows]);
+  }, [rows, priority]);
 
   useEffect(() => {
     const graph = instance.current;
@@ -120,7 +116,6 @@ function GraphCanvas({ rows, selected, choose }: { rows: Rows; selected?: string
       const node = graph.getElementById(selected);
       node.addClass("active");
       node.connectedEdges().addClass("active");
-      graph.fit(node.closedNeighborhood(), 32);
     }
   }, [rows, selected]);
 
@@ -156,19 +151,28 @@ export default function ImpactGraph({
   graphVersion,
   onSelect,
   onFocus,
+  locations: initialLocations,
+  onNetwork,
+  mapSelection,
+  basinGeometry,
 }: {
   rows: Rows;
   target?: ReleaseTarget;
   graphVersion: string;
   onSelect: (basin: string) => void;
   onFocus?: (key?: string) => void;
+  locations?: GraphLocations;
+  onNetwork?: (network: VisibleNetwork) => void;
+  mapSelection?: { id: string };
+  basinGeometry?: BasinGeometry | null;
 }) {
   const notice = useContext(SimulationNotice);
   const dialog = useRef<HTMLDialogElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [kind, setKind] = useState("");
+  const [relation, setRelation] = useState("");
   const [selected, setSelected] = useState<string>();
-  const [links, setLinks] = useState<Record<string, BasinExplanation["graph"] & { truncated?: boolean }>>({});
+  const [links, setLinks] = useState<Record<string, Branch>>({});
   const [loading, setLoading] = useState<ReadonlySet<string>>(() => new Set());
   const requests = useRef(new Map<string, AbortController>());
   useEffect(() => {
@@ -178,38 +182,51 @@ export default function ImpactGraph({
     };
   }, []);
   const rows = useMemo(() => {
-    const combined = initialRows.flatMap((row) => {
-      const children = links[row.node.id]?.rows ?? [];
-      return [
-        row,
-        ...children.flatMap((child) => [
-          { ...child, depth: row.depth + 1 },
-          ...(links[child.node.id]?.rows ?? []).map((leaf) => ({ ...leaf, depth: row.depth + 2 })),
-        ]),
-      ];
-    });
-    const uniqueRows = new Map<string, Rows[number]>();
-    for (const row of combined) {
-      uniqueRows.set(JSON.stringify([row.node.id, row.edges.map((edge) => edge.id)]), row);
+    const combined = [...initialRows];
+    const depths = new Map(initialRows.flatMap(row => [[row.root.id, 0], [row.node.id, row.depth]] as const));
+    const queue = [...depths.keys()];
+    for (let index = 0; index < queue.length; index++) {
+      const parent = queue[index];
+      for (const row of links[parent]?.rows ?? []) {
+        const depth = (depths.get(parent) ?? 0) + 1;
+        combined.push({ ...row, depth });
+        if (!depths.has(row.node.id)) {
+          depths.set(row.node.id, depth);
+          queue.push(row.node.id);
+        }
+      }
     }
-    return [...uniqueRows.values()];
+    return combined;
   }, [initialRows, links]);
-  async function openLinks(node: Rows[number]["node"]) {
+  async function openLinks(node: GraphNode, offset = 0) {
     if (!target || requests.current.has(node.id)) return;
     const controller = new AbortController();
     requests.current.set(node.id, controller);
     setLoading((current) => new Set([...current, node.id]));
+    choose(node.id);
     try {
-      const result = await get<ReleaseTarget & { graph: BasinExplanation["graph"] & { truncated?: boolean } }>(
-        "impact/graph/links", {
-          release_id: target.release_id, target_time: target.target_time, node_kind: node.kind, node_id: node.id,
-        }, controller.signal, target.simulation_id);
+      const subject = { node_kind: node.kind, node_id: node.id };
+      const result = isPreview(target)
+        ? await readPreview<LinkResult>(target, { action: "graph-links", ...subject, offset }, controller.signal)
+        : await get<LinkResult>("impact/graph/links", {
+            release_id: target.release_id, target_time: target.target_time, ...subject, offset: String(offset),
+          }, controller.signal, target.simulation_id);
       assertTarget(target, result);
       if (result.graph.graph_version !== graphVersion) throw new Error("Phiên bản đồ thị đã đổi.");
-      if (!controller.signal.aborted) setLinks(current => ({ ...current, [node.id]: result.graph }));
+      if (!controller.signal.aborted) setLinks(current => {
+        const prior = offset ? current[node.id] : undefined;
+        return { ...current, [node.id]: {
+          ...result.graph,
+          rows: [...(prior?.rows ?? []), ...result.graph.rows],
+          nextOffset: offset + result.graph.rows.length,
+          locations: { type: "FeatureCollection",
+            features: [...(prior?.locations?.features ?? []), ...(result.locations?.features ?? [])] },
+        } };
+      });
     } catch {
       if (!controller.signal.aborted) setLinks(current => ({
-        ...current, [node.id]: { status: "UNAVAILABLE", graph_version: graphVersion, rows: [] },
+        ...current, [node.id]: { ...(current[node.id] ?? { graph_version: graphVersion, rows: [], nextOffset: 0 }),
+          status: "UNAVAILABLE" },
       }));
     } finally {
       requests.current.delete(node.id);
@@ -230,16 +247,69 @@ export default function ImpactGraph({
     });
   }
 
-  const filtered = useMemo(() => (kind ? rows.filter((row) => row.node.kind === kind) : rows), [kind, rows]);
+  const relationTypes = [...new Set(rows.flatMap(({ edges }) => edges.map(({ label }) => label)))].sort();
+  const activeRelation = relationTypes.includes(relation) ? relation : "";
+  const filtered = useMemo(() => {
+    const byKind = kind ? rows.filter((row) => row.node.kind === kind) : rows;
+    if (!activeRelation) return byKind;
+    return byKind.flatMap(row => {
+      const edges = row.edges.filter(edge => edge.label === activeRelation);
+      return edges.length ? [{ ...row, edges }] : [];
+    });
+  }, [kind, activeRelation, rows]);
+  const nodes = useMemo(() => networkNodes(rows), [rows]);
+  const titleFor = (id: string) => {
+    const node = nodes.get(id);
+    return node ? nodeTitle(node) : id;
+  };
+  const priority = useMemo(() => new Map(basinGeometry?.features.map(({ properties }) =>
+    [properties.basin_id, basinPriority(properties)])), [basinGeometry]);
+  const locations = useMemo<GraphLocations>(() => ({
+    type: "FeatureCollection",
+    features: [...(initialLocations?.features ?? []),
+      ...Object.values(links).flatMap(link => link.locations?.features ?? [])],
+  }), [initialLocations, links]);
+  useEffect(() => onNetwork?.({ rows: filtered, locations, focusId: selected ?? initialRows[0]?.root.id }),
+    [onNetwork, filtered, locations, selected, initialRows]);
+
+  const directory = new Map<string, Rows[number]>();
+  for (const row of filtered) {
+    const prior = directory.get(row.node.id);
+    if (prior) {
+      const edges = new Map([...prior.edges, ...row.edges].map(edge => [edge.id, edge]));
+      directory.set(row.node.id, { ...prior, edges: [...edges.values()] });
+    } else directory.set(row.node.id, row);
+  }
+  const root = initialRows[0]?.root;
+  const origin = root && nodes.get(root.id);
+  if (root && origin && !kind && !activeRelation && !directory.has(origin.id)) {
+    directory.set(origin.id, { root, node: origin, depth: 0, edges: [] });
+  }
+  const edgeCount = new Set(filtered.flatMap(row => row.edges.map(edge => edge.id))).size;
+  const visibleKinds = [...new Set([...networkNodes(filtered).values()].map(node => node.kind))];
   function choose(id?: string) {
-    const node = rows.find((row) => row.node.id === id)?.node;
+    const node = id ? nodes.get(id) : undefined;
     setSelected(node?.id);
     onFocus?.(node?.key);
-    if (node?.kind === "BasinNode") {
-      dialog.current?.close();
-      onSelect(node.key);
+  }
+  function browse(id: string) {
+    choose(id);
+    const node = nodes.get(id);
+    if (node && Object.hasOwn(linkActions, node.kind) && links[id]?.status !== "OK") {
+      setKind("");
+      setRelation("");
+      void openLinks(node);
     }
   }
+  const browseNode = useRef(browse);
+  browseNode.current = browse;
+  useEffect(() => {
+    if (mapSelection) browseNode.current(mapSelection.id);
+  }, [mapSelection]);
+
+  const graph = filtered.length > 0
+    ? <GraphCanvas rows={filtered} priority={priority} selected={selected} choose={browse} />
+    : <p role="status">Không có quan hệ khớp bộ lọc.</p>;
   const content = (
     <div className="graph-content">
       <div className="graph-toolbar">
@@ -251,12 +321,19 @@ export default function ImpactGraph({
             choose();
           }}
         >
-          <option value="">Tất cả ({rows.length})</option>
-          {[...new Set(rows.map((row) => row.node.kind))].map((type) => (
+          <option value="">Tất cả ({nodes.size})</option>
+          {[...new Set([...nodes.values()].map(node => node.kind))].map((type) => (
             <option key={type} value={type}>
-              {kinds[type] ?? type} ({rows.filter((row) => row.node.kind === type).length})
+              {nodeKinds[type]?.label ?? type}
             </option>
           ))}
+        </select>
+        <select aria-label="Loại quan hệ" value={activeRelation} onChange={(event) => {
+          setRelation(event.target.value);
+          choose();
+        }}>
+          <option value="">Mọi quan hệ</option>
+          {relationTypes.map(type => <option key={type} value={type}>{predicates[type] ?? type}</option>)}
         </select>
         {expanded ? (
           <button onClick={() => dialog.current?.close()}>
@@ -274,39 +351,57 @@ export default function ImpactGraph({
           </button>
         )}
       </div>
-      <GraphCanvas rows={filtered} selected={selected} choose={choose} />
+      {graph}
       <div className="graph-directory">
-        <p>Chọn nút để xem bằng chứng. Mũi tên biểu thị chiều quan hệ.</p>
+        <p className="graph-summary"><strong>{networkNodes(filtered).size} nút · {edgeCount} quan hệ</strong>
+          {origin && <> · Gốc {nodeTitle(origin)}</>}</p>
+        <div className="graph-legend" aria-label="Loại nút trong đồ thị">
+          {visibleKinds.map(type => <span key={type}>
+            <i style={{ background: nodeKinds[type]?.color }} />{nodeKinds[type]?.label ?? type}
+          </span>)}
+        </div>
+        <p>Bấm nút để nối thêm nhánh. Mũi tên xanh lá chỉ chiều dòng chảy. Viền lưu vực theo mức ưu tiên của mốc đang xem.</p>
         <ul className="graph-relations">
-          {filtered.map(({ node, edges, depth }) => (
-            <li key={node.id + edges.map((edge) => edge.id).join()}>
+          {[...directory.values()].map(({ node, edges, depth }) => {
+            const level = node.kind === "BasinNode" ? priority.get(node.key) : undefined;
+            return (
+            <li key={node.id}>
               <button aria-pressed={selected === node.id} onClick={() => choose(node.id)}>
-                <span style={{ color: colors[node.kind] }}>{kinds[node.kind] ?? node.kind}</span>
-                <strong>{node.label}</strong>
+                <span style={{ color: nodeKinds[node.kind]?.color }}>{nodeKinds[node.kind]?.label ?? node.kind}</span>
+                <strong title={node.key}>{nodeTitle(node)}</strong>
+                {level && <span>{levels[level].label}</span>}
                 <span>
-                  {edges.map((edge) => relations[edge.label] ?? edge.label).join(" → ")}
+                  {[...new Set(edges.map((edge) => predicates[edge.label] ?? edge.label))].join(" · ")}
                   {depth > 1 && " · " + depth + " bước"}
                 </span>
               </button>
-              {selected === node.id && target && !target.release_id.startsWith("preview-")
-                && (node.kind === "RoadEdgeNode" || node.kind === "CrossingNode") && (
+              {target && Object.hasOwn(linkActions, node.kind) && (
                 <>
                   {links[node.id]?.status === "OK"
-                    ? <button onClick={() => closeLinks(node.id)}>Thu gọn liên kết</button>
-                    : <button disabled={loading.has(node.id)} onClick={() => void openLinks(node)}>
-                        {loading.has(node.id) ? "Đang tải liên kết…" : "Xem liên kết"}
+                    ? <button className="graph-link-action" onClick={() => closeLinks(node.id)}>Thu gọn liên kết</button>
+                    : <button className="graph-link-action" disabled={loading.has(node.id)}
+                        onClick={() => { setKind(""); setRelation(""); void openLinks(node); }}>
+                        {loading.has(node.id) ? "Đang tải liên kết…" : linkActions[node.kind]}
                       </button>}
                   {links[node.id]?.status === "UNAVAILABLE" && <small>Chưa đọc được liên kết. Có thể thử lại.</small>}
                   {links[node.id]?.status === "OK" && !links[node.id].rows.length && <small>Không có liên kết trong phiên bản này.</small>}
-                  {links[node.id]?.truncated && <small>Đang hiện tối đa 80 liên kết.</small>}
+                  {links[node.id]?.truncated && <button className="graph-link-action" disabled={loading.has(node.id)}
+                    onClick={() => void openLinks(node, links[node.id].nextOffset)}>Tải thêm quan hệ</button>}
                 </>
               )}
-              {selected === node.id &&
-                edges.map(
-                  (edge) => edge.evidence_id && <small key={edge.id}>Bằng chứng {edge.evidence_id}</small>,
-                )}
+              {selected === node.id && <>
+                {node.kind === "BasinNode" && node.id !== origin?.id && <button className="graph-link-action"
+                  onClick={() => { dialog.current?.close(); onSelect(node.key); }}>Đặt làm lưu vực gốc</button>}
+                {edges.map(edge => <small key={edge.id}>
+                  {titleFor(edge.source)} →{" "}
+                  {predicates[edge.label] ?? edge.label} →{" "}
+                  {titleFor(edge.target)}
+                  {edge.evidence_id && <> · Bằng chứng {edge.evidence_id}</>}
+                </small>)}
+              </>}
             </li>
-          ))}
+            );
+          })}
         </ul>
       </div>
     </div>

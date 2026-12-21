@@ -9,6 +9,7 @@ import {
   type ReleaseTarget,
 } from "../../api/client";
 import { basinPriority, levels } from "./priority";
+import { themeTextColor } from "../../state/theme";
 
 import "./analysis.css";
 
@@ -24,7 +25,7 @@ const sources: Record<string, string> = {
 const signals = [
   ["rainfall", "Mưa"],
   ["excess_rainfall", "Mưa dư"],
-  ["runoff", "Runoff"],
+  ["runoff", "Dòng chảy mặt"],
 ] as const;
 
 function measurement(value: number | null | undefined, unit = ""): string {
@@ -40,6 +41,12 @@ const reasons: Record<string, string> = {
   POLICY_A_INPUT_INCOMPLETE: "Chưa đủ hai tín hiệu để đối chiếu ngưỡng.",
   STORM_WARMUP_UNCONFIRMED: "Chưa xác nhận được thời điểm bắt đầu đợt mưa.",
   PDIR_NOW_FALLBACK: "Dùng mưa PDIR-Now dự phòng.",
+};
+const exposureStatus: Record<string, string> = {
+  POTENTIAL_EXPOSURE: "Có tín hiệu phơi nhiễm tiềm năng.",
+  VERIFIED_FOOTPRINT_EXPOSURE: "Có đối tượng giao với phạm vi sự kiện đã xác minh.",
+  REVIEW_DOWNSTREAM: "Cần rà soát do có tín hiệu ở thượng nguồn.",
+  NOT_FLAGGED: "Chưa gắn cờ phơi nhiễm tại mốc này.",
 };
 const clock = new Intl.DateTimeFormat("vi-VN", {
   timeZone: "Asia/Ho_Chi_Minh",
@@ -91,7 +98,7 @@ function Signals({ row }: { row: Assessment }) {
             <span>
               {i ? "Ngưỡng" : "Mốc P99"} {measurement(reference, "mm")}
             </span>
-            {ratio != null && value != null && <span style={{ color }}>{measurement(ratio, "×")}</span>}
+            {ratio != null && value != null && <span style={{ color: themeTextColor(color) }}>{measurement(ratio, "×")}</span>}
           </div>
         </div>
       ))}
@@ -127,23 +134,9 @@ function WeatherEvidence({ assessment }: { assessment: Assessment }) {
   );
 }
 
-export function BasinPanel({
-  basin,
-  target,
-  mode,
-  hours,
-  setHours,
-  properties,
-}: {
-  basin: string;
-  target: ReleaseTarget | null;
-  mode: "operational" | "retrospective";
-  hours: number;
-  setHours: (hours: number) => void;
-  properties?: BasinProperties;
-}) {
-  const releaseId = target?.release_id;
-  const timestamp = target?.target_time;
+export function useBasinDetail(target: ReleaseTarget | null, basin: string, active: boolean) {
+  const releaseId = active ? target?.release_id : undefined;
+  const timestamp = active ? target?.target_time : undefined;
   const key = JSON.stringify([releaseId, timestamp, basin]);
   const [result, setResult] = useState<{ key: string; detail?: BasinDetail; error?: string } | null>(null);
   useEffect(() => {
@@ -160,9 +153,22 @@ export function BasinPanel({
       });
     return () => controller.abort();
   }, [key, basin, releaseId, timestamp]);
-
   const current = result?.key === key ? result : null;
-  const detail = current?.detail;
+  return { detail: current?.detail, error: current?.error, loading: Boolean(releaseId && basin && !current) };
+}
+
+export function BasinPanel({
+  basin, target, mode, hours, setHours, properties, details,
+}: {
+  basin: string;
+  target: ReleaseTarget | null;
+  mode: "operational" | "retrospective";
+  hours: number;
+  setHours: (hours: number) => void;
+  properties?: BasinProperties;
+  details: ReturnType<typeof useBasinDetail>;
+}) {
+  const { detail, loading, error } = details;
   const assessment = detail?.assessments.find((row) => row.window_hours === hours);
   const impact = detail?.impact;
   return (
@@ -187,14 +193,14 @@ export function BasinPanel({
           Mốc này chưa có đánh giá đã công bố.
         </p>
       )}
-      {basin && target && !current && (
+      {loading && (
         <p className="muted" role="status">
           Đang tải số liệu lưu vực…
         </p>
       )}
-      {current?.error && (
+      {error && (
         <p className="error" role="alert">
-          {current.error}
+          {error}
         </p>
       )}
       {detail && (
@@ -216,15 +222,14 @@ export function BasinPanel({
           {assessment ? (
             <>
               <div className="basin-priority">
-                <strong style={{ color: levels[basinPriority(assessment)].color }}>
+                <strong style={{ color: themeTextColor(levels[basinPriority(assessment)].color) }}>
                   {levels[basinPriority(assessment)].label}
                 </strong>
                 {assessment.priority_rank != null && <span>Hạng {assessment.priority_rank}</span>}
               </div>
               {assessment.data_status === "PARTIAL" && (
                 <p className="basin-note">
-                  {assessment.priority_level === "NOT_FLAGGED" ? "Không gắn cờ · " : ""}Chỉ có một phần dữ liệu
-                  (PARTIAL).
+                  Chỉ có một phần dữ liệu (PARTIAL).
                 </p>
               )}
               <Signals row={assessment} />
@@ -279,18 +284,14 @@ export function BasinPanel({
             </>
           ) : (
             <p className="muted" role="status">
-              Release này chưa có đánh giá {hours} giờ.
+              Bản công bố này chưa có đánh giá {hours} giờ.
             </p>
           )}
           {impact && (
             <details>
               <summary>Tác động tiềm năng</summary>
               <p className="muted">
-                {impact.impact_status === "POTENTIAL_EXPOSURE"
-                  ? "Có tín hiệu phơi nhiễm."
-                  : impact.impact_status === "NOT_FLAGGED"
-                    ? "Chưa gắn cờ phơi nhiễm tại mốc này."
-                    : "Chưa đủ dữ liệu để xác định phơi nhiễm."}
+                {exposureStatus[impact.impact_status] ?? "Chưa đủ dữ liệu để xác định phơi nhiễm."}
               </p>
               <dl className="measurements">
                 <div>

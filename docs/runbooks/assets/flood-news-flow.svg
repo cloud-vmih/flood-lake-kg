@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1190" viewBox="0 0 1120 1190" role="img" aria-labelledby="title desc" lang="vi">
+  <title id="title">Từ bài báo đến hồ sơ lũ Sơn La</title>
+  <desc id="desc">Tin mới và tin lịch sử vào kho cục bộ. Bài đạt bộ lọc và còn thiếu được nạp vào Raw và Bronze. Silver trích bằng chứng theo quy tắc. Người duyệt lưu quyết định trên dashboard. Lượt Silver sau chỉ hợp nhất bằng chứng được chấp nhận. Danh mục sự kiện, đồ thị tri thức và phát lại lịch sử sử dụng hồ sơ theo những điều kiện riêng.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#46637b"/></marker>
+    <style>
+      text {font-family:"Noto Sans","Segoe UI",Arial,sans-serif;fill:#17334a;font-size:17px;text-anchor:middle}
+      .title {font-size:32px;font-weight:750;text-anchor:start}
+      .label {font-size:14px;font-weight:750;letter-spacing:1.3px;fill:#1e617f;text-anchor:start}
+      .head {font-size:20px;font-weight:700}
+      .sub {fill:#40596c;font-size:16px}
+      .code {font-family:"Liberation Mono",Consolas,monospace;font-size:16px;fill:#285b79}
+      .box {fill:white;stroke:#bdd0dc;stroke-width:1.6}
+      .auto {fill:#e5f2ff;stroke:#82b5dd;stroke-width:1.6}
+      .pause {fill:#fff2d7;stroke:#deb060;stroke-width:1.8}
+      .result {fill:#e2f5ee;stroke:#73b9a0;stroke-width:1.6}
+      .stop {fill:#f0f3f6;stroke:#c5ced9;stroke-width:1.5}
+      .link,.branch {fill:none;stroke:#46637b;stroke-width:2.2;stroke-linejoin:round;marker-end:url(#arrow)}
+      .branch {stroke-dasharray:6 4}
+      .pill {font-size:15px;font-weight:700;fill:#14654f}
+    </style>
+  </defs>
+  <rect width="1120" height="1190" fill="#f8fbfd" rx="20"/>
+  <text class="label" x="32" y="35">FLOODLAKEKG  /  SƠN LA</text>
+  <text class="title" x="32" y="78">Từ bài báo đến hồ sơ lũ</text>
+  <g transform="translate(636 48)">
+    <rect width="16" height="16" rx="4" class="auto"/><text class="sub" x="62" y="14">Tự động</text>
+    <rect x="116" width="16" height="16" rx="4" class="pause"/><text class="sub" x="194" y="14">Người duyệt</text>
+    <rect x="284" width="16" height="16" rx="4" class="result"/><text class="sub" x="371" y="14">Đầu ra sử dụng</text>
+  </g>
+  <!-- Both sources write to the same local archive. -->
+  <rect class="box" x="80" y="112" width="450" height="76" rx="12"/>
+  <text class="head" x="305" y="143">Tin mới · 07:00 hằng ngày</text>
+  <text class="sub" x="305" y="170">DAG flood_news_collection quét 6 báo</text>
+  <rect class="box" x="590" y="112" width="450" height="76" rx="12"/>
+  <text class="head" x="815" y="143">Tin lịch sử · Chạy khi cần</text>
+  <text class="sub" x="815" y="170">backfill.py quét Nhân Dân và VietnamPlus</text>
+  <path class="link" d="M305 188V206H450V227"/>
+  <path class="link" d="M815 188V206H670V227"/>
+  <rect class="box" x="309" y="228" width="502" height="72" rx="12"/>
+  <text class="head" x="560" y="257">Kho bài báo trên máy</text>
+  <text class="code" x="560" y="283">dataset/news_crawl/rss/acquisition.json</text>
+  <path class="link" d="M560 300V334"/>
+  <text class="label" x="32" y="262">01   THU THẬP</text>
+  <text class="code" x="953" y="254">archive_only</text>
+  <text class="sub" x="953" y="278">Dùng lại bài đã tải</text>
+  <path class="link" d="M842 264H813"/>
+  <rect class="auto" x="309" y="335" width="502" height="72" rx="12"/>
+  <text class="head" x="560" y="364">Lọc và kiểm tra từng phiên bản bài</text>
+  <text class="sub" x="560" y="390">Địa danh · Dấu hiệu lũ đã xảy ra · Lịch sử nạp</text>
+  <path class="branch" d="M309 371H273"/>
+  <rect class="stop" x="28" y="336" width="244" height="70" rx="12"/>
+  <text x="150" y="364" font-weight="700">Ngoài phạm vi</text>
+  <text class="sub" x="150" y="389">Giữ ở kho cục bộ</text>
+  <path class="branch" d="M811 371H847"/>
+  <rect class="stop" x="848" y="336" width="244" height="70" rx="12"/>
+  <text x="970" y="364" font-weight="700">Đã nạp và audit</text>
+  <text class="sub" x="970" y="389">Bỏ qua bản trùng</text>
+  <path class="link" d="M560 407V454"/>
+  <text class="pill" x="665" y="436">Bản mới hoặc còn thiếu</text>
+  <rect class="auto" x="309" y="455" width="502" height="76" rx="12"/>
+  <text class="head" x="560" y="485">Raw → Bronze · Tối đa 12 bài/lượt mặc định</text>
+  <text class="sub" x="560" y="512">Lưu HTML gốc vào MinIO rồi tách văn bản và nguồn</text>
+  <path class="link" d="M560 531V566"/>
+  <text class="label" x="32" y="497">02   NẠP VÀ TRÍCH XUẤT</text>
+  <rect class="auto" x="309" y="567" width="502" height="82" rx="12"/>
+  <text class="head" x="560" y="599">Silver · Trích bằng chứng theo quy tắc</text>
+  <text class="sub" x="560" y="628">Một bài có thể tạo nhiều đoạn trích chờ duyệt</text>
+  <rect class="box" x="28" y="573" width="244" height="70" rx="12"/>
+  <text x="150" y="602" font-weight="700">Excel lịch sử</text>
+  <text class="sub" x="150" y="627">Đã nạp ở Bronze</text>
+  <path class="link" d="M272 608H308"/>
+  <path class="link" d="M560 649V684"/>
+  <!-- Save is separate from applying the decision on Spark. -->
+  <text class="label" x="32" y="728">03   DUYỆT VÀ GỘP</text>
+  <rect class="pause" x="309" y="685" width="502" height="82" rx="12"/>
+  <text class="head" x="560" y="716">Dashboard · Duyệt hoặc loại đoạn trích</text>
+  <text class="sub" x="560" y="745">Kiểm tra giờ, xã và thiệt hại rồi lưu quyết định JSON</text>
+  <path class="branch" d="M811 726H847"/>
+  <rect class="stop" x="848" y="691" width="244" height="70" rx="12"/>
+  <text x="970" y="719" font-weight="700">Chưa đủ căn cứ</text>
+  <text class="sub" x="970" y="744">Giữ trong hàng đợi</text>
+  <path class="link" d="M560 767V815"/>
+  <text class="pill" x="707" y="797">Bấm Công bố hoặc đợi lịch 07:00</text>
+  <rect class="auto" x="309" y="816" width="502" height="70" rx="12"/>
+  <text class="head" x="560" y="845">Silver · Áp dụng quyết định</text>
+  <text class="sub" x="560" y="870">Đối chiếu đúng phiên bản bài và đoạn trích</text>
+  <path class="branch" d="M309 851H273"/>
+  <rect class="stop" x="28" y="816" width="244" height="70" rx="12"/>
+  <text x="150" y="844" font-weight="700">Đoạn bị loại</text>
+  <text class="sub" x="150" y="869">Giữ dấu vết, dừng ở đây</text>
+  <path class="link" d="M560 886V930"/>
+  <text class="pill" x="655" y="914">Đoạn được duyệt</text>
+  <rect class="result" x="309" y="931" width="502" height="74" rx="12"/>
+  <text class="head" x="560" y="961">Silver · Hợp nhất và gắn lưu vực</text>
+  <text class="sub" x="560" y="987">Ghép theo xã, loại lũ và thời gian giao nhau</text>
+  <text class="label" x="32" y="975">04   SỬ DỤNG HỒ SƠ</text>
+  <path class="link" d="M443 1005V1028H195V1050"/>
+  <path class="link" d="M560 1005V1050"/>
+  <path class="link" d="M677 1005V1028H925V1050"/>
+  <rect class="result" x="28" y="1051" width="334" height="112" rx="12"/>
+  <text class="head" x="195" y="1083">Dashboard · Sự kiện</text>
+  <text class="sub" x="195" y="1114">Tra cứu hồ sơ đã được duyệt,</text>
+  <text class="sub" x="195" y="1139">bằng chứng và lưu vực liên quan.</text>
+  <rect class="result" x="393" y="1051" width="334" height="112" rx="12"/>
+  <text class="head" x="560" y="1083">Đồ thị tri thức · Neo4j</text>
+  <text class="sub" x="560" y="1114">kg_graph_sync nối các thực thể</text>
+  <text class="sub" x="560" y="1139">tài liệu → sự kiện → lưu vực.</text>
+  <rect class="result" x="758" y="1051" width="334" height="112" rx="12"/>
+  <text class="head" x="925" y="1083">Historical Replay · 09:35</text>
+  <text class="sub" x="925" y="1114">Tạo Replay khi đủ kết quả Gold</text>
+  <text class="sub" x="925" y="1139">tương thích cho từng giờ.</text>
+</svg>

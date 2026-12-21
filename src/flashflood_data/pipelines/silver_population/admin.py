@@ -25,7 +25,10 @@ def stage_admin_boundaries(
             raise ValueError(f"invalid population admin geometries: {boundary_set}")
         version = versions[boundary_set]
 
-        def region(level: str, admin_id: str, name: str, parent: str | None, geometry: Any):
+        def region(
+            level: str, admin_id: str, name: str, parent: str | None, geometry: Any,
+            *, boundary_set=boundary_set, version=version,
+        ):
             return {
                 "boundary_set": boundary_set,
                 "boundary_version": version,

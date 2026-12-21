@@ -5,8 +5,17 @@ from types import SimpleNamespace
 
 from pyiceberg.expressions import EqualTo
 
-from flashflood_data.pipelines.gold_basin_flood_assessment.models import BASIN, CURVE_NUMBER, REFERENCE, REFERENCE_JOB
-from flashflood_data.pipelines.gold_scs_cn_reference.models import LIVE_PDIR_KIND, RAIN_WINDOWS, SEASONAL_GROUP
+from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
+    BASIN,
+    CURVE_NUMBER,
+    REFERENCE,
+    REFERENCE_JOB,
+)
+from flashflood_data.pipelines.gold_scs_cn_reference.models import (
+    LIVE_PDIR_KIND,
+    RAIN_WINDOWS,
+    SEASONAL_GROUP,
+)
 
 
 def load_gold_reference(runtime, approved, set_id):

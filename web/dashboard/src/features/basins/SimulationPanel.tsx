@@ -7,7 +7,8 @@ import { SimulationNotice, useSimulation, type Reading, type Frame } from "./use
 import { Preview, ScenarioEditor, useScenario } from "./ScenarioEditor";
 import { type Focus, type Place, type ReferenceKey } from "./geography";
 import { basinPriority, levels } from "./priority";
-import { ImpactExplorer, useExplanation } from "./ImpactExplorer";
+import { ImpactExplorer, ImpactMapControl, ImpactMapSummary, useExplanation } from "./ImpactExplorer";
+import { useImpactMap } from "./impactNetwork";
 import { RoutingPanel } from "../routing/RoutingPanel";
 import { useRouting } from "../routing/useRouting";
 import "./simulation.css";
@@ -175,6 +176,8 @@ function SimulationWorkspace({ scope, gold, places, localTime, reset }: Props & 
   }
   const active = view || (sim.pinned && waitingHour) ? tab : "rain";
   const explanation = useExplanation(view, selected, active === "impact");
+  const [showKg, setShowKg] = useState(true);
+  const { map: kgNetwork, setKind: setKgKind } = useImpactMap(mapped, explanation.network);
   const routing = useRouting(view, active === "routing");
   const playing = session?.status === "running";
   const controllable = session && ["running", "ready", "paused"].includes(session.status);
@@ -231,6 +234,7 @@ function SimulationWorkspace({ scope, gold, places, localTime, reset }: Props & 
     </div>}
     <div className="workspace">
       <section className="map-panel" aria-label="Bản đồ lưu vực mô phỏng">
+        {active === "impact" && <ImpactMapControl visible={showKg} toggle={setShowKg} map={kgNetwork} setKind={setKgKind} />}
         <div className="map-tools">
           <select aria-label="Chọn lưu vực" value={selected}
             onChange={e => { choose(e.target.value); setFocus({ basin: e.target.value }); }}>
@@ -246,17 +250,22 @@ function SimulationWorkspace({ scope, gold, places, localTime, reset }: Props & 
             selectedBasins={!session && source === "synthetic" ? Object.keys(draft.rain) : undefined}
             published={!!current} reference={reference} version={base?.basin_version} focus={focus} basemap="dark"
             opacity={0.68} filter="ALL" metric="priority" overlays={overlays} overlay={explanation.data?.overlay}
-            highlighted={explanation.focusedFeature} origin={routing.origin} destination={routing.destination}
+            kgNetwork={active === "impact" && showKg ? kgNetwork?.data : undefined}
+            selectGraphNode={active === "impact" && showKg ? explanation.selectMapNode : undefined}
+            highlighted={explanation.focusedFeature} followHighlight={active !== "impact"}
+            origin={routing.origin} destination={routing.destination}
             route={routing.mapResult}
             pickPoints={routing.pickSide === "origin" ? routing.origins : routing.pickSide ? routing.destinations : undefined}
-            mapPoints={active === "routing" ? [...routing.origins, ...routing.destinations] : undefined}
+            mapPoints={active === "routing" && !routing.result ? [...routing.origins, ...routing.destinations] : undefined}
             onPick={point => { if (routing.pickSide) routing.changePoint(routing.pickSide, point); }} />
           {!base && <button className="map-message" onClick={() => retry(refresh+1)}>Chưa có ranh giới · Tải lại</button>}
+          {active === "impact" && <div className="map-caption">Nguy cơ mô phỏng
+            {showKg && kgNetwork && <ImpactMapSummary map={kgNetwork} />}</div>}
           <div className="credits"><a href="/geography/credits.txt" target="_blank" rel="noreferrer">
             © OpenStreetMap · HydroSHEDS · Copernicus · Địa giới
           </a></div>
         </div>
-        <div className="legend">{current ? Object.entries(levels).map(([key, item]) =>
+        <div className="legend" aria-label="Chú giải bản đồ">{current ? Object.entries(levels).map(([key, item]) =>
           <span key={key}><i style={{ background: item.color }} />{item.label} <b>{counts[key] ?? 0}</b></span>) :
           <span>Chọn một hoặc nhiều lưu vực trên bản đồ hoặc theo mã.</span>}</div>
       </section>
@@ -291,6 +300,7 @@ function SimulationWorkspace({ scope, gold, places, localTime, reset }: Props & 
         {active === "impact" && preview && <ExposurePreview preview={preview} selected={selected}
           choose={id => { choose(id); setFocus({ basin: id }); }} />}
         {active === "impact" && view && <ImpactExplorer target={view} explanation={explanation} basin={selected}
+          basinGeometry={current ? mapped : null}
           onSelect={id => { choose(id); setFocus({ basin: id }); }} />}
         {active === "routing" && view && <RoutingPanel target={view} routing={routing} stale={false} />}
       </div>

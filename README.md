@@ -310,7 +310,7 @@ và [kiến trúc Spark Silver](docs/spark_bronze_to_silver_architecture.md).
 
 ```text
 Excel lịch sử → historical_flood_to_bronze ─┐
-Tin báo đã lưu → ingest_flood_news.py ──────┴→ flood_event_mentions → silver_flood_events
+Tin báo → flood_news_collection → Bronze ───┴→ flood_event_mentions → silver_flood_events
 ```
 
 | DAG | Công việc |
@@ -318,9 +318,14 @@ Tin báo đã lưu → ingest_flood_news.py ──────┴→ flood_event
 | [`historical_flood_to_bronze`](airflow/dags/historical_flood_to_bronze.py) | Lưu `dataset/Lu_Son_La_2020_2026.xlsx` vào Raw, kiểm checksum và parse từng dòng vào `bronze.historical_event_raw`. |
 | [`flood_event_mentions`](airflow/dags/flood_event_mentions.py) | Đọc Excel Bronze hoặc `bronze.news_article_raw`, đối chiếu địa danh và trích bằng chứng bằng luật. Ghi `silver.source_document` và `silver.flood_event_mention`. |
 | [`silver_flood_events`](airflow/dags/silver_flood_events.py) | Đọc cặp snapshot đã audit từ Mentions và `silver.dim_basin`. Hợp nhất sự kiện, giữ bằng chứng và gán basin vào `silver.observed_flood_event`, `silver.event_evidence` và `silver.event_basin`. |
+| [`flood_news_collection`](airflow/dags/flood_news_collection.py) | 07:00 giờ Việt Nam. Quét báo, nạp tối đa 12 bài còn thiếu vào Raw và Bronze rồi chạy hai bước Silver. |
+| [`gold_flood_replay_discovery`](airflow/dags/gold_flood_replay_discovery.py) | 09:35 giờ Việt Nam. Tạo Replay khi sự kiện đã duyệt có đủ release hồi cứu tương thích. |
 
-Tin báo đi qua [công cụ crawl và lưu văn bản](docs/news-crawl-pilot.md) và
-[script nạp tin báo](tools/migrations/ingest_flood_news.py). Liên kết sự kiện
+Xem [hướng dẫn tải lịch sử, duyệt, cập nhật KG và Replay](docs/runbooks/flood_news_review.vi.md).
+Trên [dashboard](http://127.0.0.1:8097/events), chọn **Duyệt bằng chứng**.
+Sau khi duyệt một nhóm, bấm **Công bố các quyết định đã duyệt** để chạy riêng hai bước Silver
+và theo dõi trạng thái Airflow trên dashboard.
+Liên kết sự kiện
 theo tên xã có loại `admin_reference`. Diện tích ngập chỉ được ghi khi có
 footprint đã xác minh, nên cần lọc loại bằng chứng khi chọn nhãn cấp basin.
 
@@ -519,12 +524,16 @@ Silver theo phụ thuộc ở [mục 3](#3-chạy-dag).
 
 ## 8. Kiểm tra trước khi push
 
+Nếu `.venv` được tạo trước khi bổ sung thư viện kiểm thử API và streaming, chạy
+`.venv/bin/python -m pip install -r requirements.lock -r requirements/test.txt`
+để cập nhật môi trường theo cùng cấu hình của `make setup`.
+
 ```bash
 make test
 make lint
 docker compose config --quiet
 ```
 
-Để chạy một nhóm test, truyền trực tiếp đường dẫn cho `.venv/bin/pytest -q`.
+Để chạy một nhóm test, truyền đường dẫn cho `.venv/bin/python -m pytest -q`.
 Dùng `make spark-smoke` để kiểm tra Spark/Sedona và Iceberg trên bảng tạm.
 Khi cần đối chiếu kết quả một run thật, xem cả output snapshot và DQ trong Meta.

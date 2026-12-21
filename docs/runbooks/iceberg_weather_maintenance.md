@@ -42,3 +42,13 @@ docker compose exec airflow-scheduler airflow dags trigger iceberg_weather_maint
 Đổi `scheduled_mode` trong [cấu hình](../../config/maintenance/weather_iceberg.yaml) thành `apply` khi số file giảm, số dòng/khóa đối chiếu bằng nhau và latency đọc/ghi đạt các tiêu chí trong plan. Lúc đó Meta trong danh sách tự động và manifest Iceberg được xét mỗi ngày. Bronze Parquet vẫn dùng trigger chỉ định phạm vi; Silver Parquet tiếp tục đo cho tới khi có đủ benchmark. Muốn quay về chỉ đo, đặt lại `scheduled_mode: inspect`. Muốn dừng lịch, pause DAG.
 
 Backfill thủ công PDIR và GSMaP Standard đã có kích thước batch Raw riêng. Với đủ object, PDIR gộp 12 object/lượt publish và GSMaP Standard gộp 48. Kiểm tra `weather_raw_publish_timings` và chỉ số file mới theo ngày để biết số commit và file ghi giảm thế nào trên tập thật. Live, catchup tự động và repair dùng giới hạn hiện tại. Các lần backfill offline xuất Parquet riêng để hiệu chỉnh ngưỡng dùng job khác.
+
+## Đối soát lượt Weather còn `running`
+
+Khi Airflow đã báo lỗi mà `meta.pipeline_runs` vẫn ghi `running`, kiểm tra log cuối lượt. Các DAG dùng chung `meta.pipeline_runs` và `meta.lineage_edges` nên có thể xung đột khi chốt audit dù đã commit dữ liệu. Khi hai bảng này gặp lỗi xung đột commit, writer đọc lại snapshot và chờ có giãn cách trước khi thử tiếp, tối đa sáu lần ghi.
+
+- Ghi nhận `succeeded` khi manifest kết quả khớp run và đầu vào, các snapshot đã công bố vẫn tồn tại, đồng thời có đủ DQ và lineage.
+- Ghi nhận `failed` nếu Airflow đã kết thúc với lỗi và có bằng chứng lượt Silver bị gián đoạn. Giữ nguyên manifest đang chờ và receipt hiện có để lần chạy lại tiếp tục hoặc bỏ qua đúng dữ liệu đã xử lý.
+- Giữ trạng thái để theo dõi nếu Airflow còn xử lý hoặc bằng chứng chưa đủ để kết luận. Đối chiếu thêm audit, snapshot và receipt trước khi sửa trạng thái hay trigger lại.
+
+Với `tomorrow_forecast_archive`, audit ghi theo từng receipt. Nếu DAG cha thất bại, vẫn có thể chốt audit cho receipt có ID khớp, checksum Raw, snapshot Bronze, DQ và lineage đã được đối chiếu. Duy trì trạng thái của DAG cha và offset Kafka riêng để lần chạy sau xử lý phần còn lại.

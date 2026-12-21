@@ -9,7 +9,7 @@
   border-bottom: 1px solid var(--border);
 }
 .theme-tabs {
-  background: #0c1b2b;
+  background: light-dark(#f2f6fa, #0c1b2b);
 }
 .theme-tabs button,
 .asset-filter button {
@@ -22,7 +22,7 @@
   min-height: 32px;
   padding: 4px 10px;
   white-space: nowrap;
-  color: #b6cbe1;
+  color: light-dark(#405e78, #b6cbe1);
   border-radius: 6px;
   border: 1px solid transparent;
 }
@@ -32,21 +32,21 @@
 }
 .theme-tabs button:hover,
 .asset-filter button:hover {
-  background: #20364b;
-  color: white;
+  background: light-dark(#e7eff6, #20364b);
+  color: light-dark(#182e43, white);
 }
 .theme-tabs button[aria-pressed="true"] {
-  background: #153f4b;
-  color: #82efdc;
-  border-color: #24636a;
+  background: light-dark(#e2f4ed, #153f4b);
+  color: light-dark(#16614f, #82efdc);
+  border-color: light-dark(#a7bfd3, #24636a);
 }
 .theme-tabs .asset-toggle {
   margin-left: auto;
-  border-color: #394e65;
+  border-color: light-dark(#c6d5e2, #394e65);
 }
 .theme-tabs .asset-toggle[aria-pressed="true"] {
-  background: #332b53;
-  color: #edd7ff;
+  background: light-dark(#efe8fa, #332b53);
+  color: light-dark(#674388, #edd7ff);
   border-color: #725ea0;
 }
 .asset-filter {
@@ -59,7 +59,7 @@
   font-size: 11px;
   min-height: 26px;
   padding: 2px 6px;
-  border-color: #324862;
+  border-color: light-dark(#c6d5e2, #324862);
 }
 .asset-filter button[aria-pressed="false"] {
   text-decoration: line-through;
@@ -69,7 +69,7 @@
   filter: grayscale(1);
 }
 .asset-filter b {
-  color: white;
+  color: light-dark(#182e43, white);
 }
 .asset-filter i {
   width: 9px;
@@ -101,11 +101,11 @@
 }
 .map-caption small {
   display: block;
-  color: #b2cadf;
+  color: light-dark(#075778, #b2cadf);
   font-size: 11px;
 }
 .map-caption strong {
-  color: #ffc175;
+  color: light-dark(#714500, #ffc175);
 }
 .map-panel .geo-tooltip {
   white-space: pre-line;
@@ -114,19 +114,19 @@
 }
 .map-panel .asset-popup .maplibregl-popup-content {
   padding: 12px 24px 12px 12px;
-  background: #101f32;
-  color: #c6d9ee;
+  background: light-dark(#ffffff, #101f32);
+  color: light-dark(#405e78, #c6d9ee);
   line-height: 1.6;
   font-family: "Inter Variable", sans-serif;
-  border: 1px solid #587595;
+  border: 1px solid light-dark(#a7bfd3, #587595);
   border-radius: 8px;
 }
 .asset-popup strong {
-  color: #fff;
+  color: light-dark(#182e43, #fff);
   font-size: 13px;
 }
 .asset-popup .maplibregl-popup-close-button {
-  color: white;
+  color: light-dark(#182e43, white);
   font-size: 18px;
   width: 24px;
 }
@@ -135,7 +135,7 @@
 }
 @container (max-width:900px) {
   .theme-tabs button {
-    font-size: 11px;
+    font-size: 12px;
     padding: 3px 6px;
     gap: 4px;
   }
@@ -176,13 +176,13 @@
     display: block;
   }
   .theme-tabs button {
-    min-height: 26px;
-    font-size: 11px;
+    min-height: 36px;
+    white-space: normal;
   }
   .asset-filter button {
     padding: 1px 4px;
-    font-size: 10px;
-    min-height: 23px;
+    font-size: 12px;
+    min-height: 32px;
   }
   .map-panel .legend span b {
     display: inline;
@@ -216,7 +216,7 @@ body:has(.full-map) {
   gap: 1px;
   padding: 5px;
   background: #0c1a2ce8;
-  border: 1px solid #314760;
+  border: 1px solid light-dark(#a7bfd3, #314760);
 }
 .map-keys button {
   padding: 6px;
@@ -224,11 +224,11 @@ body:has(.full-map) {
   align-items: center;
   gap: 8px;
   font-size: 11px;
-  color: #e1eaf5;
+  color: light-dark(#182e43, #e1eaf5);
   border-radius: 4px;
 }
 .map-keys button:hover {
-  background: #2b4056;
+  background: light-dark(#e7eff6, #2b4056);
 }
 .map-keys button[aria-pressed="false"] {
   opacity: 0.5;

@@ -118,6 +118,19 @@ export function useRouting(target: ReleaseTarget | null, active: boolean) {
     setVisible({ main: true, alternative: true, baseline: true });
   }
 
+  function restoreScenario(route: { origin: RouteEndpoint; destination: RouteEndpoint;
+    policy_mode: "published" | "strict"; lookahead_hours: number }) {
+    setOriginId(route.origin);
+    setDestinationId(route.destination);
+    setLabels({});
+    setStrict(route.policy_mode === "strict");
+    setLookahead(route.lookahead_hours);
+    setSearch(null);
+    setPickSide(null);
+    setSubmission((value) => value + 1);
+    setVisible({ main: true, alternative: true, baseline: true });
+  }
+
   // Keep a submitted pair across replay hours, but wait for both access points in each release.
   useEffect(() => {
     if (!ready || !submission || !releaseId || !timestamp) return;
@@ -162,6 +175,7 @@ export function useRouting(target: ReleaseTarget | null, active: boolean) {
     destination,
     changePoint,
     calculate,
+    restoreScenario,
     strict,
     lookahead,
     changePolicy,

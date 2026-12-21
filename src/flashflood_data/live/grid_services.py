@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+from base64 import b64encode
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,12 +14,19 @@ from pathlib import Path
 import httpx
 
 from flashflood_data.live import grid_collector
-from flashflood_data.live.grid_receipts import SOURCES, TOPIC, receipt_key
+from flashflood_data.live.grid_receipts import (
+    SOURCES,
+    TOPIC,
+    InvalidGridReceipt,
+    load_event_receipt,
+    receipt_key,
+)
 from flashflood_data.live.grid_worker import GridWorker
 
 _LOG = logging.getLogger(__name__)
 _DAGS = {source: f"{source}_ingest" for source in SOURCES}
 _RECOVERY_KEY = "floodlake:grid-weather:v1:worker-initialized"
+REJECTED_TOPIC = "weather.grid.rejected.v1"
 
 
 class AirflowArchive:
@@ -81,7 +89,11 @@ class AirflowArchive:
 
 def grid_event(data):
     event = json.loads(data)
-    if not isinstance(event, dict) or event.get("kind") != "grid":
+    if not isinstance(event, dict):
+        raise TypeError("grid topic event must be a JSON object")
+    if event.get("kind") != "grid":
+        if event.get("source_id") != "tomorrow_io":
+            raise ValueError("unknown weather event kind")
         return None
     if event.get("schema_version") != 1 or event.get("event_type") != TOPIC:
         raise ValueError("unknown grid event version")
@@ -96,27 +108,66 @@ def grid_event(data):
     return event
 
 
+def _reject_grid_record(producer, group, record, error):
+    identity = f"{record.topic}:{record.partition}:{record.offset}"
+    payload = {
+        "schema_version": 1,
+        "source_topic": record.topic,
+        "source_partition": record.partition,
+        "source_offset": record.offset,
+        "consumer_group": group,
+        "reason": str(error),
+        "key_b64": b64encode(record.key).decode("ascii") if record.key is not None else None,
+        "value_b64": b64encode(record.value).decode("ascii") if record.value is not None else None,
+    }
+    producer.send(
+        REJECTED_TOPIC, key=identity.encode(), value=json.dumps(payload).encode(),
+    ).get(timeout=15)
+    _LOG.warning(
+        "grid event quarantined group=%s record=%s reason=%s", group, identity, payload["reason"],
+    )
+
+
 def consume(bootstrap, group, handle, *, reset=None):
-    from kafka import KafkaConsumer
+    from kafka import KafkaConsumer, KafkaProducer
+    from kafka.errors import NoOffsetForPartitionError, OffsetOutOfRangeError
     from kafka.structs import OffsetAndMetadata
 
-    with KafkaConsumer(
-        TOPIC, bootstrap_servers=bootstrap, group_id=group, enable_auto_commit=False,
-        auto_offset_reset="earliest", max_poll_interval_ms=3600000, max_poll_records=1,
-    ) as consumer:
+    with ExitStack() as stack:
+        consumer = stack.enter_context(KafkaConsumer(
+            TOPIC, bootstrap_servers=bootstrap, group_id=group, enable_auto_commit=False,
+            auto_offset_reset="none", max_poll_interval_ms=3600000, max_poll_records=1,
+        ))
+        rejected = None
         while True:
-            records = consumer.poll(timeout_ms=1000, max_records=1)
+            try:
+                records = consumer.poll(timeout_ms=1000, max_records=1)
+            except NoOffsetForPartitionError as error:
+                partitions, = error.args
+                if any(consumer.committed(partition) is not None for partition in partitions):
+                    raise
+                consumer.seek_to_beginning(*partitions)
+                continue
+            except OffsetOutOfRangeError:
+                _LOG.exception("grid Kafka offset out of range group=%s; reconcile before resuming", group)
+                raise
             if reset is not None and consumer.assignment() and reset(consumer):
                 continue
             for partition, batch in records.items():
                 for record in batch:
                     try:
-                        event = grid_event(record.value)
-                    except (KeyError, ValueError, TypeError):
-                        _LOG.warning("invalid grid event partition=%s offset=%s", partition, record.offset)
-                        event = None
-                    if event is not None:
-                        handle(event)
+                        try:
+                            event = grid_event(record.value)
+                        except (KeyError, ValueError, TypeError) as error:
+                            raise InvalidGridReceipt("invalid grid message") from error
+                        if event is not None:
+                            handle(event)
+                    except InvalidGridReceipt as error:
+                        if rejected is None:
+                            rejected = stack.enter_context(KafkaProducer(
+                                bootstrap_servers=bootstrap, acks="all", max_block_ms=15000,
+                            ))
+                        _reject_grid_record(rejected, group, record, error)
                     consumer.commit({partition: OffsetAndMetadata(record.offset + 1, "", -1)})
 
 
@@ -168,7 +219,9 @@ def run_worker(bootstrap, redis_url):
 
                     def load_published_reference():
                         from flashflood_data.live.gold_reference import load_gold_reference
-                        from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import build_runtime
+                        from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import (
+                            build_runtime,
+                        )
 
                         return load_gold_reference(build_runtime(runtime.root), reference, reference_id)
 
@@ -177,11 +230,7 @@ def run_worker(bootstrap, redis_url):
                         load_reference=load_published_reference if reference_id else None,
                     )
                 workers[key] = GridWorker(runtime, trial)
-            try:
-                status = workers[key].process(event, redis, producer)
-            except (ValueError, KeyError, TypeError) as error:
-                _LOG.warning("grid worker rejected event=%s error=%s", event["event_id"], type(error).__name__)
-                return
+            status = workers[key].process(event, redis, producer)
             _LOG.info("grid worker event=%s status=%s", event["event_id"], status)
 
         consume(bootstrap, "live-grid-basin-v1", handle, reset=rebuild_cache)
@@ -202,7 +251,16 @@ def main():
     else:
         with httpx.Client(base_url=os.environ["LIVE_AIRFLOW_URL"], timeout=20) as client:
             archive = AirflowArchive(client, os.environ["LIVE_AIRFLOW_USER"], os.environ["LIVE_AIRFLOW_PASSWORD"])
-            consume(bootstrap, "live-grid-archive-v1", archive.archive)
+            receipt_runtimes = {}
+
+            def archive_event(event):
+                key = event["source_key"]
+                if key not in receipt_runtimes:
+                    receipt_runtimes[key] = grid_collector.source_runtime(key, read_only=True)
+                load_event_receipt(receipt_runtimes[key], event)
+                archive.archive(event)
+
+            consume(bootstrap, "live-grid-archive-v1", archive_event)
 
 
 if __name__ == "__main__":

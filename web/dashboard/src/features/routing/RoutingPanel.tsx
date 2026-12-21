@@ -5,6 +5,14 @@ import type { ReleaseTarget, RoutePath } from "../../api/client";
 import type { useRouting } from "./useRouting";
 
 const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
+const percent = new Intl.NumberFormat("vi-VN", { style: "percent", maximumFractionDigits: 1 });
+
+const surfaceLabels: Record<string, string> = {
+  asphalt: "Nhựa", concrete: "Bê tông", "concrete:plates": "Bê tông", "concrete:lanes": "Bê tông",
+  paved: "Đã lát hoặc trải", paving_stones: "Gạch, đá lát", sett: "Gạch, đá lát", cobblestone: "Gạch, đá lát",
+  compacted: "Nền nén chặt", fine_gravel: "Sỏi, đá dăm", gravel: "Sỏi, đá dăm", pebblestone: "Sỏi, đá dăm",
+  ground: "Đất", dirt: "Đất", earth: "Đất", mud: "Bùn", sand: "Cát", grass: "Cỏ", unpaved: "Chưa trải mặt",
+};
 
 const terrainReasons: Record<string, string> = {
   ETA_UNAVAILABLE: "Thiếu ETA để so sánh tuyến theo địa hình.",
@@ -19,8 +27,27 @@ const exposureReasons: Record<string, string> = {
   ROAD_GEOMETRY_UNAVAILABLE: "Thiếu hình học của đoạn đường.",
 };
 
+const exclusionReasons: Record<string, string> = {
+  BASIN_WARNING: "Giao lưu vực được gắn cờ",
+  EXCLUDED_CONFIRMED_CLOSURE: "Đã ghi nhận đóng đường",
+  EXCLUDED_RISK: "Bị loại theo chính sách nguy cơ",
+  EXCLUDED_UNKNOWN: "Thiếu dữ liệu đánh giá đoạn đường",
+};
+const exclusionClock = new Intl.DateTimeFormat("vi-VN", {
+  timeZone: "Asia/Ho_Chi_Minh", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+});
+
 function formatDistance(meters: number) {
   return meters < 1000 ? `${number.format(meters)} m` : `${number.format(meters / 1000)} km`;
+}
+
+function surfaceComposition(surface: RoutePath["surface"]) {
+  const lengths = new Map<string, number>();
+  for (const [tag, length] of Object.entries(surface?.length_m_by_surface ?? {})) {
+    const label = Object.hasOwn(surfaceLabels, tag) ? surfaceLabels[tag] : "Loại khác";
+    lengths.set(label, (lengths.get(label) ?? 0) + length);
+  }
+  return [...lengths].sort((a, b) => b[1] - a[1]);
 }
 
 function RouteSummary({
@@ -36,11 +63,16 @@ function RouteSummary({
 }) {
   const { visible, setVisible } = routing;
   const terrain = route.terrain;
-  const percent = (fraction: number) => number.format(100 * fraction) + "%";
-  const mountain = terrain?.mountain_fraction_of_covered;
+  const maxGrade = terrain?.max_uphill_grade_p95_pct;
   const classified = terrain?.mountain_coverage_fraction;
+  const mountainCovered = terrain?.mountain_fraction_of_covered;
+  const mountainShare = mountainCovered == null || !classified ? null : mountainCovered * classified;
+  const surfaces = surfaceComposition(route.surface);
+  const surfaceMissing = route.surface?.unknown_length_m;
+  const surfaceText = ([label, length]: [string, number]) =>
+    label + " " + percent.format(length / route.length_m);
   return (
-    <div className={"route-summary route-summary-" + kind}>
+    <section className={"route-summary route-summary-" + kind} aria-label={label}>
       <label>
         <span className="route-swatch" aria-hidden="true" />
         <strong>{label}</strong>
@@ -70,29 +102,48 @@ function RouteSummary({
           Chưa xác định quãng đường qua lưu vực cảnh báo. {exposureReasons[route.exposure_reason ?? ""]}
         </p>
       )}
-      {terrain && (
-        <details>
-          <summary>Địa hình và độ phủ</summary>
-          <p>
-            Đoạn dốc {formatDistance(terrain.steep_length_m)}
-            {terrain.grade_unknown_length_m > 0 &&
-              " · Thiếu độ dốc " + formatDistance(terrain.grade_unknown_length_m)}
-          </p>
-          {terrain.dem_coverage_fraction != null && <p>Phủ DEM {percent(terrain.dem_coverage_fraction)}</p>}
-          {mountain != null && classified != null && (
-            <p>
-              Vùng núi {percent(mountain)} trong phần đã phân loại · Phủ phân loại {percent(classified)}
-            </p>
-          )}
-          {route.steep_reduction_m != null && (
-            <p>Giảm {formatDistance(route.steep_reduction_m)} đường dốc so với tuyến chính</p>
-          )}
-          {route.delta_travel_time_s != null && (
-            <p>Chênh ETA {number.format(route.delta_travel_time_s / 60)} phút so với tuyến chính</p>
-          )}
+      <dl className="route-characteristics">
+        <div><dt>Dốc lên</dt><dd>
+          <strong>{maxGrade == null ? "Chưa có dữ liệu" : `${number.format(maxGrade)}% cao nhất ước tính`}</strong>
+          {terrain && (maxGrade != null || terrain.steep_length_m > 0) &&
+            <small>{formatDistance(terrain.steep_length_m)}{terrain.steep_grade_threshold_pct != null
+              ? " thuộc đoạn có dốc lên từ " + number.format(terrain.steep_grade_threshold_pct) + "%"
+              : " đoạn dốc"}</small>}
+        </dd></div>
+        <div><dt>Mặt đường</dt><dd>
+          <strong>{route.length_m > 0 && surfaces.length
+            ? surfaces.slice(0, 2).map(surfaceText).join(" · ") : "Chưa có dữ liệu"}</strong>
+          {surfaces.length > 2 && <small>Còn {surfaces.length - 2} loại trong phần chi tiết</small>}
+        </dd></div>
+        <div><dt>Qua vùng núi</dt><dd>
+          <strong>{mountainShare == null ? "Chưa có dữ liệu" : percent.format(mountainShare) + " chiều dài tuyến"}</strong>
+          {mountainShare != null && classified != null && classified < 0.999 && <small>Phần đã xác định</small>}
+        </dd></div>
+      </dl>
+      {(route.steep_reduction_m != null || route.delta_travel_time_s != null) && <p className="route-comparison">
+        {route.steep_reduction_m != null && <>Bớt {formatDistance(route.steep_reduction_m)} đường dốc</>}
+        {route.steep_reduction_m != null && route.delta_travel_time_s != null && " · "}
+        {route.delta_travel_time_s != null &&
+          <>{route.delta_travel_time_s < 0 ? "Nhanh hơn " : route.delta_travel_time_s > 0 ? "Lâu hơn " : "Cùng thời gian"}
+            {route.delta_travel_time_s !== 0 && number.format(Math.abs(route.delta_travel_time_s) / 60) + " phút"}</>}
+        {" so với tuyến chính"}
+      </p>}
+      {(terrain || route.surface) && (
+        <details className="route-data-coverage">
+          <summary>Độ phủ và cách tính</summary>
+          <ul>
+            {terrain?.dem_coverage_fraction != null && <li>Cao độ DEM phủ {percent.format(terrain.dem_coverage_fraction)} tuyến.</li>}
+            {terrain && terrain.grade_unknown_length_m > 0 && <li>Thiếu độ dốc trên {formatDistance(terrain.grade_unknown_length_m)}.</li>}
+            {maxGrade != null && <li>Độ dốc ước tính là giá trị P95 lớn nhất trong các đoạn đi qua có đủ dữ liệu cao độ, theo chiều di chuyển.</li>}
+            {classified != null && <li>Dữ liệu phân loại vùng núi phủ {percent.format(classified)} tuyến.</li>}
+            {surfaceMissing != null && route.length_m > 0 && <li>
+              Mặt đường từ OpenStreetMap phủ {percent.format(Math.max(0, 1 - surfaceMissing / route.length_m))} tuyến.
+              {surfaces.length > 2 && " Thành phần theo chiều dài tuyến gồm " + surfaces.map(surfaceText).join(", ") + "."}
+            </li>}
+          </ul>
         </details>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -151,19 +202,19 @@ export function RoutingPanel({
             const action = from ? "Chọn điểm đi trên bản đồ" : "Chọn điểm đến trên bản đồ";
             return (
               <div key={side} className="route-stop">
-                <span className={"route-field-mark route-field-" + side}>{from ? "A" : "B"}</span>
-                <div className="route-stop-name"><small>{label}</small>
-                  <strong>{point?.name ?? "Chọn trên bản đồ"}</strong>
-                </div>
                 <button
+                  className="route-stop-picker"
                   type="button"
-                  title={action}
                   aria-label={action}
                   disabled={loadingPoints}
                   aria-pressed={picking}
                   onClick={() => setPickSide(picking ? null : side)}
                 >
-                  {picking ? <X size={17} /> : <MapPin size={17} />}
+                  <span className={"route-field-mark route-field-" + side}>{from ? "A" : "B"}</span>
+                  <span className="route-stop-name"><small>{label}</small>
+                    <strong>{point?.name ?? "Chọn trên bản đồ"}</strong>
+                  </span>
+                  {picking ? <X size={18} /> : <MapPin size={18} />}
                 </button>
                 {point && <button type="button" aria-label={"Xóa " + label.toLowerCase()}
                                   onClick={() => changePoint(side, "")}><X size={16} /></button>}
@@ -172,8 +223,8 @@ export function RoutingPanel({
           })}
           <p className="muted" role="status">
             {pickSide
-              ? "Phóng to và bấm lên một đoạn đường hoặc chọn chấm có sẵn. Ưu tiên đoạn cách xa giao lộ."
-              : "Chấm xanh là khu dân cư, chấm vàng là công trình. Bấm ghim A hoặc B để chọn trên bản đồ."}
+              ? "Bấm vào một đoạn đường hoặc chọn một điểm có sẵn trên bản đồ."
+              : "Bấm hàng Điểm đi hoặc Điểm đến để chọn trên bản đồ."}
           </p>
           {result?.pins && Object.keys(result.pins).length > 0 && (
             <p className="muted">
@@ -188,7 +239,7 @@ export function RoutingPanel({
             </p>
           )}
           <label>
-            <span>Chính sách tuyến ứng viên</span>
+            <span>Cách chọn tuyến</span>
             <select
               value={strict ? "strict" : "published"}
               onChange={(event) => changePolicy(event.target.value === "strict", lookahead)}
@@ -235,9 +286,21 @@ export function RoutingPanel({
             </p>
           )}
           {result?.status === "NO_VERIFIED_ROUTE" && (
-            <p className="muted" role="status">
-              Chưa tìm thấy tuyến đủ dữ liệu giữa hai điểm ở mốc này.
-            </p>
+            <>
+              <p className="muted" role="status">Chưa tìm thấy tuyến phù hợp với chính sách và dữ liệu ở mốc này.</p>
+              {strict && !!result.excluded_baseline_segments?.length && <details className="route-exclusions">
+                <summary>Lý do loại đoạn trên tuyến đối chứng ({result.excluded_baseline_segments.length} chiều)</summary>
+                <ul>{result.excluded_baseline_segments.map(({ road_edge_id, direction, reasons }) => (
+                  <li key={`${road_edge_id}:${direction}`}>
+                    <strong title={road_edge_id}>Đoạn {road_edge_id.slice(-12)} · {direction === "forward" ? "Chiều thuận" : "Chiều ngược"}</strong>
+                    {reasons.map(({ target_time, code, basin_ids }) => <p key={`${target_time}:${code}`}>
+                      {exclusionReasons[code] ?? code} · {exclusionClock.format(new Date(target_time))} UTC+7
+                      {!!basin_ids.length && ` · Lưu vực ${basin_ids.join(", ")}`}
+                    </p>)}
+                  </li>
+                ))}</ul>
+              </details>}
+            </>
           )}
           {result?.status === "NO_RELIABLE_ROUTE" && (
             <p className="muted" role="status">
@@ -254,7 +317,14 @@ export function RoutingPanel({
           {result?.risk_aware && (
             <RouteSummary route={result.risk_aware} label="Tuyến chính" kind="main" routing={routing} />
           )}
-          {result && <RouteGraph result={result} />}
+          {backup && (
+            <RouteSummary
+              route={backup}
+              label={result?.alternative ? "Tuyến ít dốc hơn" : "Tuyến vòng"}
+              kind="alternative"
+              routing={routing}
+            />
+          )}
           {result?.baseline && (
             <RouteSummary
               route={result.baseline}
@@ -273,14 +343,6 @@ export function RoutingPanel({
                   " so với đối chứng."}
             </p>
           )}
-          {backup && (
-            <RouteSummary
-              route={backup}
-              label={result?.alternative ? "Tuyến ít dốc hơn" : "Tuyến vòng"}
-              kind="alternative"
-              routing={routing}
-            />
-          )}
           {result?.risk_aware && !backup && (
             <div className="route-summary" role="status">
               <div>
@@ -289,6 +351,7 @@ export function RoutingPanel({
               </div>
             </div>
           )}
+          {result && <RouteGraph result={result} />}
         </form>
       )}
     </section>

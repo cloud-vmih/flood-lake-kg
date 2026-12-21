@@ -39,8 +39,9 @@ class TextParser(HTMLParser):
         re.IGNORECASE,
     )
 
-    def __init__(self) -> None:
+    def __init__(self, *, gallery=False) -> None:
         super().__init__()
+        self.gallery = gallery
         self.title = ""
         self._in_title = False
         self._title_done = False
@@ -63,7 +64,8 @@ class TextParser(HTMLParser):
         bad = tag in self.SKIP_TAGS or self._is_furniture(attrs)
         values = dict(attrs)
         main = (
-            values.get("itemprop") == "articleBody"
+            (self.gallery and "photo-detail-img" in (values.get("class") or "").split())
+            or values.get("itemprop") == "articleBody"
             or values.get("id") in {"editor-detail", "articleBody"}
             or bool(
                 set((values.get("class") or "").split())
@@ -157,6 +159,11 @@ def extract(html: str) -> dict[str, object]:
     parser = TextParser()
     parser.feed(html)
     text, scope = parser.body()
+    # Only revisit otherwise rejected galleries. Published v6 revisions stay byte-equivalent.
+    if len(text) < 200 and "photo-detail-img" in html:
+        parser = TextParser(gallery=True)
+        parser.feed(html)
+        text, scope = parser.body()
     return {
         "title": parser.title.strip()[:150],
         "text": text,

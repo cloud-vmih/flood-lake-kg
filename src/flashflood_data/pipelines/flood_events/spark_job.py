@@ -20,6 +20,7 @@ from flashflood_data.pipelines.flood_events.frames import independent_frame
 from flashflood_data.pipelines.flood_events.models import EVENT_TABLE_KEYS
 from flashflood_data.pipelines.flood_events.quality import domain_quality_plan
 from flashflood_data.pipelines.flood_events.staging import SparkFileStore, stage_frame
+from flashflood_data.shared.flood_review import BATCH_PATTERN, load_reviews, review_directory
 from flashflood_data.shared.quality.models import QualityFinding
 from flashflood_data.shared.quality.policy import load_quality_policy
 from flashflood_data.shared.spark.models import (
@@ -60,7 +61,8 @@ def parse_arguments(request):
         args[name] = value
     if (
         not {"config_hash"} <= set(args)
-        or set(args) - {"config_hash", "catalog_name", "staging_bucket"}
+        or set(args) - {"config_hash", "catalog_name", "staging_bucket", "review_batch"}
+        or ("review_batch" in args and not re.fullmatch(BATCH_PATTERN, args["review_batch"]))
         or (
             "catalog_name" in args
             and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args["catalog_name"])
@@ -132,8 +134,9 @@ def _run(request, root=Path("/opt/flashflood")):
     policy = load_quality_policy(root / config.quality_policy_path)
     from flashflood_data.pipelines.flood_events.config import flood_config_hash
 
+    reviews = load_reviews(review_directory(root), batch=args.get("review_batch"))
     if args["config_hash"] != flood_config_hash(
-        mentions_config, event_config, root, request.pipeline
+        mentions_config, event_config, root, request.pipeline, reviews=reviews
     ):
         raise ValueError("Flood config changed after planning")
     runtime_config = load_spark_runtime_config(root / "config/spark/local.yaml")
@@ -259,6 +262,18 @@ def _run(request, root=Path("/opt/flashflood")):
                 admin_snapshot_id=admin_pin.snapshot_id,
                 schema=spark.table(manager.qualify("silver.flood_event_mention")).schema,
             )
+            if reviews:
+                from flashflood_data.pipelines.flood_events.curation import reviewed_frame
+
+                corrected = reviewed_frame(
+                    reusable,
+                    docs,
+                    manager.read(spark, admin_pin),
+                    manager.read(spark, pins["meta.source_objects"]),
+                    reviews,
+                    mentions_config,
+                )
+                extracted = extracted.unionByName(corrected)
             valid = dq(staged(extracted, "mentions"), "flood_event_mention", bronze_pins[0])
             # Freeze the complete history before any business commit so retry
             # reuses the exact pre-commit interpretation and current flags.

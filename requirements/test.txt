@@ -1,0 +1,6 @@
+-r dashboard.txt
+-r lakehouse.txt
+
+# Keep the dashboard's FastAPI version when testing both serving implementations.
+kafka-python==3.0.13
+fakeredis[lua]==2.41.0

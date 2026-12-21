@@ -29,6 +29,20 @@ MATCH p=(root)-[r:LOCATED_IN|INTERSECTS|AFFECTS|EVENT_LOCATION_REF]-(n:KG_NODE)
 WHERE n.graph_version=$version AND r.graph_version=$version
   AND ($roads IS NULL OR (n:RoadEdgeNode AND n.road_edge_id IN $roads AND type(r) = 'INTERSECTS'))
 """
+_NETWORK = """
+MATCH (root)-[r:FLOWS_TO|LOCATED_IN|INTERSECTS|AFFECTS|EVENT_LOCATION_REF]-(n:KG_NODE)
+WHERE n.graph_version=$version AND r.graph_version=$version
+WITH g, root, r, n, EXISTS {
+  MATCH (n)<-[road:ON_ROAD]-(crossing:CrossingNode)-[cross:CROSSES]->(river:RiverReachNode)
+  WHERE road.graph_version=$version AND crossing.graph_version=$version
+    AND cross.graph_version=$version AND river.graph_version=$version
+} AS has_crossing
+ORDER BY has_crossing DESC, n.business_key
+WITH g, root, n.node_type AS kind, type(r) AS predicate, startNode(r)=root AS outbound,
+     collect({node:n, edge:r})[0..4] AS sample
+UNWIND sample AS item
+WITH g, root, item.node AS n, item.edge AS r
+"""
 _RELATION_RESULT = """
 RETURN { id: root.node_id, key: root.business_key, kind: root.node_type } AS root,
        { id: n.node_id, key: n.business_key, kind: n.node_type,
@@ -49,14 +63,7 @@ def graph_neighbours(driver, release, basin_id, mode, hops, roads=None):
     }
     nearby = _NEARBY + _RELATION_RESULT
     if roads is None:
-        # Keep roads that expose a complete crossing relationship visible on the first page.
-        nearby = _NEARBY + """
-        WITH g, root, r, n, EXISTS {
-          MATCH (n)<-[road:ON_ROAD]-(crossing:CrossingNode)-[cross:CROSSES]->(river:RiverReachNode)
-          WHERE road.graph_version=$version AND crossing.graph_version=$version
-            AND cross.graph_version=$version AND river.graph_version=$version
-        } AS has_crossing
-        """ + _RELATION_RESULT.replace("ORDER BY node.kind", "ORDER BY has_crossing DESC, node.kind")
+        nearby = _NETWORK + _RELATION_RESULT
     query = nearby if mode == "nearby" else f"""
         MATCH p={traversal[mode]}
         WHERE all(x IN nodes(p) WHERE x.graph_version=$version)
@@ -87,12 +94,22 @@ def graph_neighbours(driver, release, basin_id, mode, hops, roads=None):
 
 
 _LINK_STEPS = {
-    "RoadEdgeNode": "(root:RoadEdgeNode)<-[r:ON_ROAD]-(n:CrossingNode)",
-    "CrossingNode": "(root:CrossingNode)-[r:CROSSES]->(n:RiverReachNode)",
+    "BasinNode": "(root:BasinNode)-[r:FLOWS_TO|LOCATED_IN|INTERSECTS|AFFECTS|EVENT_LOCATION_REF]-(n:KG_NODE)",
+    "RoadEdgeNode": "(root:RoadEdgeNode)-[r:ON_ROAD|INTERSECTS|SNAPPED_TO]-(n:KG_NODE)",
+    "CrossingNode": "(root:CrossingNode)-[r:CROSSES|ON_ROAD]-(n:KG_NODE)",
+    "RiverReachNode": "(root:RiverReachNode)-[r:RIVER_FLOWS_TO|CROSSES|INTERSECTS]-(n:KG_NODE)",
+    "FacilityNode": "(root:FacilityNode)-[r:LOCATED_IN|HAS_ACCESS_POINT]-(n:KG_NODE)",
+    "SettlementNode": "(root:SettlementNode)-[r:LOCATED_IN|HAS_ACCESS_POINT]-(n:KG_NODE)",
+    "AccessPointNode": "(root:AccessPointNode)-[r:HAS_ACCESS_POINT|SNAPPED_TO]-(n:KG_NODE)",
+    "FloodEventNode": "(root:FloodEventNode)-[r:AFFECTS|EVENT_LOCATION_REF|MENTIONS]-(n:KG_NODE)",
 }
+GraphNodeKind = Literal[
+    "BasinNode", "RoadEdgeNode", "CrossingNode", "RiverReachNode", "FacilityNode",
+    "SettlementNode", "AccessPointNode", "FloodEventNode",
+]
 
 
-def graph_links(driver, release, node_kind, node_id):
+def graph_links(driver, release, node_kind, node_id, offset=0):
     version = release.graph_version
     result = {"status": "UNAVAILABLE", "graph_version": version, "rows": [], "truncated": False}
     if driver is None:
@@ -103,10 +120,13 @@ def graph_links(driver, release, node_kind, node_id):
         MATCH """ + step + """
         WHERE root.node_id=$node AND root.graph_version=$version
           AND n.graph_version=$version AND r.graph_version=$version
-        """ + _RELATION_RESULT.replace("LIMIT 80", "LIMIT 81")
+        """ + _RELATION_RESULT.replace(
+            "ORDER BY node.kind, node.key LIMIT 80",
+            "ORDER BY node.kind, node.key, edges[0].id SKIP $offset LIMIT 81",
+        )
     try:
         rows, _, _ = driver.execute_query(
-            Cypher(query, timeout=6), version=version, node=node_id, routing_=RoutingControl.READ,
+            Cypher(query, timeout=6), version=version, node=node_id, offset=offset, routing_=RoutingControl.READ,
         )
         if not rows:
             ready, _, _ = driver.execute_query(
@@ -123,14 +143,17 @@ def graph_links(driver, release, node_kind, node_id):
 
 @router.get("/graph/links")
 def expand_graph(request: Request, repository: Repository, release_id: Identifier,
-                 target_time: AwareDatetime, node_kind: Literal["RoadEdgeNode", "CrossingNode"],
-                 node_id: Identifier):
+                 target_time: AwareDatetime, node_kind: GraphNodeKind,
+                 node_id: Identifier, offset: Annotated[int, Query(ge=0)] = 0):
     release = repository.get(release_id)
     target = release.target(target_time)
     driver = getattr(request.app.state, "kg_driver", None)
+    graph = graph_links(driver, release, node_kind, node_id, offset)
     return {
         **identity(release.simulation_id), "release_id": release.release_id,
-        "target_time": target.isoformat(), "graph": graph_links(driver, release, node_kind, node_id),
+        "target_time": target.isoformat(), "graph": graph,
+        "locations": graph_locations(graph, lambda table, id_col, version_col, pairs:
+            published_graph_locations(repository, release, table, id_col, version_col, pairs)),
     }
 
 
@@ -219,6 +242,50 @@ def related_overlay(repository, release, graph):
     return features
 
 
+_GRAPH_GEOMETRIES = {
+    "RoadEdgeNode": ("silver.dim_road_edge", "road_edge_id", "road_version"),
+    "RiverReachNode": ("silver.dim_river_reach", "river_reach_id", "river_version"),
+    "CrossingNode": ("silver.river_crossing", "crossing_id", "geometry_processing_version"),
+    "FacilityNode": ("silver.dim_facility", "facility_id", "facility_version"),
+    "SettlementNode": ("silver.dim_settlement", "settlement_id", "settlement_version"),
+}
+
+
+def graph_locations(graph, read):
+    nodes = {row["node"]["id"]: row["node"] for row in graph["rows"]}
+    locations = []
+    for kind, (table, id_column, version_column) in _GRAPH_GEOMETRIES.items():
+        by_key = {
+            (node["key"], node["version"]): node_id for node_id, node in nodes.items()
+            if node["kind"] == kind and node.get("version")
+        }
+        if not by_key:
+            continue
+        try:
+            records = read(table, id_column, version_column, by_key.keys())
+        except ServingUnavailable:
+            continue
+        for key, version, geometry in records:
+            if geometry and (key, version) in by_key:
+                locations.append({
+                    "type": "Feature", "geometry": geometry,
+                    "properties": {"node_id": by_key[key, version]},
+                })
+    return {"type": "FeatureCollection", "features": locations}
+
+
+def published_graph_locations(repository, release, table, id_column, version_column, pairs):
+    values = ", ".join(f"({sql_text(key)},{sql_text(version)})" for key, version in sorted(pairs))
+    records = repository.trino.query(f"""
+        SELECT t.{id_column} AS id, t.{version_column} AS version,
+               to_geojson_geometry(ST_GeomFromBinary(t.geometry_wkb)) AS shape
+        FROM lakehouse.{table} FOR VERSION AS OF {release.snapshot(table)} t
+        JOIN (VALUES {values}) k(id,version) ON t.{id_column}=k.id AND t.{version_column}=k.version
+        WHERE t.crs='EPSG:4326' AND t.geometry_wkb IS NOT NULL
+    """, max_rows=len(pairs))
+    return [(row["id"], row["version"], json.loads(row["shape"])) for row in records]
+
+
 def _features(rows, kind):
     return [
         {
@@ -281,6 +348,8 @@ def explain(
         "facilities": facilities,
         **identity(getattr(release, "simulation_id", None)), "release_id": release.release_id, "target_time": target.isoformat(), "basin_id": basin_id,
         "impact": impact, "graph": graph, "warnings": warnings,
+        "locations": graph_locations(graph, lambda table, id_col, version_col, pairs:
+            published_graph_locations(repository, release, table, id_col, version_col, pairs)),
         "roads": [{key: value for key, value in row.items() if key != "geometry_json"} for row in roads],
         "overlay": {"type": "FeatureCollection", "features": features},
     }

@@ -11,7 +11,7 @@
   gap: 7px;
 }
 .basin-panel .basin-origin {
-  color: #42c6fc;
+  color: light-dark(#075778, #42c6fc);
 }
 .basin-panel .basin-origin + h2 {
   font-size: 18px;
@@ -19,7 +19,7 @@
 }
 .basin-prompt {
   text-align: center;
-  color: #75c9ed;
+  color: light-dark(#075778, #75c9ed);
   padding: 24px 15px 12px;
 }
 .basin-prompt svg {
@@ -28,7 +28,7 @@
 .basin-stamp,
 .signal-reference {
   font-size: 11.5px;
-  color: #a3b8ce;
+  color: light-dark(#405e78, #a3b8ce);
 }
 .basin-stamp {
   margin-bottom: 13px;
@@ -46,7 +46,7 @@
   font-size: 12px;
 }
 .basin-note {
-  color: #ffce83;
+  color: light-dark(#714500, #ffce83);
   font-size: 12px;
   margin: 7px 0;
 }
@@ -56,13 +56,13 @@
   gap: 13px;
 }
 .signal-label {
-  color: #e1ebf6;
+  color: light-dark(#182e43, #e1ebf6);
   font-size: 13px;
 }
 .signal-label strong {
   margin-left: auto;
   font-size: 14px;
-  color: white;
+  color: light-dark(#182e43, white);
 }
 .signal-label i {
   width: 7px;
@@ -75,7 +75,7 @@
 .signal-track {
   position: relative;
   height: 5px;
-  background: #273c52;
+  background: light-dark(#e7eff6, #273c52);
   margin: 6px 0;
   border-radius: 4px;
 }
@@ -96,16 +96,16 @@
   grid-template-columns: repeat(3, 1fr);
   padding-block: 10px;
   border-radius: 8px;
-  background: #182b41;
+  background: light-dark(#e7eff6, #182b41);
   text-align: center;
 }
 .basin-cn > div + div {
-  border-left: 1px solid #33455d;
+  border-left: 1px solid light-dark(#c6d5e2, #33455d);
 }
 .basin-cn dt,
 .basin-soil {
   font-size: 12px;
-  color: #a9bfd5;
+  color: light-dark(#405e78, #a9bfd5);
 }
 .basin-cn dd {
   font-size: 15px;
@@ -116,7 +116,7 @@
   margin: 10px 0;
 }
 .basin-soil b {
-  color: white;
+  color: light-dark(#182e43, white);
 }
 .basin-panel details {
   margin: 0;
@@ -124,17 +124,17 @@
   font-size: 12px;
   line-height: 1.55;
   overflow-wrap: anywhere;
-  color: #afc1d6;
-  border-top: 1px solid #26394f;
+  color: light-dark(#405e78, #afc1d6);
+  border-top: 1px solid light-dark(#c6d5e2, #26394f);
 }
 .basin-panel summary {
-  color: #d5e5f6;
+  color: light-dark(#182e43, #d5e5f6);
   cursor: pointer;
   font-weight: 560;
 }
 .basin-panel summary:hover,
 .basin-panel summary::marker {
-  color: #42c6fc;
+  color: light-dark(#075778, #42c6fc);
 }
 .basin-panel details ul {
   margin: 8px 0 0;

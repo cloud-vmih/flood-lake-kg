@@ -19,6 +19,7 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.models import (
 from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import (
     build_runtime as build_assessment_runtime,
 )
+from flashflood_data.pipelines.gold_scs_cn_reference.live_pdir import load_live_pdir_study
 from flashflood_data.pipelines.gold_scs_cn_reference.models import (
     ALGORITHM_VERSION,
     HOUR,
@@ -35,7 +36,6 @@ from flashflood_data.pipelines.gold_scs_cn_reference.models import (
     SeasonalPublishRequest,
     expected_samples,
 )
-from flashflood_data.pipelines.gold_scs_cn_reference.live_pdir import load_live_pdir_study
 from flashflood_data.pipelines.gold_scs_cn_reference.seasonal import load_study, study_path
 from flashflood_data.shared.gold_scs_cn_reference_tables import REFERENCE, REFERENCE_TABLE
 from flashflood_data.shared.metadata.registry import load_dataset_registry

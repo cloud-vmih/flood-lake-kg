@@ -12,8 +12,9 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import "maplibre-gl/dist/maplibre-gl.css";
+import type { NativeRainFrame } from "./nativeRain";
 import type { BasinGeometry, RoutingPoint, RoutingResult } from "../../api/client";
-import { levels, mapPriority, mapPriorityLabel, trialLevels } from "./priority";
+import { basinPriority, levels, mapPriority, mapPriorityLabel, residentPriorityLabels, trialLevels } from "./priority";
 import { mapMetrics, type Metric, type PriorityFilter } from "./Overview";
 import { categories, colorScale, isRaster, rasterSampler, valueLabel, type Facilities } from "./mapData";
 import { addLabels, addReferenceLayers } from "./contextLayers";
@@ -23,6 +24,8 @@ const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };
 const BASINS = "basins";
 const ROUTES = "release-routes";
 const OVERLAY = "release-context";
+const KG = "kg-network";
+const ACCESSIBILITY = "accessibility";
 
 export default function BasinMap({
   layer,
@@ -36,6 +39,9 @@ export default function BasinMap({
   metric,
   filter,
   overlay,
+  kgNetwork,
+  accessibility,
+  selectGraphNode,
   overlays,
   places,
   reference,
@@ -48,7 +54,11 @@ export default function BasinMap({
   terrainPriority = false,
   onPick,
   highlighted,
+  followHighlight = true,
   published,
+  nativeRain,
+  emphasizeContext = false,
+  publicLabels = false,
 }: {
   reference: ReferenceKey[];
   facilities?: Facilities["features"];
@@ -61,18 +71,25 @@ export default function BasinMap({
   terrainPriority?: boolean;
   onPick: (id: string | { longitude: number; latitude: number }) => void;
   highlighted?: string;
+  followHighlight?: boolean;
   published: boolean;
+  nativeRain?: NativeRainFrame;
+  emphasizeContext?: boolean;
+  publicLabels?: boolean;
   layer: BasinGeometry | null;
   version?: string;
   selected: string;
   selectedBasins?: string[];
-  onSelect: (basin: string) => void;
+  onSelect: (basin: string, area?: string) => void;
   origin?: RoutingPoint;
   destination?: RoutingPoint;
   route?: RoutingResult;
   metric: Metric;
   filter: PriorityFilter;
   overlay?: FeatureCollection;
+  kgNetwork?: FeatureCollection;
+  accessibility?: FeatureCollection;
+  selectGraphNode?: (id: string) => void;
   overlays: string[];
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -90,8 +107,8 @@ export default function BasinMap({
   useEffect(() => {
     sampler.current = isRaster(metric) ? rasterSampler(metric) : null;
   }, [metric]);
-  const interaction = useRef({ metric, onPick, pickPoints, published });
-  interaction.current = { metric, onPick, pickPoints, published };
+  const interaction = useRef({ metric, onPick, pickPoints, published, terrainPriority, selectGraphNode, publicLabels });
+  interaction.current = { metric, onPick, pickPoints, published, terrainPriority, selectGraphNode, publicLabels };
 
   useEffect(() => {
     if (!host.current) return;
@@ -218,6 +235,31 @@ export default function BasinMap({
           "circle-stroke-color": "#182834",
         },
       });
+      instance.addSource(KG, { type: "geojson", data: EMPTY });
+      instance.addLayer({
+        id: "kg-links", type: "line", source: KG, filter: ["all", ["has", "graph_link"], ["!", ["has", "arrow"]]],
+        paint: {
+          "line-width": 2.5, "line-dasharray": [1.5, 1.4],
+          "line-color": ["case", ["==", ["get", "flow"], true], "#72e5be", "#bfd2ff"],
+        },
+      });
+      instance.addLayer({
+        id: "kg-flow-arrows", type: "line", source: KG, filter: ["has", "arrow"],
+        paint: { "line-width": 3, "line-color": "#72e5be" },
+      });
+      instance.addLayer({
+        id: "kg-nodes", type: "circle", source: KG, filter: ["has", "node_id"],
+        paint: {
+          "circle-radius": ["case", ["boolean", ["get", "focused"], false], 8, 5], "circle-color": ["get", "color"],
+          "circle-stroke-width": 2,
+          "circle-stroke-color": ["case", ["boolean", ["get", "focused"], false], "#ffffff", "#0c1826"],
+        },
+      });
+      instance.addSource(ACCESSIBILITY, { type: "geojson", data: EMPTY });
+      instance.addLayer({ id: ACCESSIBILITY, type: "circle", source: ACCESSIBILITY, paint: {
+        "circle-radius": 6, "circle-color": ["get", "color"],
+        "circle-stroke-width": 2, "circle-stroke-color": "#162738",
+      } });
       instance.addSource(ROUTES, { type: "geojson", data: EMPTY });
       instance.addLayer({
         id: "route-baseline",
@@ -280,7 +322,7 @@ export default function BasinMap({
       instance.on("mouseleave", hide);
       instance.on("movestart", hide);
       instance.on("mousemove", (event) => {
-        const { pickPoints, metric, published } = interaction.current;
+        const { pickPoints, metric, published, terrainPriority } = interaction.current;
         const hits = instance.queryRenderedFeatures(event.point, {
           layers: pickPoints
             ? ["pick-points"]
@@ -291,6 +333,7 @@ export default function BasinMap({
                 "pick-points",
                 "context-facilities",
                 "context-rivers",
+                "kg-nodes", "kg-links", ACCESSIBILITY,
                 "basin-fill",
                 "commune-area", "district-area",
                 "roads",
@@ -310,14 +353,20 @@ export default function BasinMap({
         const road = hits.find((h) => ["roads", "local-roads"].includes(h.layer.id))?.properties;
         const river = hits.find((h) => h.layer.id === "rivers")?.properties;
         const info: string[] = [];
+        const accessPoint = hits.find(hit => hit.layer.id === ACCESSIBILITY)?.properties;
+        if (accessPoint) info.push(String(accessPoint.name), String(accessPoint.status));
+        const kgHit = hits.find(hit => hit.layer.id.startsWith("kg-"))?.properties;
+        if (kgHit?.name) info.push([kgHit.name, kgHit.priority_label].filter(Boolean).join(" · "));
         if (other) info.push(other.name || other.label);
         if (asset) info.push(asset.name || asset.title, asset.name ? asset.title : "");
         if (commune) info.push(commune);
         if (district) info.push(district + " · huyện năm 2020");
-        if (basin) info.push("Lưu vực " + basin.basin_id);
+        const basinNamedByKg = kgHit?.name === "Lưu vực " + basin?.basin_id && Boolean(kgHit?.priority_label);
+        if (basin && !basinNamedByKg) info.push("Lưu vực " + basin.basin_id);
         if (!pickPoints && isRaster(metric)) {
           const label = sampler.current?.(event.lngLat.lng, event.lngLat.lat);
           if (label) info.push(mapMetrics[metric].label + " · " + label);
+          if (basin && published && metric === "elevation" && terrainPriority) info.push(mapPriorityLabel(basin));
         } else if (basin && metric !== "priority") {
           info.push(
             mapMetrics[metric].label +
@@ -326,7 +375,11 @@ export default function BasinMap({
                 ? "Thiếu dữ liệu"
                 : valueLabel(Number(basin[metric])) + " " + mapMetrics[metric].unit),
           );
-        } else if (basin && published) info.push(mapPriorityLabel(basin));
+          if (metric === "rainfall_mm" && typeof basin.rain_coverage === "number")
+            info.push("Độ phủ " + valueLabel(basin.rain_coverage * 100) + "%");
+        } else if (basin && published && !basinNamedByKg) {
+          info.push(interaction.current.publicLabels ? residentPriorityLabels[basinPriority(basin)] : mapPriorityLabel(basin));
+        }
         if (road) info.push([road.name || road.ref || "Đường OSM", road.highway].filter(Boolean).join(" · "));
         if (river) info.push("Sông suối · Bậc " + river.order);
         if (pickPoints && !other) {
@@ -336,7 +389,7 @@ export default function BasinMap({
           hide();
           return;
         }
-        canvas.style.cursor = basin || asset || other ? "pointer" : pickPoints ? "crosshair" : "";
+        canvas.style.cursor = basin || asset || other || kgHit?.node_id ? "pointer" : pickPoints ? "crosshair" : "";
         tooltip.textContent = info.filter(Boolean).join("\n");
         tooltip.hidden = false;
         tooltip.style.left =
@@ -347,6 +400,12 @@ export default function BasinMap({
         const { pickPoints, onPick } = interaction.current;
         popup.current?.remove();
         if (!pickPoints) {
+          const kgHit = instance.queryRenderedFeatures(event.point, { layers: ["kg-nodes"] })[0];
+          if (kgHit?.properties.node_id && interaction.current.selectGraphNode) {
+            interaction.current.selectGraphNode(String(kgHit.properties.node_id));
+            hide();
+            return;
+          }
           const asset = instance.queryRenderedFeatures(event.point, {
             layers: ["asset-pin", "asset-line", "asset-area"],
           })[0]?.properties;
@@ -372,8 +431,10 @@ export default function BasinMap({
         const hit = instance.queryRenderedFeatures(event.point, {
           layers: pickPoints ? ["pick-points"] : ["basin-fill"],
         })[0];
+        const area = !pickPoints
+          ? instance.queryRenderedFeatures(event.point, { layers: ["commune-area"] })[0]?.properties
+          : undefined;
         if (!pickPoints) {
-          const area = instance.queryRenderedFeatures(event.point, { layers: ["commune-area"] })[0]?.properties;
           const district = instance.queryRenderedFeatures(event.point, { layers: ["district-area"] })[0]?.properties;
           const sample = sampler.current?.(event.lngLat.lng, event.lngLat.lat);
           if (area || sample || district) {
@@ -386,7 +447,7 @@ export default function BasinMap({
         }
         if (pickPoints) {
           onPick(hit?.properties.id ?? { longitude: event.lngLat.lng, latitude: event.lngLat.lat });
-        } else if (hit) select.current(String(hit.properties.basin_id));
+        } else if (hit) select.current(String(hit.properties.basin_id), area?.name);
         hide();
       });
       setReady(true);
@@ -484,6 +545,16 @@ export default function BasinMap({
   }, [ready, overlay, overlays]);
 
   useEffect(() => {
+    if (!ready) return;
+    map.current?.getSource<GeoJSONSource>(KG)?.setData(kgNetwork ?? EMPTY);
+  }, [ready, kgNetwork]);
+
+  useEffect(() => {
+    if (!ready) return;
+    map.current?.getSource<GeoJSONSource>(ACCESSIBILITY)?.setData(accessibility ?? EMPTY);
+  }, [ready, accessibility]);
+
+  useEffect(() => {
     if (ready) map.current?.setFilter("basin-selected", selectedBasins?.length
       ? ["in", ["get", "basin_id"], ["literal", selectedBasins]]
       : ["==", ["get", "basin_id"], selected]);
@@ -556,7 +627,8 @@ export default function BasinMap({
     }
     instance.setLayoutProperty("satellite", "visibility", basemap === "satellite" ? "visible" : "none");
     instance.setPaintProperty("background", "background-color", basemap === "light" ? "#d7ded4" : "#0b1827");
-    instance.setPaintProperty("relief", "raster-opacity", basemap === "light" ? 0.37 : 1);
+    const reliefStrength = basemap === "light" ? 0.37 : 1;
+    instance.setPaintProperty("relief", "raster-opacity", emphasizeContext ? reliefStrength * 0.5 : reliefStrength);
     const loadLocal = () => {
       if (showRoads && instance.getZoom() >= 9 && !localLoaded.current) {
         localLoaded.current = true;
@@ -574,7 +646,7 @@ export default function BasinMap({
       instance.off("zoomend", loadLocal);
       removeLabels?.();
     };
-  }, [ready, reference, places, districtPlaces, !!pickPoints, basemap]);
+  }, [ready, reference, places, districtPlaces, !!pickPoints, basemap, emphasizeContext]);
 
   useEffect(() => {
     if (!ready || !map.current) return;
@@ -631,6 +703,29 @@ export default function BasinMap({
     return () => { instance.off("moveend", draw); clear(); };
   }, [ready, pickPoints, focus?.routePointId]);
 
+  useEffect(() => {
+    const instance = map.current;
+    if (!ready || !instance || !emphasizeContext) return;
+    const backgroundLayers = ["communes", "commune-casing", "districts", "district-casing",
+      "roads", "road-casing", "local-roads", "rivers", "river-casing"];
+    const original = backgroundLayers.map(id => [id, instance.getPaintProperty(id, "line-opacity")] as const);
+    for (const [id, opacity] of original) {
+      if (typeof opacity === "number") instance.setPaintProperty(id, "line-opacity", 0.42 * opacity);
+      else if (Array.isArray(opacity)) {
+        // Zoom expressions must stay at the top level for MapLibre paint properties.
+        const firstOutput = opacity[0] === "step" ? 2 : 4;
+        instance.setPaintProperty(id, "line-opacity", opacity.map((value, index) =>
+          index >= firstOutput && (index - firstOutput) % 2 === 0
+            ? typeof value === "number" ? value * 0.42 : ["*", value, 0.42] : value,
+        ));
+      }
+    }
+    return () => {
+      if (map.current !== instance) return;
+      for (const [id, opacity] of original) instance.setPaintProperty(id, "line-opacity", opacity);
+    };
+  }, [ready, emphasizeContext]);
+
   const applied = useRef<Focus | null>(null);
   useEffect(() => {
     const instance = map.current;
@@ -667,6 +762,7 @@ export default function BasinMap({
         2.5,
       ]);
     }
+    if (!followHighlight) return;
     const item =
       highlighted &&
       overlay?.features.find((f) => [f.properties?.id, f.properties?.road_edge_id].includes(highlighted));
@@ -681,7 +777,24 @@ export default function BasinMap({
         bounds.extend([x, y]);
       if (!bounds.isEmpty()) instance.fitBounds(bounds, { padding: 55, maxZoom: 13 });
     }
-  }, [ready, highlighted, overlay]);
+  }, [ready, highlighted, overlay, followHighlight]);
+
+  useEffect(() => {
+    const instance = map.current;
+    if (!ready || !instance || !nativeRain) return;
+    const id = "native-rain";
+    instance.addSource(id, { type: "raster", tiles: [new URL(nativeRain.tile_url, location.origin).href
+      .replaceAll("%7B", "{").replaceAll("%7D", "}")], tileSize: 256,
+      bounds: nativeRain.bounds, maxzoom: nativeRain.max_zoom });
+    instance.addLayer({ id, type: "raster", source: id, paint: {
+      "raster-resampling": "nearest", "raster-fade-duration": 0,
+    } }, "basin-fill");
+    return () => {
+      if (map.current !== instance) return;
+      if (instance.getLayer(id)) instance.removeLayer(id);
+      if (instance.getSource(id)) instance.removeSource(id);
+    };
+  }, [ready, nativeRain?.tile_url]);
 
   useEffect(() => {
     if (!ready || !map.current) return;
@@ -690,12 +803,12 @@ export default function BasinMap({
       map.current.setLayoutProperty(id, "visibility", metric === id ? "visible" : "none");
     map.current.setLayoutProperty("basin-terrain-priority", "visibility",
       metric === "elevation" && terrainPriority && published ? "visible" : "none");
-    map.current.setPaintProperty(
-      "basin-fill",
-      "fill-opacity",
-      isRaster(metric) ? 0 : Math.min(opacity, metric !== "priority" ? 0.92 : published ? 1 : 0.24),
-    );
-  }, [ready, published, metric, opacity, terrainPriority]);
+    const fillOpacity = nativeRain || isRaster(metric) ? 0
+      : Math.min(opacity, metric !== "priority" ? 0.92 : published ? 1 : 0.24);
+    map.current.setPaintProperty("basin-fill", "fill-opacity", emphasizeContext
+      ? ["case", ["==", ["get", "basin_id"], selected], fillOpacity * 0.75, fillOpacity * 0.35]
+      : fillOpacity);
+  }, [ready, published, metric, opacity, terrainPriority, nativeRain, emphasizeContext, selected]);
   useEffect(() => {
     if (!ready || !map.current) return;
     popup.current?.remove();

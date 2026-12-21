@@ -10,19 +10,20 @@ from flashflood_data.serving.impact.explain import graph_links
 
 
 @pytest.mark.parametrize(
-    ("kind", "relation", "child"),
-    [("RoadEdgeNode", "ON_ROAD", "CrossingNode"), ("CrossingNode", "CROSSES", "RiverReachNode")],
+    ("kind", "relation"),
+    [("BasinNode", "FLOWS_TO"), ("RoadEdgeNode", "ON_ROAD"), ("CrossingNode", "CROSSES"),
+     ("RiverReachNode", "RIVER_FLOWS_TO"), ("FacilityNode", "HAS_ACCESS_POINT")],
 )
-def test_expansion_reads_one_version_and_indicates_truncation(kind, relation, child):
+def test_expansion_reads_one_version_and_indicates_truncation(kind, relation):
     driver = Mock()
     records = [Mock(**{"data.return_value": {"id": i}}) for i in range(81)]
     driver.execute_query.return_value = (records, None, None)
-    result = graph_links(driver, SimpleNamespace(graph_version="pinned"), kind, "shared-node")
+    result = graph_links(driver, SimpleNamespace(graph_version="pinned"), kind, "shared-node", offset=80)
     args, params = driver.execute_query.call_args
     cypher = str(args[0])
     assert params["version"] == "pinned" and params["node"] == "shared-node"
-    assert "LIMIT 81" in cypher
-    assert relation in cypher and child in cypher
+    assert "SKIP $offset LIMIT 81" in cypher and params["offset"] == 80
+    assert relation in cypher and f"root:{kind}" in cypher
     assert all(f"{item}.graph_version=$version" in cypher for item in ("root", "n", "r"))
     assert result["graph_version"] == "pinned" and result["truncated"]
     assert result["rows"] == [{"id": i} for i in range(80)]

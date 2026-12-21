@@ -1,8 +1,8 @@
 """Spark quality and output projection checks for the facilities publish stage."""
 
-from pathlib import Path
 import struct
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -125,7 +125,7 @@ def test_new_policy_version_closes_previous_current_facility_version(spark):
         "geometry_wkb BINARY, crs STRING, capacity INT, criticality_level INT, "
         "source_object_id STRING, valid_from TIMESTAMP, valid_to TIMESTAMP, is_current BOOLEAN"
     )
-    valid_from = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    valid_from = datetime(2026, 1, 1, tzinfo=UTC)
     existing = spark.createDataFrame(
         [("facility-a", "policy-v1", "healthcare", "Clinic", _point_wkb(0.2, 0.2), "EPSG:4326", None, None, "osm-a", valid_from, None, True)],
         schema,
@@ -136,7 +136,7 @@ def test_new_policy_version_closes_previous_current_facility_version(spark):
     )
 
     result = _retire_superseded_facilities(
-        existing, incoming, datetime(2026, 2, 1, tzinfo=timezone.utc)
+        existing, incoming, datetime(2026, 2, 1, tzinfo=UTC)
     ).orderBy("facility_version").collect()
 
     assert [(row.facility_version, row.is_current) for row in result] == [
