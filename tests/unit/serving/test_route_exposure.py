@@ -83,7 +83,7 @@ def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions
     monkeypatch.setattr(service, "_manifest", lambda release_id: manifest)
     monkeypatch.setattr(service, "_read", read)
     terrain = RoadTerrain(read, None, "v1", None)
-    monkeypatch.setattr(service, "_route_data", lambda *args: (network, points, terrain, None, []))
+    monkeypatch.setattr(service, "_route_data", lambda *args: (network, points, terrain, None))
 
     request = {"release_id": "test-release", "target_time": TARGET, "origin": "a", "destination": "b"}
     output = service.compare(request)
@@ -94,6 +94,7 @@ def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions
     assert output["risk_aware"]["travel_time_s"] == 200
     if identical_routes:
         baseline = output["baseline"]
+        assert output["main_matches_baseline"] is True
         assert baseline["ordered_edge_refs"] == output["risk_aware"]["ordered_edge_refs"]
         assert baseline["warning_distance_m"] == pytest.approx(500, abs=1)
         assert baseline["priority_review_distance_m"] == pytest.approx(100, abs=1)
@@ -108,6 +109,8 @@ def test_release_route_can_cross_another_warning_basin_and_keeps_hard_exclusions
         return
     assert output["alternative"] is None
     assert output["detour"]["edge_ids"] == ["east", "reenter"]
+    assert output["main_matches_baseline"] is False
+    assert output["detour"]["non_main_distance_m"] > 0
     assert output["detour"]["priority_review_distance_m"] > output["risk_aware"]["priority_review_distance_m"]
     assert "closed" not in output["baseline"]["edge_ids"]
     assert output["baseline"]["comparison_context"] == "baseline"

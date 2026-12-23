@@ -87,8 +87,9 @@ def read_active_weather_observations(spark, snapshot_manager, output_snapshot,
     from flashflood_data.pipelines.silver_weather.revisions import active_weather_observations
 
     evidence = result_manifest.get("selection_evidence") or {}
-    if (result_manifest.get("algorithm_version") != ALGORITHM_VERSION or
-            evidence.get("algorithm_version") != ALGORITHM_VERSION):
+    algorithm_version = result_manifest.get("algorithm_version")
+    if (algorithm_version not in (ALGORITHM_VERSION, "weather-normalize-aggregate-v4-coverage") or
+            evidence.get("algorithm_version") != algorithm_version):
         raise ValueError("weather selection evidence algorithm mismatch")
     if evidence.get("build_signature") != result_manifest.get("build_signature"):
         raise ValueError("weather selection evidence signature mismatch")

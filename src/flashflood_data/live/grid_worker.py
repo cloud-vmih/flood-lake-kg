@@ -67,11 +67,7 @@ class GridWorker:
         receipt = load_event_receipt(self.runtime, event)
         row = receipt.row
         grid = self.runtime.read_source_grid()
-        selection = json.loads(row.selection_json)
-        if (event["scope_id"], selection["source_grid_version"], selection.get("cell_selection_digest")) != (
-            grid.scope_id, grid.source_grid_version, grid.cell_selection_digest,
-        ):
-            raise ValueError("grid receipt does not match the current grid or AOI")
+        receipt.require_grid(grid)
         _, version, weight_snapshot, weights = self.load_weights(grid)
         evaluation = self.runtime.bronze_service().evaluate_live_object(
             row, cell_indices=grid.cell_index_by_grid_id.values(),
@@ -102,6 +98,9 @@ class GridWorker:
             "generated_at": datetime.now(UTC).isoformat(), "windows": windows,
         }
         status = publish_grid(redis, document)
+        if status == "CONFLICT":
+            _LOG.warning("grid receipt has conflicting revision evidence event_id=%s scope=%s available_at=%s",
+                         receipt.event_id, scope, document["available_at"])
         if status in {"LATEST", "HISTORICAL", "REPLAY"}:
             producer.send(PROVISIONAL_TOPIC, key=f"{scope}/{receipt.source_key}".encode(), value=json.dumps({
                 "event_type": PROVISIONAL_TOPIC, "kind": "grid", "scope_id": scope,

@@ -65,7 +65,14 @@ lakehouse-all-up: lakehouse-init
 	docker compose --profile query --profile query-ui up -d --no-deps --force-recreate --wait cloudbeaver
 	docker compose run --no-deps --rm polaris-bootstrap
 
-.PHONY: simulation-up
+.PHONY: dashboard-up simulation-up
+dashboard-up: lakehouse-init
+	tools/bootstrap/check_docker_access.sh
+	LIVE_SIMULATION_ENABLED=true docker compose --profile query --profile kg --profile live --profile live-worker --profile simulation up -d --wait \
+		neo4j redis live-api tomorrow-collector tomorrow-relay tomorrow-stream \
+		simulation-api simulation-worker simulation-dispatch dashboard-routing dashboard-api dashboard-web
+	@printf '%s\n' 'http://127.0.0.1:8097/'
+
 simulation-up: lakehouse-init
 	tools/bootstrap/check_docker_access.sh
 	docker compose --profile '*' up -d --wait \
@@ -120,8 +127,8 @@ query-status:
 
 query-smoke:
 	tools/bootstrap/check_docker_access.sh
-	docker compose --profile query exec -T trino trino --catalog lakehouse --execute 'SHOW TABLES FROM lakehouse.meta'
-	docker compose --profile query exec -T trino trino --catalog lakehouse --execute 'SELECT object_id FROM lakehouse.meta.source_objects LIMIT 1'
+	docker compose --profile query exec -T -e 'JAVA_TOOL_OPTIONS=-Xms16m -Xmx96m' trino trino --catalog lakehouse --execute 'SHOW TABLES FROM lakehouse.meta'
+	docker compose --profile query exec -T -e 'JAVA_TOOL_OPTIONS=-Xms16m -Xmx96m' trino trino --catalog lakehouse --execute 'SELECT object_id FROM lakehouse.meta.source_objects LIMIT 1'
 
 query-down:
 	tools/bootstrap/check_docker_access.sh

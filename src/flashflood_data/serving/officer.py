@@ -53,8 +53,8 @@ def briefing(repository: Repository, release_id: Identifier, target_time: AwareD
                   AND crs = 'EPSG:4326' AND geometry_wkb IS NOT NULL
             ), assessed AS (
                 SELECT b.basin_id, ST_GeomFromBinary(b.geometry_wkb) AS geom,
-                    CASE WHEN a.data_status = 'OK' AND a.priority_level IN ('PRIORITY_REVIEW', 'NOT_FLAGGED')
-                           OR a.data_status IN ('OK','PARTIAL') AND a.priority_level = 'MONITOR'
+                    CASE WHEN (a.data_status = 'OK' AND a.priority_level IN ('PRIORITY_REVIEW', 'NOT_FLAGGED'))
+                           OR (a.data_status IN ('OK','PARTIAL') AND a.priority_level = 'MONITOR')
                          THEN a.priority_level ELSE 'UNKNOWN' END AS level
                 FROM lakehouse.{_IMPACT} FOR VERSION AS OF {release.snapshot(_IMPACT, output=True)} i
                 JOIN lakehouse.{_BASINS} FOR VERSION AS OF {release.snapshot(_BASINS)} b
@@ -67,8 +67,10 @@ def briefing(repository: Repository, release_id: Identifier, target_time: AwareD
             SELECT admin_id, name, array_sort(array_agg(DISTINCT basin_id)) AS basin_ids,
                 count(DISTINCT IF(level = 'PRIORITY_REVIEW', basin_id, NULL)) AS priority_count,
                 count(DISTINCT IF(level = 'MONITOR', basin_id, NULL)) AS monitor_count,
+                count(DISTINCT IF(level = 'NOT_FLAGGED', basin_id, NULL)) AS not_flagged_count,
                 count(DISTINCT IF(level = 'UNKNOWN', basin_id, NULL)) AS unknown_count,
-                array_sort(array_agg(DISTINCT basin_id) FILTER (WHERE level = 'PRIORITY_REVIEW')) AS priority_basin_ids
+                array_sort(array_agg(DISTINCT basin_id) FILTER (WHERE level = 'PRIORITY_REVIEW')) AS priority_basin_ids,
+                array_sort(array_agg(DISTINCT basin_id) FILTER (WHERE level = 'MONITOR')) AS monitor_basin_ids
             FROM admin JOIN assessed ON ST_Intersects(admin.geom, assessed.geom)
             WHERE ST_Area(ST_Intersection(admin.geom, assessed.geom)) > 0
             GROUP BY admin_id, name ORDER BY priority_count DESC, monitor_count DESC, admin_id
@@ -87,7 +89,7 @@ def export_briefing(repository: Repository, release_id: Identifier, target_time:
     buffer = StringIO()
     writer = csv.writer(buffer)
     writer.writerow(["release_id", "target_time", "admin_snapshot", "admin_id", "name", "basin_ids",
-                     "priority_count", "monitor_count", "unknown_count"])
+                     "priority_count", "monitor_count", "unknown_count", "not_flagged_count"])
 
     def cell(value):
         text = str(value or "")
@@ -96,7 +98,7 @@ def export_briefing(repository: Repository, release_id: Identifier, target_time:
     for row in result["rows"]:
         writer.writerow([cell(result["release_id"]), result["target_time"], result["admin_snapshot"],
                          cell(row["admin_id"]), cell(row["name"]), " ".join(row["basin_ids"]),
-                         row["priority_count"], row["monitor_count"], row["unknown_count"]])
+                         row["priority_count"], row["monitor_count"], row["unknown_count"], row["not_flagged_count"]])
     return Response("\ufeff" + buffer.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="son-la-briefing.csv"'})
 
@@ -109,7 +111,9 @@ def accessibility(repository: Repository, release_id: Identifier, target_time: A
         return {**context, "status": "NO_DATA", "rows": []}
     rows = repository.trino.query(f"""
         SELECT destination_group, vehicle_profile_id, access_status,
-               count(DISTINCT access_point_id) AS settlement_count
+               count(DISTINCT access_point_id) AS settlement_count,
+               count(delta_travel_time_s) AS compared_eta_count,
+               approx_percentile(delta_travel_time_s, 0.5) AS median_delta_travel_time_s
         FROM lakehouse.{_ACCESS} FOR VERSION AS OF {release.snapshot(_ACCESS, output=True)}
         WHERE release_id = {sql_text(release_id)}
           AND target_time = from_iso8601_timestamp({sql_text(target.isoformat())})

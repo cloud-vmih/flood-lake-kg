@@ -139,6 +139,10 @@ def basin_evidence(repository: Repository, release_id: Identifier, target_time: 
 @router.get("/map/layers/facilities")
 def facilities_map(repository: Repository, scope_id: Identifier, reference_release_id: Identifier | None = None):
     """Silver inventory, independent of whether Impact flagged an asset."""
+    return facility_inventory(repository, scope_id, reference_release_id)
+
+
+def facility_inventory(repository, scope_id, reference_release_id=None, *, public=False):
     release = repository.get(reference_release_id) if reference_release_id else None
     version = repository.basin_scope(scope_id, release)["basin_version"]
 
@@ -146,6 +150,8 @@ def facilities_map(repository: Repository, scope_id: Identifier, reference_relea
         suffix = f" FOR VERSION AS OF {release.snapshot(name)}" if release else ""
         return f"lakehouse.{name}{suffix}"
 
+    join = "JOIN" if public else "LEFT JOIN"
+    public_filter = "WHERE NULLIF(trim(name), '') IS NOT NULL" if public else ""
     rows = repository.trino.query(f"""
         WITH links AS (
             SELECT facility_id, facility_version, array_sort(array_agg(DISTINCT basin_id)) AS basins
@@ -159,13 +165,15 @@ def facilities_map(repository: Repository, scope_id: Identifier, reference_relea
         )
         SELECT facility_id, facility_type, name, basins, to_geojson_geometry(geom) AS geometry_json,
             ST_X(ST_Centroid(geom)) AS lon, ST_Y(ST_Centroid(geom)) AS lat
-        FROM assets LEFT JOIN links USING (facility_id, facility_version)
+        FROM assets {join} links USING (facility_id, facility_version)
+        {public_filter}
         ORDER BY facility_type, facility_id
     """, max_rows=10000)
     return {
         "type": "FeatureCollection", "basin_version": version,
         "features": [{
-            "type": "Feature", "id": row["facility_id"], "geometry": json.loads(row["geometry_json"]),
+            "type": "Feature", **({} if public else {"id": row["facility_id"]}),
+            "geometry": json.loads(row["geometry_json"]),
             "properties": {
                 "name": row["name"], "category": row["facility_type"], "basins": row["basins"] or [],
                 "center": [row["lon"], row["lat"]],

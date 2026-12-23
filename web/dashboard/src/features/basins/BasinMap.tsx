@@ -1,4 +1,4 @@
-import type { FeatureCollection, MultiLineString } from "geojson";
+import type { FeatureCollection, MultiLineString, Point } from "geojson";
 import {
   LngLat,
   LngLatBounds,
@@ -184,6 +184,13 @@ export default function BasinMap({
         paint: { "line-color": "#173744", "line-width": 1, "line-opacity": 0.85 },
       });
       instance.addLayer({
+        id: "basin-forecast-rain-exceeds",
+        type: "line",
+        source: BASINS,
+        filter: ["==", ["get", "forecast_rain_exceeds"], true],
+        paint: { "line-color": "#ffbf58", "line-width": 2.5, "line-dasharray": [2, 1] },
+      });
+      instance.addLayer({
         id: "basin-terrain-priority",
         type: "line",
         source: BASINS,
@@ -240,12 +247,14 @@ export default function BasinMap({
         id: "kg-links", type: "line", source: KG, filter: ["all", ["has", "graph_link"], ["!", ["has", "arrow"]]],
         paint: {
           "line-width": 2.5, "line-dasharray": [1.5, 1.4],
-          "line-color": ["case", ["==", ["get", "flow"], true], "#72e5be", "#bfd2ff"],
+          "line-color": ["case", ["==", ["get", "flow_direction"], "upstream"], "#83c9ff",
+            ["==", ["get", "flow"], true], "#72e5be", "#bfd2ff"],
         },
       });
       instance.addLayer({
         id: "kg-flow-arrows", type: "line", source: KG, filter: ["has", "arrow"],
-        paint: { "line-width": 3, "line-color": "#72e5be" },
+        paint: { "line-width": 3, "line-color": ["case",
+          ["==", ["get", "flow_direction"], "upstream"], "#83c9ff", "#72e5be"] },
       });
       instance.addLayer({
         id: "kg-nodes", type: "circle", source: KG, filter: ["has", "node_id"],
@@ -291,6 +300,17 @@ export default function BasinMap({
         filter: ["==", ["get", "kind"], "main"],
         layout: { "line-join": "round", "line-cap": "round" },
         paint: { "line-color": "#55e2ff", "line-width": 5.5 },
+      });
+      instance.addLayer({
+        id: "route-point-connector", source: ROUTES, type: "line",
+        filter: ["==", ["get", "kind"], "connector"],
+        paint: { "line-color": "#ffbc63", "line-width": 2.5, "line-dasharray": [0.5, 2.2] },
+      });
+      instance.addLayer({
+        id: "route-snapped-point", source: ROUTES, type: "circle",
+        filter: ["==", ["get", "kind"], "snapped"],
+        paint: { "circle-radius": 5, "circle-color": "#ffbc63", "circle-stroke-width": 2,
+          "circle-stroke-color": "#102331" },
       });
       instance.addLayer({
         id: "pick-points",
@@ -377,6 +397,9 @@ export default function BasinMap({
           );
           if (metric === "rainfall_mm" && typeof basin.rain_coverage === "number")
             info.push("Độ phủ " + valueLabel(basin.rain_coverage * 100) + "%");
+          if (metric === "rainfall_mm" && typeof basin.forecast_rain_threshold_mm === "number")
+            info.push((basin.forecast_rain_exceeds ? "Chạm/vượt" : "Dưới") + " ngưỡng mưa tham chiếu PDIR · "
+              + valueLabel(basin.forecast_rain_threshold_mm) + " mm");
         } else if (basin && published && !basinNamedByKg) {
           info.push(interaction.current.publicLabels ? residentPriorityLabels[basinPriority(basin)] : mapPriorityLabel(basin));
         }
@@ -563,7 +586,7 @@ export default function BasinMap({
   useEffect(() => {
     if (!ready || !map.current) return;
     const instance = map.current;
-    const routes: FeatureCollection<MultiLineString> = { type: "FeatureCollection", features: [] };
+    const routes: FeatureCollection<MultiLineString | Point> = { type: "FeatureCollection", features: [] };
     const bounds = new LngLatBounds();
     for (const [kind, path] of [
       ["baseline", route?.baseline],
@@ -576,15 +599,24 @@ export default function BasinMap({
         for (const [lng, lat] of line) bounds.extend([lng, lat]);
       }
     }
-    instance.getSource<GeoJSONSource>(ROUTES)?.setData(routes);
     const markers: Marker[] = [];
     for (const [side, text, letter, point] of [
       ["origin", "Điểm đi", "A", origin],
       ["destination", "Điểm đến", "B", destination],
     ] as const) {
       if (!point?.coordinates) continue;
-      const location = route?.pins?.[side]?.coordinates ?? point.coordinates;
+      const hit = route?.pins?.[side];
+      const location = hit?.original_coordinates ?? point.coordinates;
       bounds.extend(location);
+      if (hit && hit.distance_m >= 1) {
+        bounds.extend(hit.coordinates);
+        routes.features.push(
+          { type: "Feature", geometry: { type: "MultiLineString", coordinates: [[location, hit.coordinates]] },
+            properties: { kind: "connector" } },
+          { type: "Feature", geometry: { type: "Point", coordinates: hit.coordinates },
+            properties: { kind: "snapped" } },
+        );
+      }
       const pin = document.createElement("div");
       pin.className = `route-marker route-marker-${side}`;
       pin.setAttribute("role", "img");
@@ -596,6 +628,7 @@ export default function BasinMap({
       pin.append(letterMark, label);
       markers.push(new Marker({ element: pin, anchor: "bottom" }).setLngLat(location).addTo(instance));
     }
+    instance.getSource<GeoJSONSource>(ROUTES)?.setData(routes);
     if (origin && destination && !bounds.isEmpty()) {
       autoFrame.current = { bounds, padding: 72, maxZoom: 16 };
       instance.fitBounds(bounds, { padding: 72, duration: 250, maxZoom: 16 });
@@ -689,7 +722,7 @@ export default function BasinMap({
         button.type = "button";
         button.className = "route-candidate-pin " + point.point_type;
         if (point.access_point_id === focused) button.classList.add("focused");
-        button.title = point.name;
+        button.dataset.pointLabel = point.name;
         button.setAttribute("aria-label", "Chọn trên bản đồ " + point.name);
         button.onclick = (event) => {
           event.stopPropagation();
@@ -731,8 +764,9 @@ export default function BasinMap({
     const instance = map.current;
     if (!instance || !ready || !focus || applied.current === focus) return;
     autoFrame.current = null;
-    if (focus.point) instance.easeTo({ center: focus.point as [number, number], zoom: 11, duration: 450 });
-    else {
+    if (focus.point) {
+      instance.easeTo({ center: focus.point as [number, number], zoom: focus.facilityName ? 14 : 11, duration: 450 });
+    } else {
       const features = layer?.features.filter((f) => !focus.basin || f.properties.basin_id === focus.basin);
       if (!features?.length) return;
       const bounds = new LngLatBounds();
@@ -748,6 +782,15 @@ export default function BasinMap({
     }
     applied.current = focus;
   }, [ready, focus, layer]);
+
+  useEffect(() => {
+    if (!ready || !map.current || !focus?.point || !focus.facilityName) return;
+    const name = document.createElement("strong");
+    name.textContent = focus.facilityName;
+    const searchedFacility = new Popup({ closeButton: true }).setLngLat(focus.point as [number, number])
+      .setDOMContent(name).addTo(map.current);
+    return () => { searchedFacility.remove(); };
+  }, [ready, focus]);
 
   useEffect(() => {
     const instance = map.current;

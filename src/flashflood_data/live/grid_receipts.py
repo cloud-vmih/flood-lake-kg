@@ -74,6 +74,15 @@ class GridReceipt(BaseModel):
     def scoped_object(self, local: Path):
         return ScopedWeatherObject.model_validate({**self.scoped, "path": local})
 
+    def require_grid(self, grid):
+        selection = json.loads(self.row.selection_json)
+        receipt_grid = (
+            selection["spatial_scope_id"], selection["source_grid_version"],
+            selection.get("cell_selection_digest"),
+        )
+        if receipt_grid != (grid.scope_id, grid.source_grid_version, grid.cell_selection_digest):
+            raise InvalidGridReceipt("grid receipt does not match the current grid or AOI")
+
     @property
     def event_id(self):
         return sha256(f"{TOPIC}:grid:{self.row.object_id}".encode()).hexdigest()
@@ -133,7 +142,7 @@ def load_receipt(runtime, uri):
         or row.source_version != runtime.config.source_version
         or not any(row.product == stream.product for stream in runtime.config.streams)
     ):
-        raise ValueError("grid receipt does not belong to this weather pipeline")
+        raise InvalidGridReceipt("grid receipt does not belong to this weather pipeline")
     try:
         manifest_key = _raw_key(row.manifest_uri, runtime.settings.raw_bucket)
         payload_key = _raw_key(row.object_uri, runtime.settings.raw_bucket)

@@ -5,13 +5,25 @@ from datetime import UTC, datetime, timedelta
 
 SOURCES = ("gsmap_now", "pdir_now", "gfs_surface")
 
-_PUBLISH = """
+_CHECK_REVISION = """
+local function existing_revision_status(previous, candidate)
+    if not previous then return nil end
+    if previous == candidate then return 'REPLAY' end
+    -- Event IDs identify immutable payloads. Equal availability does not order distinct revisions.
+    if string.match(previous, '^(.+)/[^/]+$') == string.match(candidate, '^(.+)/[^/]+$') then
+        return 'CONFLICT'
+    end
+    if previous > candidate then return 'REPLAY' end
+end
+"""
+
+_PUBLISH = _CHECK_REVISION + """
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local expiry = tonumber(ARGV[1])
 if expiry <= now then return 'EXPIRED' end
-local rank = redis.call('GET', KEYS[2])
-if rank and rank >= ARGV[2] then return 'REPLAY' end
+local status = existing_revision_status(redis.call('GET', KEYS[2]), ARGV[2])
+if status then return status end
 redis.call('SET', KEYS[1], ARGV[3], 'PXAT', ARGV[1])
 redis.call('SET', KEYS[2], ARGV[2], 'PXAT', expiry + 86400000)
 local latest = redis.call('GET', KEYS[4])
@@ -36,12 +48,12 @@ redis.call('SET', KEYS[3], ARGV[3], 'PXAT', expiry)
 return 'PUBLISHED'
 """
 
-_RETAIN_TRIAL_RAIN = """
+_RETAIN_TRIAL_RAIN = _CHECK_REVISION + """
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 if tonumber(ARGV[1]) <= now then return 'EXPIRED' end
-local rank = redis.call('GET', KEYS[2])
-if rank and rank >= ARGV[2] then return 'REPLAY' end
+local status = existing_revision_status(redis.call('GET', KEYS[2]), ARGV[2])
+if status then return status end
 redis.call('SET', KEYS[1], ARGV[3], 'PXAT', ARGV[1])
 redis.call('SET', KEYS[2], ARGV[2], 'PXAT', ARGV[1])
 return 'RETAINED'

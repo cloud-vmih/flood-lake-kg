@@ -1,15 +1,24 @@
 import json
 from base64 import b64decode
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
-from flashflood_data.live.grid_receipts import TOPIC, InvalidGridReceipt
-from flashflood_data.live.grid_services import REJECTED_TOPIC, AirflowArchive, consume, grid_event
+from flashflood_data.live.grid_receipts import TOPIC, GridReceipt, InvalidGridReceipt
+from flashflood_data.live.grid_services import (
+    _RECOVERY_KEY,
+    REJECTED_TOPIC,
+    AirflowArchive,
+    consume,
+    grid_event,
+    run_worker,
+)
 from flashflood_data.live.grid_values import basin_values, hourly_cells
+from flashflood_data.live.grid_worker import GridWorker
 
 START = datetime(2026, 12, 15, 6, tzinfo=UTC)
 
@@ -102,6 +111,57 @@ def test_consumer_stops_when_a_committed_offset_has_expired(monkeypatch):
     handle.assert_not_called()
     consumer.seek_to_beginning.assert_not_called()
     consumer.commit.assert_not_called()
+
+
+def test_cache_rebuild_persists_rewind_before_setting_redis_marker(monkeypatch):
+    kafka = pytest.importorskip("kafka")
+    redis_lib = pytest.importorskip("redis")
+    redis = MagicMock()
+    redis.__enter__.return_value = redis
+    redis.exists.return_value = 0
+    consumer = MagicMock()
+    first = kafka.TopicPartition(TOPIC, 0)
+    second = kafka.TopicPartition(TOPIC, 1)
+    consumer.assignment.return_value = {first, second}
+    consumer.offsets_for_times.return_value = {first: SimpleNamespace(offset=4), second: None}
+    consumer.end_offsets.return_value = {second: 12}
+
+    def check_rewind(_bootstrap, _group, _handle, *, reset):
+        consumer.commit.side_effect = RuntimeError("Kafka unavailable")
+        with pytest.raises(RuntimeError, match="Kafka unavailable"):
+            reset(consumer)
+        redis.set.assert_not_called()
+
+        def rewind(offsets):
+            redis.set.assert_not_called()
+            assert {part: item.offset for part, item in offsets.items()} == {first: 4, second: 12}
+
+        consumer.commit.side_effect = rewind
+        assert reset(consumer)
+        redis.set.assert_called_once_with(_RECOVERY_KEY, "1")
+
+    monkeypatch.setattr(redis_lib.Redis, "from_url", lambda *args, **kwargs: redis)
+    monkeypatch.setattr(kafka, "KafkaProducer", MagicMock())
+    monkeypatch.setattr("flashflood_data.live.grid_services.consume", check_rewind)
+    run_worker("fixture", "redis://fixture")
+
+
+def test_worker_rejects_receipt_from_different_registered_grid(monkeypatch):
+    receipt = GridReceipt.model_construct(row=SimpleNamespace(selection_json=json.dumps({
+        "spatial_scope_id": "requested", "source_grid_version": "g1",
+        "cell_selection_digest": "digest",
+    })))
+    monkeypatch.setattr("flashflood_data.live.grid_worker.load_event_receipt", lambda *_: receipt)
+    runtime = MagicMock()
+    runtime.root = Path.cwd()
+    runtime.read_source_grid.return_value = SimpleNamespace(
+        scope_id="current", source_grid_version="g1", cell_selection_digest="digest",
+    )
+
+    with pytest.raises(InvalidGridReceipt, match="current grid or AOI"):
+        GridWorker(runtime).process({"scope_id": "requested"}, None, None)
+
+    runtime.bronze_service.assert_not_called()
 
 
 def gfs(lead, values, *, origin=0):

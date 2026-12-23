@@ -28,6 +28,7 @@ from flashflood_data.serving.rain import rain_map
 from flashflood_data.serving.raster import RasterFrames
 from flashflood_data.serving.raster import router as raster_router
 from flashflood_data.serving.replay.api import router as replay_router
+from flashflood_data.serving.routing.dashboard import live_router as live_impact_router
 from flashflood_data.serving.routing.dashboard import router as routing_router
 from flashflood_data.serving.trino import ServingUnavailable, TrinoReader
 
@@ -104,6 +105,7 @@ def create_app(reader: TrinoReader | None = None, *, access: Access | None = Non
     app.include_router(router)
     app.include_router(replay_router)
     app.include_router(routing_router)
+    app.include_router(live_impact_router)
     app.include_router(grid_router)
     app.include_router(live_trial_router)
     app.include_router(event_router)

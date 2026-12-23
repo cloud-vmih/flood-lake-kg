@@ -5,6 +5,7 @@ import json
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -16,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from flashflood_data.serving.live.forecast_outlook import point_outlook, reference_data
 from flashflood_data.serving.live.notifications import ForecastNotifications, consume_notifications
 from flashflood_data.serving.live.repository import PRODUCT, SOURCE_ID, read_forecast
 from flashflood_data.serving.live.session_api import SCOPE, configured_points
@@ -75,12 +77,21 @@ async def provisional(
         raise HTTPException(422, "Provide location_id or provisional_id")
     response.headers["Cache-Control"] = "no-store"
     try:
-        return await read_forecast(
+        result = await read_forecast(
             request.app.state.redis, scope_id=scope_id, location_id=location_id,
             provisional_id=provisional_id,
         )
     except RedisError as exc:
         raise HTTPException(503, "Forecast cache unavailable") from exc
+    if result["forecast"] is not None and scope_id == SCOPE:
+        try:
+            points = configured_points()
+        except HTTPException:
+            return result
+        matches = [point for point in points if point.location_id == result["forecast"]["location_id"]]
+        if len(matches) == 1:
+            result["outlook"] = point_outlook(result["forecast"], matches[0], reference_data(), datetime.now(UTC))
+    return result
 
 
 @app.get("/api/v1/live/points")

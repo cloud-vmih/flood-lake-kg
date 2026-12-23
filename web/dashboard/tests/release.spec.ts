@@ -19,6 +19,32 @@ test.beforeEach(async ({ page }) => {
     route.fulfill({ json: { basin_ids: [], sources: [] } }));
 });
 
+test("Live routing explains missing assessments and opens the historical route on request", async ({ page }) => {
+  const requests: string[] = [];
+  await page.route("**/api/v1/impact/releases/latest?*", route =>
+    route.fulfill({ json: { status: "NO_DATA", release: null } }));
+  await page.route("**/api/v1/live/impact?*", route => route.fulfill({ status: 404 }));
+  await page.route("**/api/v1/replays?*", route => route.fulfill({ json: { runs: [] } }));
+  await page.route("**/api/v1/impact/releases/history-1", route =>
+    route.fulfill({ json: { status: "PUBLISHED", release: historical } }));
+  await page.route("**/api/v1/map/layers/basins?*", route => route.fulfill({ json: {
+    type: "FeatureCollection", release_id: historical.release_id, target_time: target, status: "PUBLISHED",
+    features: [],
+  } }));
+  await page.route("**/api/v1/routing/release-points?*", route => {
+    requests.push(new URL(route.request().url()).searchParams.get("release_id") ?? "");
+    return route.fulfill({ json: { release_id: historical.release_id, target_time: target, points: [] } });
+  });
+  await page.goto("/routing?mode=live&release=history-1");
+  const panel = page.getByRole("region", { name: "Định tuyến theo mốc hiện tại" });
+  await expect(panel.getByRole("status")).toContainText("Chưa có đánh giá Live còn hiệu lực");
+  expect(requests).toEqual([]);
+  await panel.getByRole("button", { name: "Xem tuyến theo mốc hồi cứu" }).click();
+  await expect(page.getByRole("button", { name: "Phát lại lịch sử" })).toHaveAttribute("aria-pressed", "true");
+  await expect(panel.getByRole("button", { name: "Chọn điểm đi trên bản đồ" })).toBeVisible();
+  await expect.poll(() => requests).toEqual([historical.release_id]);
+});
+
 test("shows basin details from the displayed release and keeps Live separate", async ({ page }) => {
   let history = historical;
   await page.route("**/api/v1/replays?*", async (route) => route.fulfill({ json: { runs: [] } }));
@@ -202,4 +228,85 @@ test("routes on the current map with both snapped pins and clears the previous h
   await expect(page.getByRole("img", { name: "Điểm đến Bệnh viện Phù Yên" })).toHaveCount(0);
   await expect(page.getByText(/219 m/)).toHaveCount(0);
   await expect(page.getByText(/328 m/)).toHaveCount(0);
+});
+
+test("Live routes use the impact revision and keep A/B when that exact set is published", async ({ page }) => {
+  const scope = historical.scope_id;
+  const hour = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
+  const expiry = new Date(Date.now() + 3600000).toISOString();
+  const revision = "a".repeat(64);
+  const preview = { scope_id: scope, target_time: hour, revision, expires_at: expiry,
+    graph_version: "graph-1", basin_version: "basin-v1", preview_id: `live-preview-${revision}`,
+    result_stage: "PROVISIONAL", assessment_set_id: "assessment-match",
+    priorities: { "11": { priority_level: "MONITOR", data_status: "OK" } },
+    basins: { "11": { impact_status: "POTENTIAL_EXPOSURE", facility_count: 9 } } };
+  const points = [
+    { access_point_id: "A", name: "Phù Yên", point_type: "settlement",
+      from_settlement_catalog: true, coordinates: [104.65, 21.2] },
+    { access_point_id: "B", name: "Bệnh viện Phù Yên", point_type: "facility",
+      is_verified_evacuation_site: true, coordinates: [104.652, 21.201] },
+  ];
+  const geometry = { type: "FeatureCollection", features: [{
+    type: "Feature", properties: { basin_id: "11" },
+    geometry: { type: "Polygon", coordinates: [[[104.6, 21.1], [104.7, 21.1], [104.7, 21.3], [104.6, 21.1]]] },
+  }] };
+  let matched = false;
+  const matches = () => matched ? "gold-match" : "same-hour-other-set";
+  const path = (length_m: number) => ({
+    status: "OK", origin: "A", destination: "B", graph_version: "graph-1",
+    risk_aware: { length_m, travel_time_s: 65, geometry: {
+      type: "MultiLineString", coordinates: [[[104.65, 21.2], [104.652, 21.201]]],
+    } },
+  });
+  await page.route("**/api/v1/impact/releases/latest?*", route => route.fulfill({ json: {
+    status: "PUBLISHED", release: {
+      ...historical, release_id: matches(), run_mode: "operational", target_times: [hour], freshness_deadline: expiry,
+      graph_version: preview.graph_version, assessment_set_ids: [matched ? preview.assessment_set_id : "other"],
+    },
+  } }));
+  await page.route("**/api/v1/map/layers/basins?*", route => route.fulfill({ json: {
+    ...geometry, release_id: new URL(route.request().url()).searchParams.get("release_id"),
+    target_time: hour, status: "PUBLISHED", window_hours: 3,
+  } }));
+  await page.route("**/api/v1/live/grid/events?*", route => route.fulfill({
+    contentType: "text/event-stream", body: `retry: 100\nevent: release.published\ndata: ${JSON.stringify({
+      scope_id: scope, release_id: matches(), run_mode: "operational", product_view: "CURRENT",
+    })}\n\n`,
+  }));
+  await page.route("**/api/v1/live/impact?*", route => route.fulfill({ json: preview }));
+  await page.route("**/api/v1/live/impact/query", async route => {
+    const body = route.request().postDataJSON();
+    expect(body.scope_id).toBe(scope);
+    expect(body.revision).toBe(revision);
+    expect(body.graph_version).toBe(preview.graph_version);
+    expect(body.query.target_time).toBe(hour);
+    if (body.query.action === "points") return route.fulfill({ json: { ...preview, points } });
+    expect(body.query).toMatchObject({ action: "compare", origin: "A", destination: "B" });
+    return route.fulfill({ json: { ...path(219), ...preview } });
+  });
+  await page.route("**/api/v1/routing/release-points?*", route => route.fulfill({ json: {
+    release_id: "gold-match", target_time: hour, points,
+  } }));
+  await page.route("**/api/v1/routing/release-compare", route => {
+    expect(route.request().postDataJSON()).toMatchObject({
+      release_id: "gold-match", target_time: hour, origin: "A", destination: "B",
+    });
+    return route.fulfill({ json: { ...path(328), release_id: "gold-match", target_time: hour } });
+  });
+
+  await page.goto("/?mode=live");
+  await page.getByRole("button", { name: "Cài đặt tài khoản" }).click();
+  await page.getByRole("button", { name: "Cán bộ điều phối", exact: true }).click();
+  await page.getByRole("button", { name: "Điều phối di chuyển", exact: true }).click();
+  await expect(page.getByText("Tuyến tạm", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Chọn điểm đi trên bản đồ" }).click();
+  await page.getByRole("button", { name: "Chọn trên bản đồ Phù Yên", exact: true }).click();
+  await page.getByRole("button", { name: "Chọn điểm đến trên bản đồ" }).click();
+  await page.getByRole("button", { name: "Chọn trên bản đồ Bệnh viện Phù Yên", exact: true }).click();
+  await page.getByRole("button", { name: "Tìm tuyến" }).click();
+  await expect(page.getByText(/219 m/)).toBeVisible();
+  matched = true;
+  await expect(page.getByText(/328 m/)).toBeVisible({ timeout: 12_000 });
+  await expect(page.getByText("Tuyến tạm", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/219 m/)).toHaveCount(0);
 });

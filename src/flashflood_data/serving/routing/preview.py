@@ -57,8 +57,11 @@ def serve_preview(service, payload):
         return evaluate(service, runtime, request, frame, visible["basins"])
 
 
-def _reports(runtime, graph, pins, as_of):
-    snapshot, match, facts, _ = runtime.inputs._road_evidence(as_of, as_of, graph["road_version"])
+def _reports(runtime, graph, pins, as_of, road_evidence=None):
+    if road_evidence is None:
+        snapshot, match, facts, _ = runtime.inputs._road_evidence(as_of, as_of, graph["road_version"])
+    else:
+        snapshot, match, facts = road_evidence
     if snapshot is None:
         return {}
     pins[ROAD_STATUS] = snapshot
@@ -96,13 +99,14 @@ def _decisions(rows, frame, policy):
     ]
 
 
-def evaluate(service, runtime, request, frame, basins):
+def evaluate(service, runtime, request, frame, basins, *, prepared=None, road_evidence=None):
     query = request.query
-    graph, pins, rows = preview_inputs(runtime, frame)
+    graph, pins, rows = preview_inputs(runtime, frame) if prepared is None else prepared
+    pins = dict(pins)
     kg = runtime.inputs.repository
     basin = query.basin_id
     if basin is not None and basin not in basins:
-        raise ValueError("Basin outside simulation")
+        raise ValueError("Basin outside preview scope")
     scope = SimpleNamespace(
         graph_version=graph["graph_version"], road_version=graph["road_version"]
     )
@@ -119,16 +123,24 @@ def evaluate(service, runtime, request, frame, basins):
         )
         return {"graph": sample}
 
+    simulation = frame if prepared is None else None
+    simulation_id = simulation["simulation_id"] if simulation else None
     policy = runtime.config
     if _CAR not in policy.vehicle_profile_ids:
         raise ValueError("Car profile unavailable")
-    decisions = _decisions(rows, frame, policy.routing_policy_id)
+    decisions = (
+        _decisions(rows, simulation, policy.routing_policy_id) if simulation
+        else [
+            current_assessment(row, allow_experimental_routing=policy.routing_policy_id == EXPERIMENTAL_BASIN_EXCLUSION)
+            for row in rows
+        ]
+    )
     cutoff = datetime.fromisoformat(frame["as_of_time"])
-    reports = {} if query.action == "points" else _reports(runtime, graph, pins, cutoff)
+    reports = {} if query.action == "points" else _reports(runtime, graph, pins, cutoff, road_evidence)
     inputs = {
         **graph,
-        "run_mode": "simulation",
-        "simulation_id": request.simulation_id,
+        "run_mode": "simulation" if simulation else "operational",
+        "simulation_id": simulation_id,
         "routing_policy_id": policy.routing_policy_id,
         "freshness_deadline": cutoff,
         "input_snapshot_refs": json.dumps(
@@ -161,12 +173,9 @@ def evaluate(service, runtime, request, frame, basins):
         return _explain(service, runtime, query, basins[basin], scope, inputs, pins, assess)
 
     with service._load_lock:
-        data = service.network_for(inputs, _CAR)
         if query.action == "points":
-            points = data[-1]
-            if policy.routing_policy_id == EXPERIMENTAL_BASIN_EXCLUSION:
-                points = [{**point, "is_simulation_destination": True} for point in points]
-            return {"points": points}
+            return {"points": service.selectable_points(inputs)}
+        data = service.network_for(inputs, _CAR)
         route = ReleaseRouteRequest(
             release_id=request.preview_id,
             target_time=query.target_time,
@@ -176,24 +185,27 @@ def evaluate(service, runtime, request, frame, basins):
             policy_mode=query.policy_mode,
         )
         roads = data[0].roads
-        context = runtime._road_context(scope, pins[ROAD], sorted(roads))
-        impact = assess(roads.values(), context)
-        del context
-        states = RoadStates.from_impact(impact)
-        del impact
         flagged = {
             row["basin_id"]: row["priority_level"]
             for row in decisions
             if row["routing_ready"] and row["priority_level"] in policy.avoid_levels
         }
-        shapes = service.warning_geometries(inputs, flagged)
-        if shapes.keys() != flagged.keys():
-            raise ValueError("Incomplete warning geometry")
-        warnings, shapes = service._route_warnings(
-            inputs, states, query.target_time, geometries=shapes
-        )
+        key = (request.preview_id, scope.graph_version) if prepared is not None else None
+        stored = service._live_preview_roads if key else None
+        if stored is not None and stored[0] == key:
+            _, states, warnings, shapes = stored
+        else:
+            context = runtime._road_context(scope, pins[ROAD], sorted(roads))
+            states = RoadStates.from_impact(assess(roads.values(), context))
+            del context
+            shapes = service.warning_geometries(inputs, flagged)
+            if shapes.keys() != flagged.keys():
+                raise ValueError("Incomplete warning geometry")
+            warnings, shapes = service._route_warnings(inputs, states, query.target_time, geometries=shapes)
+            if key:
+                service._live_preview_roads = (key, states, warnings, shapes)
         result = service.compare_network(
-            route, inputs, states, data[:4], warnings, shapes, simulation_id=request.simulation_id
+            route, inputs, states, data, warnings, shapes, simulation_id=simulation_id
         )
     for field in ("release_id", "freshness_deadline", "is_stale"):
         result.pop(field, None)

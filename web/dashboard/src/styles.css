@@ -568,6 +568,14 @@ main {
 .map-appearance input[type="range"] { max-width: 45%; }
 .rain-caption-title { display: block; }
 .map-role-actions { font-size: 12px; }
+.forecast-screening {
+  background: var(--surface);
+  color: var(--ink);
+  line-height: 1.5;
+}
+.forecast-screening strong { font-size: 13px; }
+.forecast-screening p, .forecast-screening span { margin: 2px 0 0; color: var(--muted); }
+.point-forecast .forecast-screening { border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; }
 .role-nav button, .role-actions button {
   padding: 7px 11px;
   border: 1px solid var(--border);
@@ -1905,6 +1913,7 @@ footer select {
 .live-history button:disabled { opacity: .45; }
 .basemap-controls { padding: 7px 10px; border-bottom: 1px solid light-dark(#c6d5e2, #294557); }
 .basemap-controls input { accent-color: #63c5e7; max-width: 135px; }
+.methods-page { max-width: 1100px; padding: 24px; }
 .methods-page section { border-bottom: 1px solid light-dark(#c6d5e2, #294557); padding: 8px 0 14px; }
 .methods-page p { max-width: 76ch; line-height: 1.65; }
 .methods-page a { color: light-dark(#075778, #8adcfa); }

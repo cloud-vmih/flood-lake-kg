@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from flashflood_data.serving.impact.api import AssessmentWindow, Identifier, Repository
 from flashflood_data.serving.impact.repository import UnknownRelease
+from flashflood_data.serving.live.forecast_outlook import ifs_outlook, reference_data
 from flashflood_data.serving.live.grid import (
     _current,
     _historical_readings,
@@ -115,4 +116,6 @@ async def rain_map(request: Request, response: Response, repository: Repository,
             surface = rain_surface(readings, products, target_time, window_hours, forecast=forecast, now=now)
     if surface is None:
         return {**common, "status": "NO_DATA", "availability": "NO_DATA", "quality": "UNKNOWN", "values": {}, "coverage": {}}
+    if forecast and not historical:
+        surface["outlook"] = ifs_outlook(surface, reference_data(), scope_id, int(window_hours), now)
     return {**common, **surface, "quality": "PARTIAL"}

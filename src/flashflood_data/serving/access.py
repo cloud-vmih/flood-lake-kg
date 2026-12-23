@@ -32,6 +32,7 @@ PUBLIC = frozenset({
     "/api/v1/public/events", "/api/v1/public/events/{event_id}",
     "/api/v1/public/replays", "/api/v1/public/replays/{replay_run_id}/slots",
     "/api/v1/public/inventory/{section}",
+    "/api/v1/public/facilities",
 })
 RULES = {
     "/api/v1/auth/logout": "session",
@@ -55,6 +56,8 @@ RULES = {
     "/api/v1/live/grid/map": "workspace.read",
     "/api/v1/live/grid/history": "workspace.read",
     "/api/v1/live/grid/events": "workspace.read",
+    "/api/v1/live/impact": "impact.read",
+    "/api/v1/live/impact/query": "impact.read",
     "/api/v1/live/threshold-map": "analysis.read",
     "/api/v1/live/threshold-trial": "analysis.read",
     "/api/v1/events": "workspace.read",

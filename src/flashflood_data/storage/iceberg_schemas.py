@@ -114,6 +114,28 @@ _DEFINITIONS = {
         quality_status string !
     """,
     **GOLD_ASSESSMENT_SCHEMAS,
+    ("gold", "forecast_rainfall_outlook"): """
+        outlook_id string !
+        scope_id string !
+        source_id string !
+        basin_id string !
+        basin_version string !
+        location_id string ?
+        sampling_version string ?
+        model_run_time timestamp ?
+        available_at timestamp !
+        window_start timestamp !
+        window_end timestamp !
+        window_hours int !
+        source_revisions list_string !
+        rainfall_mm double ?
+        coverage_fraction double ?
+        threshold_mm double ?
+        exceeds boolean ?
+        status string !
+        reference_version string !
+        policy_version string !
+    """,
     **GOLD_IMPACT_SCHEMAS,
     **GOLD_REPLAY_SCHEMAS,
     **REFERENCE_SCHEMAS,

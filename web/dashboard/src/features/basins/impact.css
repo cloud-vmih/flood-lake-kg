@@ -236,3 +236,25 @@
   cursor: pointer;
 }
 .impact-panel details li button:hover { color: light-dark(#075778, #61d2ff); background: light-dark(#dfedf7, #153149); }
+.graph-flow-evidence {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  margin-block: 0.55rem;
+}
+
+.graph-flow-evidence p {
+  margin: 0.3rem 0;
+}
+
+.flow-key {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.15rem;
+  margin-right: 0.4rem;
+  vertical-align: middle;
+  border-radius: 0.1rem;
+}
+
+.flow-key.upstream { background: #83c9ff; }
+.flow-key.downstream { background: #60d9b7; }

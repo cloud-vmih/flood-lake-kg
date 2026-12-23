@@ -223,6 +223,30 @@ def test_grid_receipt_handoff_reuses_canonical_raw_object_and_checks_checksum(tm
         load_receipt(runtime, receipt.uri)
 
 
+def test_grid_receipt_recreated_after_raw_stage_keeps_original_availability(tmp_path):
+    store = MemoryObjectStore()
+    service = _service(store, MemoryInventory(), MemoryMeta(), MemoryLifecycleBackend())
+    runtime = SimpleNamespace(
+        object_store=store, landing_service=lambda: service, settings=SimpleNamespace(raw_bucket="raw"),
+        config=SimpleNamespace(source_id="gsmap", source_version="v1",
+                               streams=[SimpleNamespace(product="gauge_now_v8")]),
+    )
+    fixture = _scoped(tmp_path)
+    planned = fixture.planned.model_copy(update={"product": "gauge_now_v8", "source_id": "gsmap"})
+    scoped = fixture.model_copy(update={"planned": planned})
+    original = service.stage_live_object(scoped, run_id="stop-before-receipt")
+    retry = scoped.model_copy(update={
+        "available_at": scoped.available_at + timedelta(hours=1),
+        "retrieved_at": scoped.retrieved_at + timedelta(hours=1),
+    })
+
+    receipt = stage_receipt(runtime, "gsmap_now", retry, "recover-receipt")
+
+    assert receipt.row.object_id == original.object_id
+    assert receipt.row.retrieved_at == original.retrieved_at
+    assert receipt.row.available_at == original.available_at
+
+
 def test_publish_registers_dynamic_raw_payload_and_credential_free_manifest(tmp_path: Path) -> None:
     object_store = MemoryObjectStore()
     inventory = MemoryInventory()

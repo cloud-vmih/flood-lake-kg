@@ -135,6 +135,19 @@ def test_now_selection_skips_published_files_but_prioritizes_latest_gap():
     assert [asset.filename for asset in selected] == [revision.filename, gap.filename]
 
 
+def test_now_selection_rechecks_when_listing_first_supplies_a_revision():
+    from flashflood_data.pipelines.weather_ingest.gsmap_live import select_now_windows
+
+    provider = _provider(ListingFtp([
+        ("gsmap_gauge_now.20261202.2330.dat.gz", {"modify": "20261203003500"}),
+    ]))
+    (asset,) = provider.list_now_windows()
+
+    assert select_now_windows(
+        (asset,), {asset.window.end: None}, expected_end=asset.window.end, limit=1,
+    ) == (asset,)
+
+
 @pytest.mark.parametrize("batch", [False, True])
 def test_latest_endpoint_leaves_immutable_request_identity_unchanged(tmp_path, batch):
     ftp = ListingFtp([("gsmap_gauge_now.20261202.2330_0030.dat.gz", {"modify": "20261203003500"})])

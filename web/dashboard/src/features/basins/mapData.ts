@@ -96,6 +96,11 @@ interface Surface {
   model_run_time?: string;
   values: Record<string, number | null>;
   coverage?: Record<string, number | null>;
+  outlook?: {
+    status: string;
+    reference_version?: string | null;
+    basins: Record<string, { status: string; threshold_mm: number | null; exceeds: boolean | null }>;
+  };
 }
 
 function useLayer<T>(path: string, params: Record<string, string>, interval = 0, revision = "") {
@@ -126,10 +131,10 @@ function useLayer<T>(path: string, params: Record<string, string>, interval = 0,
   return path && result?.key === key ? result : undefined;
 }
 
-export function useFacilities(scope_id: string, release: string, active: boolean) {
+export function useFacilities(scope_id: string, release: string, active: boolean, publicRead = false) {
   const params: Record<string, string> = { scope_id };
-  if (release) params.reference_release_id = release;
-  return useLayer<Facilities>(active ? "map/layers/facilities" : "", params);
+  if (release && !publicRead) params.reference_release_id = release;
+  return useLayer<Facilities>(active ? publicRead ? "public/facilities" : "map/layers/facilities" : "", params);
 }
 
 export function isRaster(metric: Metric): metric is "landcover" | "elevation" {
@@ -162,6 +167,8 @@ export function useRainMap(geometry: BasinGeometry | null, version: string | und
     features: geometry.features.map(feature => ({ ...feature, properties: {
       ...feature.properties, rainfall_mm: surface?.values[feature.properties.basin_id] ?? null,
       rain_coverage: surface?.coverage?.[feature.properties.basin_id] ?? null,
+      forecast_rain_exceeds: surface?.outlook?.basins[feature.properties.basin_id]?.exceeds ?? null,
+      forecast_rain_threshold_mm: surface?.outlook?.basins[feature.properties.basin_id]?.threshold_mm ?? null,
     } })),
   }), [geometry, surface]);
   const values = mapped?.features.flatMap(feature => feature.properties.rainfall_mm == null ? [] : [feature.properties.rainfall_mm]) ?? [];

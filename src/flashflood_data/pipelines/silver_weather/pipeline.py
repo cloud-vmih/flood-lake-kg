@@ -15,7 +15,7 @@ from flashflood_data.shared.spark.snapshots import BuildRecord, plan_incremental
 JOB_NAME = "silver_weather_aggregation"
 REPAIR_JOB_NAME = "silver_weather_coverage_repair"
 REPAIR_PREDECESSOR_POLICY = "complete-era5-predecessors-v1"
-ALGORITHM_VERSION = "weather-normalize-aggregate-v4-coverage"
+ALGORITHM_VERSION = "weather-normalize-aggregate-v5-coverage"
 WEATHER_INPUTS = (
     "bronze.weather_raster_slice",
     "silver.source_grid",

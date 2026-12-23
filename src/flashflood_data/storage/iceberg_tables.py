@@ -502,7 +502,7 @@ class IcebergTableStore:
         key_fields: tuple[str, ...],
         rows: Sequence[Mapping[str, Any]],
     ) -> int:
-        """Upsert unique keys in a mutable Meta or Silver dimension table."""
+        """Upsert unique keys in a table configured for keyed writes."""
         if (
             identifier[0] not in {"meta", "silver"}
             and not identifier[0].startswith("smoke_")
@@ -510,9 +510,10 @@ class IcebergTableStore:
                 ("bronze", "openweather_minutely_forecast"),
                 ("bronze", "openweather_15min_forecast"),
                 ("bronze", "tomorrow_1min_forecast"),
+                ("gold", "forecast_rainfall_outlook"),
             }
         ) or identifier == ("meta", "source_objects"):
-            raise ValueError("keyed upsert requires a mutable Meta or Silver table")
+            raise ValueError("table is not configured for keyed upsert")
         return self._upsert_keyed_rows(identifier, key_fields, rows)
 
     def _upsert_keyed_rows(

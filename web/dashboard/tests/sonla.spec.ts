@@ -15,7 +15,8 @@ test("Sơn La filters, sorts and pages communes while keeping other inventories 
     }
     return route.fulfill({ json: { rows: [], runs: [] } });
   });
-  await page.goto("/sonla");
+  await page.goto("/tra-cuu");
+  await page.getByRole("button", { name: "Sơn La", exact: true }).click();
   const atlas = page.getByRole("region", { name: "Thông tin Sơn La" });
   await expect(atlas).toBeVisible();
   await expect(atlas.getByRole("navigation")).toHaveCount(0);
@@ -32,6 +33,11 @@ test("Sơn La filters, sorts and pages communes while keeping other inventories 
   await atlas.getByRole("button", { name: "Thử lại" }).click();
   await expect(atlas.locator(".sl-ring")).toContainText("25");
   await expect(atlas.getByRole("searchbox")).toHaveValue("moc chau");
+  const terrain = atlas.getByRole("region", { name: "Độ cao địa hình" });
+  await expect(terrain.getByRole("listitem")).toHaveCount(7);
+  await terrain.getByRole("button", { name: "Xem độ cao trên bản đồ" }).click();
+  await expect(page.getByRole("button", { name: "Độ cao địa hình" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Sơn La", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

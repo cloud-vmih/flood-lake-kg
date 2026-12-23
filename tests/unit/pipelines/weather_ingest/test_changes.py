@@ -49,6 +49,8 @@ def test_bronze_change_is_durable_and_duplicate_events_do_not_requeue():
     (change,) = make_bronze_changes(result, [_row(end)], end + timedelta(minutes=3))
     assert store.publish(change) == change.change_id
     assert store.publish(change) == change.change_id
+    retry = change.model_copy(update={"bronze_pipeline_run_id": "retried-run"})
+    assert store.publish(retry) == change.change_id
     assert store.pending() == (change,)
 
     store.acknowledge(change, silver_snapshot_id=234)

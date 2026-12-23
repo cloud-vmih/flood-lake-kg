@@ -1,7 +1,8 @@
 import { RouteGraph } from "./RouteGraph";
+import { useId, useState } from "react";
 import { MapPin, Route, X } from "lucide-react";
 import "./routing.css";
-import type { ReleaseTarget, RoutePath } from "../../api/client";
+import { isPreview, type ReleaseTarget, type RoutePath, type RoutingPoint } from "../../api/client";
 import type { useRouting } from "./useRouting";
 
 const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
@@ -39,6 +40,60 @@ const exclusionClock = new Intl.DateTimeFormat("vi-VN", {
 
 function formatDistance(meters: number) {
   return meters < 1000 ? `${number.format(meters)} m` : `${number.format(meters / 1000)} km`;
+}
+
+function searchText(value: string) {
+  return value.toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "").replace(/đ/g, "d").trim();
+}
+
+function StopList({ label, points, point, choose, disabled }: {
+  label: string;
+  points: RoutingPoint[];
+  point?: RoutingPoint;
+  choose: (id: string) => void;
+  disabled: boolean;
+}) {
+  const id = useId();
+  const [search, setSearch] = useState("");
+  const keyword = searchText(search);
+  const results = points.filter(item => item.has_source_name !== false && searchText(item.name).includes(keyword));
+  const chosen = results.find(item => item.access_point_id === point?.access_point_id ||
+    (point?.point_type === "pin" && point.name === "Ghim · " + item.name &&
+      item.coordinates?.[0] === point.coordinates?.[0] && item.coordinates?.[1] === point.coordinates?.[1]));
+  return <details className="route-stop-list">
+    <summary>{"Danh sách " + label.toLowerCase()}</summary>
+    <label htmlFor={id}>Tìm {label.toLowerCase()} theo tên</label>
+    <input id={id} type="search" value={search} disabled={disabled}
+      onChange={event => setSearch(event.target.value)} placeholder="Nhập tên địa điểm" />
+    <select aria-label={label + " từ danh sách"}
+      value={chosen?.access_point_id ?? ""}
+      onChange={event => { if (event.target.value) choose(event.target.value); }} disabled={disabled || !results.length}>
+      <option value="">{results.length ? "Chọn địa điểm" : "Không có điểm khớp"}</option>
+      {results.map(item => <option key={item.access_point_id} value={item.access_point_id}>
+        {item.name}{item.automatic_snap ? " · Tìm đường gần nhất" : ""}
+      </option>)}
+    </select>
+  </details>;
+}
+
+function compareDistance(delta: number, quantity: string) {
+  if (Math.abs(delta) < 1) return "cùng " + quantity;
+  return (delta > 0 ? "thêm " : "bớt ") + formatDistance(Math.abs(delta)) + " " + quantity;
+}
+
+function DetourReason({ main, detour }: { main: RoutePath; detour: RoutePath }) {
+  const etaDelta = main.travel_time_s == null || detour.travel_time_s == null
+    ? null : detour.travel_time_s - main.travel_time_s;
+  const warningDelta = main.warning_distance_m == null || detour.warning_distance_m == null
+    ? null : detour.warning_distance_m - main.warning_distance_m;
+  return <p className="route-comparison">
+    Phương án dự phòng khi cần tránh một đoạn trên tuyến chính
+    {detour.non_main_distance_m != null && ` (${formatDistance(detour.non_main_distance_m)} ngoài tuyến chính)`}.
+    {" So với tuyến chính, "}{compareDistance(detour.length_m - main.length_m, "chiều dài")}
+    {etaDelta != null && (Math.abs(etaDelta) < 1 ? " · cùng ETA"
+      : " · " + (etaDelta > 0 ? "lâu hơn " : "nhanh hơn ") + number.format(Math.abs(etaDelta) / 60) + " phút")}
+    {warningDelta != null && " · " + compareDistance(warningDelta, "qua vùng cảnh báo")}.
+  </p>;
 }
 
 function surfaceComposition(surface: RoutePath["surface"]) {
@@ -151,10 +206,18 @@ export function RoutingPanel({
   target,
   routing,
   stale,
+  candidates = [],
+  onReplay,
+  checkingLive = false,
+  liveError,
 }: {
   target: ReleaseTarget | null;
   routing: ReturnType<typeof useRouting>;
   stale: boolean;
+  candidates?: RoutingPoint[];
+  onReplay?: () => void;
+  checkingLive?: boolean;
+  liveError?: string;
 }) {
   const {
     origins,
@@ -180,12 +243,20 @@ export function RoutingPanel({
     <section className="basin-panel routing-panel" aria-label="Định tuyến theo mốc hiện tại">
       <div className="routing-heading">
         <h2>Định tuyến</h2>
-        {simulation && <span className="routing-badge">Mô phỏng</span>}
+        {target?.live_scope_id ? <span className="routing-badge">Tuyến tạm</span>
+          : simulation && <span className="routing-badge">Mô phỏng</span>}
       </div>
-      {!target ? (
-        <p className="muted">Chọn một mốc đã công bố để tìm tuyến.</p>
-      ) : stale ? (
-        <p className="muted">Bản phát hành đã quá hạn. Hãy chọn mốc còn hiệu lực.</p>
+      {!target || stale ? (
+        <div className="route-unavailable">
+          <p role="status">{stale ? "Bản đánh giá đã quá hạn để tính tuyến."
+            : !onReplay ? "Chọn một mốc đã công bố để tìm tuyến."
+            : checkingLive ? "Đang kiểm tra dữ liệu định tuyến Live…"
+            : liveError ? "Chưa kết nối được dữ liệu định tuyến Live."
+            : "Chưa có đánh giá Live còn hiệu lực để tính tuyến."}</p>
+          {onReplay && <button type="button" className="route-submit" onClick={onReplay}>
+            Xem tuyến theo mốc hồi cứu
+          </button>}
+        </div>
       ) : (
         <form
           className="routing-form"
@@ -200,9 +271,11 @@ export function RoutingPanel({
             const label = from ? "Điểm đi" : "Điểm đến";
             const picking = pickSide === side;
             const action = from ? "Chọn điểm đi trên bản đồ" : "Chọn điểm đến trên bản đồ";
+            const listed = [...(from ? origins : destinations), ...candidates.filter(item =>
+              item.point_type === (from ? "settlement" : "facility"))];
             return (
-              <div key={side} className="route-stop">
-                <button
+              <div key={side} className="route-stop-group">
+                <div className="route-stop"><button
                   className="route-stop-picker"
                   type="button"
                   aria-label={action}
@@ -216,15 +289,23 @@ export function RoutingPanel({
                   </span>
                   {picking ? <X size={18} /> : <MapPin size={18} />}
                 </button>
-                {point && <button type="button" aria-label={"Xóa " + label.toLowerCase()}
+                {point && <button className="route-stop-clear" type="button" aria-label={"Xóa " + label.toLowerCase()}
                                   onClick={() => changePoint(side, "")}><X size={16} /></button>}
+                </div>
+                <StopList label={label} points={listed} point={point} disabled={loadingPoints} choose={id => {
+                  const entry = candidates.find(item => item.access_point_id === id);
+                  if (entry?.coordinates) {
+                    const [longitude, latitude] = entry.coordinates;
+                    changePoint(side, { longitude, latitude }, entry.name);
+                  } else changePoint(side, id);
+                }} />
               </div>
             );
           })}
           <p className="muted" role="status">
             {pickSide
-              ? "Bấm vào một đoạn đường hoặc chọn một điểm có sẵn trên bản đồ."
-              : "Bấm hàng Điểm đi hoặc Điểm đến để chọn trên bản đồ."}
+              ? "Ghim vị trí bất kỳ trong vùng định tuyến hoặc chọn một chấm. Rê chuột hay dùng phím Tab để hiện tên."
+              : "Chọn điểm theo tên trong danh sách hoặc ghim trên bản đồ."}
           </p>
           {result?.pins && Object.keys(result.pins).length > 0 && (
             <p className="muted">
@@ -232,10 +313,10 @@ export function RoutingPanel({
               {(["origin", "destination"] as const).map((side) => {
                 const hit = result.pins?.[side];
                 return hit
-                  ? (side === "origin" ? "A" : "B") + " cách đường " + Math.round(hit.distance_m) + " m. "
+                  ? (side === "origin" ? "A" : "B") + " cách điểm nối " + formatDistance(hit.distance_m) + " theo đường thẳng. "
                   : "";
               })}
-              Quãng đường và thời gian chỉ tính trên mạng đường.
+              Nét đứt đánh dấu khoảng nối chưa kiểm chứng. Chiều dài tuyến và ETA tính từ điểm đã ghép trên mạng đường.
             </p>
           )}
           <label>
@@ -250,7 +331,8 @@ export function RoutingPanel({
           </label>
           <label>
             <span>Kiểm tra các mốc tiếp theo</span>
-            <select disabled={!!target.simulation_id} value={lookahead} onChange={(event) => changePolicy(strict, Number(event.target.value))}>
+            <select disabled={isPreview(target) || !!target.simulation_id} value={isPreview(target) ? 0 : lookahead}
+              onChange={(event) => changePolicy(strict, Number(event.target.value))}>
               <option value={0}>Chỉ mốc đang xem</option>
               {[1, 2, 3, 4, 5, 6].map((hours) => (
                 <option key={hours} value={hours}>
@@ -315,8 +397,13 @@ export function RoutingPanel({
             </p>
           )}
           {result?.risk_aware && (
-            <RouteSummary route={result.risk_aware} label="Tuyến chính" kind="main" routing={routing} />
+            <>
+              <RouteSummary route={result.risk_aware} label="Tuyến chính" kind="main" routing={routing} />
+              <p className="muted">Ưu tiên ít đường qua vùng cần rà soát nhất, rồi ít đường qua vùng cảnh báo nhất. Nếu hai tuyến phơi nhiễm như nhau và có ETA, ưu tiên ETA thấp hơn.</p>
+            </>
           )}
+          {result?.risk_aware && result.detour && !result.alternative &&
+            <DetourReason main={result.risk_aware} detour={result.detour} />}
           {backup && (
             <RouteSummary
               route={backup}
@@ -335,8 +422,10 @@ export function RoutingPanel({
           )}
           {result?.baseline && result.risk_aware && (
             <p className="muted">
-              {result.risk_aware.length_m === result.baseline.length_m
-                ? "Hai tuyến cùng chiều dài."
+              {result.main_matches_baseline
+                ? "Tuyến chính trùng với tuyến ngắn nhất theo quãng đường ở mốc này."
+                : result.risk_aware.length_m === result.baseline.length_m
+                ? "Hai tuyến có cùng chiều dài. Tuyến đối chứng tối ưu quãng đường."
                 : "Tuyến chính " +
                   (result.risk_aware.length_m > result.baseline.length_m ? "dài hơn " : "ngắn hơn ") +
                   formatDistance(Math.abs(result.risk_aware.length_m - result.baseline.length_m)) +

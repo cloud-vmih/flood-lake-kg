@@ -12,20 +12,20 @@ export function RouteGraph({ result }: { result: RoutingResult }) {
   const [state, setState] = useState<{
     key: string; graph?: BasinExplanation["graph"]; error?: boolean;
   }>();
-  const { release_id, target_time, graph_version, simulation_id } = result;
+  const { release_id, target_time, graph_version, simulation_id, live_scope_id } = result;
   const targetBasin = selected?.basin_id;
   const routeEdges = (path?.ordered_edge_refs ?? []).map(({ edge_id }) => edge_id);
   const sampleSize = Math.min(12, routeEdges.length);
   const sample = Array.from({ length: sampleSize }, (_, index) => routeEdges[Math.floor(index * routeEdges.length / sampleSize)]);
   const roads = [...new Set(selected?.road_edge_ids ?? sample)].join(",");
-  const key = [simulation_id, release_id, target_time, graph_version, targetBasin, roads].join("/");
+  const key = [simulation_id, live_scope_id, release_id, target_time, graph_version, targetBasin, roads].join("/");
   useEffect(() => {
     if (!open || !roads) return;
     const controller = new AbortController();
     const query = new URLSearchParams({ release_id, target_time });
     roads.split(",").forEach((road) => query.append("road_edge_ids", road));
     const root = targetBasin ? "basins/" + encodeURIComponent(targetBasin) + "/" : "";
-    const target = { release_id, target_time, graph_version, simulation_id };
+    const target = { release_id, target_time, graph_version, simulation_id, live_scope_id };
     const pending = isPreview(target) ? readPreview<BasinExplanation>(target, {
       action: "route-graph", basin_id: targetBasin, road_edge_ids: roads.split(","),
     }, controller.signal) : fetch("/api/v1/impact/" + root + "route-graph?" + query, { signal: controller.signal, headers: simulationHeaders(simulation_id) })
@@ -35,7 +35,7 @@ export function RouteGraph({ result }: { result: RoutingResult }) {
       });
     pending
       .then(data => {
-        assertTarget({ release_id, target_time, simulation_id }, data);
+        assertTarget(target, data);
         const { graph } = data;
         if (graph_version && graph.graph_version !== graph_version) throw new Error("Khác phiên bản đồ thị");
         if (!controller.signal.aborted) setState({ key, graph });
@@ -58,7 +58,7 @@ export function RouteGraph({ result }: { result: RoutingResult }) {
       : !entry ? <p role="status">Đang đọc quan hệ đường và lưu vực…</p>
       : entry.graph?.rows.length ? <Suspense fallback={<p>Đang tải đồ thị…</p>}>
         <ImpactGraph rows={entry.graph.rows} graphVersion={entry.graph.graph_version}
-          target={{ release_id, target_time, graph_version, simulation_id: result.simulation_id }} onSelect={setBasin} />
+          target={{ release_id, target_time, graph_version, simulation_id, live_scope_id }} onSelect={setBasin} />
       </Suspense> : <p>Chưa tìm thấy quan hệ giao lưu vực cho các cạnh đã chọn.</p>)}
   </details>;
 }

@@ -217,11 +217,11 @@ test("map pins coexist with existing places and report a failed road match", asy
   await panel.getByRole("button", { name: "Chọn điểm đến trên bản đồ" }).click();
   await map.click({ position: { x: 175, y: 165 } });
   await panel.getByRole("button", { name: "Tìm tuyến" }).click();
-  await expect(panel.getByRole("alert")).toContainText("trong 100 m");
+  await expect(panel.getByRole("alert")).toContainText("chưa có ranh định tuyến để tìm điểm nối xa hơn");
   await panel.getByRole("button", { name: "Chọn điểm đi trên bản đồ" }).click();
   await map.click({ position: { x: 255, y: 192 } });
   await panel.getByRole("button", { name: "Tìm tuyến" }).click();
-  await expect(panel.getByText(/A cách đường 14 m/)).toBeVisible();
+  await expect(panel.getByText(/A cách điểm nối 14 m theo đường thẳng/)).toBeVisible();
 });
 
 test("supplemental place is submitted as a simulation pin, never as a release ID", async ({ page }) => {
@@ -371,6 +371,49 @@ test("risk map filters nearby KG nodes by type independently from the graph pane
   await directory.getByRole("button", { name: /Đường 9/ }).click();
   await expect(caption).toContainText("Đường 9 · 11 nút KG trên bản đồ");
   await expect(directory).toContainText("11 nút · 10 quan hệ");
+});
+
+test("keeps KG filters while opening nodes and explains both directions", async ({ page }) => {
+  const root = { id: "basin-root", key: basin_id, kind: "BasinNode" };
+  const upstream = { id: "basin-up", key: "4120067990", kind: "BasinNode", label: "4120067990" };
+  const downstream = { id: "basin-down", key: "4120068010", kind: "BasinNode", label: "4120068010" };
+  const flow = { node_id: root.id, basin_id, upstream_count: 1, downstream_count: 1, edge_status: "internal" };
+  const edges = [
+    { id: "r1", source: upstream.id, target: root.id, label: "FLOWS_TO", evidence_id: "source-1" },
+    { id: "r2", source: root.id, target: downstream.id, label: "FLOWS_TO", evidence_id: "source-2" },
+  ];
+  await page.route("**/api/v1/impact/basins/*/explain?*", route => route.fulfill({ json: {
+    release_id, target_time: times[0], basin_id, impact: {}, roads: [], warnings: [],
+    graph: { status: "OK", graph_version: "graph-v1", flow, rows: [
+      { root, node: upstream, depth: 1, edges: [edges[0]] },
+      { root, node: downstream, depth: 1, edges: [edges[1]] },
+    ] },
+    overlay: { type: "FeatureCollection", features: [] },
+  } }));
+  await page.route("**/api/v1/impact/graph/links?*", route => route.fulfill({ json: {
+    release_id, target_time: times[0],
+    graph: { status: "OK", graph_version: "graph-v1", rows: [], flow: {
+      node_id: downstream.id, basin_id: downstream.key, upstream_count: 1, downstream_count: 0,
+      source_downstream_id: "4120068020", edge_status: "exits_AOI", terminal_type: "non_terminal",
+    } },
+  } }));
+  await page.goto("/impact" + url);
+  await page.getByLabel("Chọn lưu vực").selectOption(basin_id);
+  const directory = page.locator(".graph-directory");
+  await expect(directory).toContainText("Từ thượng lưu");
+  await expect(directory).toContainText("Về hạ lưu");
+  const info = page.getByRole("region", { name: "Hướng dòng chảy trực tiếp" });
+  await expect(info).toContainText("1 lưu vực nhận dòng chảy trực tiếp");
+  const graphKind = page.getByLabel("Loại đối tượng", { exact: true });
+  const relation = page.getByLabel("Loại quan hệ", { exact: true });
+  await graphKind.selectOption("BasinNode");
+  await relation.selectOption("FLOWS_TO");
+  await directory.locator("li").filter({ hasText: downstream.key })
+    .getByRole("button", { name: "Mở nhánh lưu vực" }).click();
+  await expect(graphKind).toHaveValue("BasinNode");
+  await expect(relation).toHaveValue("FLOWS_TO");
+  await expect(info).toContainText("Dòng chảy ra ngoài phạm vi đồ thị");
+  await expect(info).toContainText("4120068020");
 });
 
 test("an unavailable or empty KG keeps Gold totals and old links cannot replace another release", async ({ page }) => {

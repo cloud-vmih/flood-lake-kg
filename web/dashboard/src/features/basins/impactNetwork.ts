@@ -5,9 +5,11 @@ import type { BasinExplanation, BasinGeometry } from "../../api/client";
 import { basinPriority, levels } from "./priority";
 
 export type GraphRows = BasinExplanation["graph"]["rows"];
+type GraphEdge = GraphRows[number]["edges"][number];
 export type GraphNode = GraphRows[number]["node"];
 export type GraphLocations = FeatureCollection<Geometry, { node_id: string }>;
-export type VisibleNetwork = { rows: GraphRows; locations?: GraphLocations; focusId?: string };
+export type VisibleNetwork = { rows: GraphRows; locations?: GraphLocations; focus?: GraphNode };
+export type GraphFilters = { kind: string; relation: string };
 
 export const nodeKinds: Record<string, { label: string; color: string }> = {
   BasinNode: { label: "Lưu vực", color: "#63e0bb" },
@@ -42,6 +44,20 @@ export function nodeTitle(node: GraphNode) {
     : node.label;
 }
 
+export function flowDirection(edge: GraphEdge, focusId?: string) {
+  if (edge.label !== "FLOWS_TO" && edge.label !== "RIVER_FLOWS_TO") return undefined;
+  if (edge.target === focusId) return "upstream";
+  if (edge.source === focusId) return "downstream";
+  return "flow";
+}
+
+export function relationshipLabel(edge: GraphEdge, focusId?: string) {
+  const direction = flowDirection(edge, focusId);
+  return direction === "upstream" ? "Từ thượng lưu"
+    : direction === "downstream" ? "Về hạ lưu"
+      : predicates[edge.label] ?? edge.label;
+}
+
 export function networkNodes(rows: GraphRows) {
   const nodes = new Map(rows.map(({ node }) => [node.id, node]));
   for (const { root } of rows) {
@@ -74,10 +90,11 @@ export function useImpactMap(basins: BasinGeometry | null, network?: VisibleNetw
 }
 
 function networkMap(basins: BasinGeometry | null, network: VisibleNetwork | undefined, kind: string) {
-  if (!network?.rows.length) return undefined;
+  if (!network) return undefined;
   const nodes = networkNodes(network.rows);
-  const focus = nodes.get(network.focusId ?? "") ?? nodes.get(network.rows[0].root.id);
+  const focus = network.focus ?? nodes.get(network.rows[0]?.root.id ?? "");
   if (!focus) return undefined;
+  nodes.set(focus.id, focus);
   const raw = new Map(network.locations?.features.map(feature => [feature.properties.node_id, feature.geometry]));
   const polygons = new Map(basins?.features.map(feature => [feature.properties.basin_id, feature]));
   const edges = new Map(network.rows.flatMap(row => row.edges.map(edge => [edge.id, edge] as const)));
@@ -85,21 +102,21 @@ function networkMap(basins: BasinGeometry | null, network: VisibleNetwork | unde
   const counts = new Map<string, number>();
   for (const [id, node] of nodes) {
     const basin = node.kind === "BasinNode" ? polygons.get(node.key) : undefined;
-    const geometry = node.kind === "BasinNode" ? basin?.geometry : raw.get(id);
+    const geometry = basin?.geometry ?? raw.get(id);
     if (!geometry) continue;
     const point = anchor(geometry);
     if (!point) continue;
     points.set(id, { node, point });
     if (id !== focus.id) counts.set(node.kind, (counts.get(node.kind) ?? 0) + 1);
   }
+  if (kind && !counts.has(kind)) counts.set(kind, 0);
   const kinds = Array.from(counts, ([value, count]) => ({
     value, count, label: nodeKinds[value]?.label ?? value,
   })).sort((a, b) => a.label.localeCompare(b.label, "vi"));
-  const activeKind = counts.has(kind) ? kind : "";
   const anchors = new Map<string, Position>();
   const features: Feature[] = [];
   for (const [id, { node, point }] of points) {
-    if (activeKind && id !== focus.id && node.kind !== activeKind) continue;
+    if (kind && id !== focus.id && node.kind !== kind) continue;
     anchors.set(id, point);
     const basin = node.kind === "BasinNode" ? polygons.get(node.key) : undefined;
     const level = basin && levels[basinPriority(basin.properties)];
@@ -113,13 +130,15 @@ function networkMap(basins: BasinGeometry | null, network: VisibleNetwork | unde
   for (const edge of edges.values()) {
     const from = anchors.get(edge.source), to = anchors.get(edge.target);
     if (!from || !to) continue;
-    const directedFlow = edge.label === "FLOWS_TO" || edge.label === "RIVER_FLOWS_TO";
-    const properties = { name: predicates[edge.label] ?? edge.label, graph_link: true, flow: directedFlow };
+    const direction = flowDirection(edge, focus.id);
+    const properties = {
+      name: relationshipLabel(edge, focus.id), graph_link: true, flow: Boolean(direction), flow_direction: direction,
+    };
     features.push({
       type: "Feature", geometry: { type: "LineString", coordinates: [from, to] },
       properties,
     });
-    if (directedFlow) {
+    if (direction) {
       const dx = to[0] - from[0], dy = to[1] - from[1];
       const size = Math.min(0.12, 0.007 / (Math.hypot(dx, dy) || 1));
       const tip = [from[0] + 0.65 * dx, from[1] + 0.65 * dy];
@@ -130,5 +149,8 @@ function networkMap(basins: BasinGeometry | null, network: VisibleNetwork | unde
     }
   }
   const data: FeatureCollection = { type: "FeatureCollection", features };
-  return { data, focus: nodeTitle(focus), pointCount: anchors.size, total: points.size, kinds, activeKind };
+  return {
+    data, focus: nodeTitle(focus), pointCount: anchors.size, total: points.size, kinds, activeKind: kind,
+    hasMatchingNodes: !kind || Boolean(counts.get(kind)),
+  };
 }

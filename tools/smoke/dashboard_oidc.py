@@ -19,7 +19,8 @@ import httpx
 
 SCOPE = "basins-2c75c47118ca1bb22cf92dbd"
 OTHER_SCOPE = "basins-" + "a" * 24
-ROLES = {"analyst": ["analysis.read"], "operator": ["scenario.write", "road_status.report"],
+ROLES = {"analyst": ["analysis.read", "simulation.run", "pilot.control"],
+         "operator": ["scenario.write", "road_status.report"],
          "reviewer": ["road_status.verify"], "publisher": ["road_status.publish"]}
 DEX_IMAGE = "ghcr.io/dexidp/dex:v2.46.1"
 WEB_PORT = 18097
@@ -49,6 +50,18 @@ def wait_http(url):
 def write(path, value, mode=0o600):
     path.write_text(value, encoding="utf-8")
     path.chmod(mode)
+
+
+def smoke_nginx_config(origin, serve):
+    template = (Path(__file__).resolve().parents[2] / "infra/docker/dashboard/default.conf").read_text()
+    config = template.replace("listen 8080;", f"listen {WEB_PORT};").replace("dashboard-api:8080", "127.0.0.1:8080")
+    if serve:
+        # Reach the registered callback host before the browser stores the OIDC state cookie.
+        config += (
+            f"\nserver {{\n    listen {WEB_PORT};\n    server_name 127.0.0.1;\n"
+            f"    return 302 {origin}$request_uri;\n}}\n"
+        )
+    return config
 
 
 def neo4j_environment():
@@ -241,18 +254,14 @@ def main():
                   "--volume", f"{root / 'operations'}:/opt/airflow/staging/dashboard-operations:Z",
                   "flood-lakehouse-dashboard-api")
         nginx = root / "nginx.conf"
-        write(nginx, f"""
-server {{
-    listen {WEB_PORT};
-    root /usr/share/nginx/html;
-    location /api/v1/ {{ proxy_pass http://127.0.0.1:8080; proxy_read_timeout 120s; }}
-    location / {{ try_files $uri /index.html; }}
-}}
-""", 0o644)
+        write(nginx, smoke_nginx_config(origin, options.serve), 0o644)
         container(stack, prefix + "-web", "--network", f"container:{dex}",
                   "--volume", f"{nginx}:/etc/nginx/conf.d/default.conf:ro,Z", "flood-lakehouse-dashboard-web")
         wait_http(origin + "/api/v1/me")
         if options.serve:
+            login_path = "/api/v1/auth/login?workspace=officer"
+            alias = httpx.get(f"http://127.0.0.1:{WEB_PORT}" + login_path, timeout=5, follow_redirects=False, trust_env=False)
+            assert alias.status_code == 302 and alias.headers["location"] == origin + login_path
             accounts = root / "accounts.json"
             write(accounts, json.dumps({account + "@floodlake.test": password
                                        for account, password in passwords.items()}, indent=2) + "\n")

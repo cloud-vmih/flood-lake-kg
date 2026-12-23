@@ -240,6 +240,7 @@ class WeatherLandingService:
                     if planned.repair_object_id is not None
                     else {}
                 ),
+                "provider_available_at": _utc_text(scoped.available_at),
                 "provider_payload_checksum": scoped.provider_payload_checksum,
                 "provider_payload_size_bytes": scoped.provider_payload_size_bytes,
             },
@@ -307,8 +308,10 @@ class WeatherLandingService:
             provider_issued_at=_utc_text(scoped.provider_issued_at),
             model_run_time=_utc_text(planned.model_run_time),
             valid_time=_utc_text(planned.window.start),
-            available_at=_utc_text(
-                manifest.retrieved_at if planned.source_id == "pdir_now" else scoped.available_at
+            available_at=(
+                _utc_text(manifest.retrieved_at)
+                if planned.source_id == "pdir_now"
+                else manifest.provider_metadata.get("provider_available_at") or _utc_text(scoped.available_at)
             ),
             retrieved_at=manifest.retrieved_at,
             first_seen_at=manifest.retrieved_at,

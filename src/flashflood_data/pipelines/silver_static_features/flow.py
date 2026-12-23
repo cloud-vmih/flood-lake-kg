@@ -28,6 +28,7 @@ def flow_arrays(elevation, valid, resolution, *, protected_sinks=()):
     """Condition depressions; return acyclic downstream indices and accumulation."""
     if elevation.ndim != 2 or valid.shape != elevation.shape or not np.isfinite(resolution) or resolution <= 0:
         raise ValueError("routing requires matching 2D arrays and a positive finite resolution")
+    valid = valid.astype(bool, copy=False)
     if np.any(valid & ~np.isfinite(elevation)):
         raise ValueError("valid routing cells must have finite elevations")
     height, width = elevation.shape
@@ -36,53 +37,33 @@ def flow_arrays(elevation, valid, resolution, *, protected_sinks=()):
            for i in protected):
         raise ValueError("protected sinks must be valid cell indices")
     filled = elevation.copy().astype("float64")
-    visited = np.zeros(elevation.shape, dtype=bool)
     parent = np.full(elevation.shape, -1, dtype="int64")
-    heap = []
-    for index in sorted(protected):
-        r, c = divmod(int(index), width)
-        visited[r, c] = True
-        heapq.heappush(heap, (float(filled[r, c]), int(index)))
-    for r, c in zip(*np.where(valid), strict=True):
-        if not visited[r, c] and any(not (0 <= r + dr < height and 0 <= c + dc < width) or not valid[r + dr, c + dc]
-               for dr, dc, _ in NEIGHBORS):
-            index = int(r * width + c)
-            heapq.heappush(heap, (float(filled[r, c]), index))
-            visited[r, c] = True
+    padded = np.pad(valid, 1, constant_values=False)
+    edge = np.zeros_like(valid)
+    for dr, dc, _ in NEIGHBORS:
+        edge |= ~padded[1+dr:1+dr+height, 1+dc:1+dc+width]
+    seeds = valid & edge
+    seeds.ravel()[list(protected)] = True
+    visited = bytearray(seeds.tobytes())
+    valid_cells = valid.tobytes()
+    filled_cells = filled.ravel()
+    parent_cells = parent.ravel()
+    heap = [(float(filled_cells[index]), int(index)) for index in np.flatnonzero(seeds)]
+    heapq.heapify(heap)
     while heap:
         level, index = heapq.heappop(heap)
         r, c = divmod(index, width)
         for dr, dc, _ in NEIGHBORS:
             rr, cc = r + dr, c + dc
-            if 0 <= rr < height and 0 <= cc < width and valid[rr, cc] and not visited[rr, cc]:
-                visited[rr, cc] = True
-                filled[rr, cc] = max(level, filled[rr, cc])
-                parent[rr, cc] = index
-                heapq.heappush(heap, (float(filled[rr, cc]), rr * width + cc))
-    downstream = np.full(elevation.size, -1, dtype="int64")
-    distance = np.zeros(elevation.size)
-    codes = np.zeros(elevation.shape, dtype="uint8")
-    for r, c in zip(*np.where(valid), strict=True):
-        if r * width + c in protected:
-            continue
-        best = 0.0
-        chosen = int(parent[r, c])
-        for dr, dc, _ in NEIGHBORS:
-            rr, cc = r + dr, c + dc
-            if not (0 <= rr < height and 0 <= cc < width and valid[rr, cc]):
-                continue
-            drop = (filled[r, c] - filled[rr, cc]) / (resolution * np.hypot(dr, dc))
-            if drop > best:
-                best, chosen = drop, rr * width + cc
-        # Parent precedes child in flood order, so flat routes cannot form cycles.
-        if chosen >= 0:
-            rr, cc = divmod(chosen, width)
-            downstream[r * width + c] = chosen
-            distance[r * width + c] = resolution * np.hypot(rr - r, cc - c)
-            codes[r, c] = next(code for dr, dc, code in NEIGHBORS if (dr, dc) == (rr - r, cc - c))
-    indegree = np.zeros(elevation.size, dtype="int64")
-    for target in downstream[downstream >= 0]:
-        indegree[target] += 1
+            if 0 <= rr < height and 0 <= cc < width:
+                neighbor = rr * width + cc
+                if valid_cells[neighbor] and not visited[neighbor]:
+                    visited[neighbor] = True
+                    filled_cells[neighbor] = max(level, filled_cells[neighbor])
+                    parent_cells[neighbor] = index
+                    heapq.heappush(heap, (float(filled_cells[neighbor]), neighbor))
+    downstream, distance, codes = _routes(filled, valid, parent, resolution, protected)
+    indegree = np.bincount(downstream[downstream >= 0], minlength=elevation.size)
     queue = deque(int(i) for i in np.flatnonzero(valid) if indegree[i] == 0)
     accumulation = valid.ravel().astype("float64")
     longest = np.zeros(elevation.size)
@@ -105,6 +86,42 @@ def flow_arrays(elevation, valid, resolution, *, protected_sinks=()):
     return downstream, accumulation, longest, source, topological, codes, filled
 
 
+def _routes(filled, valid, parent, resolution, protected):
+    """Select the steepest positive D8 drop with the original ordered tie break."""
+    height, width = filled.shape
+    eligible = valid.copy()
+    eligible.ravel()[list(protected)] = False
+    # The priority-flood parent is the fallback on flats and precedes the cell.
+    targets = np.where(eligible, parent, -1)
+    best = np.zeros(filled.shape)
+    indices = np.arange(filled.size).reshape(filled.shape)
+    for dr, dc, _ in NEIGHBORS:
+        r0, r1 = max(0, -dr), min(height, height-dr)
+        c0, c1 = max(0, -dc), min(width, width-dc)
+        origin = np.s_[r0:r1, c0:c1]
+        neighbor = np.s_[r0+dr:r1+dr, c0+dc:c1+dc]
+        usable = eligible[origin] & valid[neighbor]
+        drop = np.zeros_like(best[origin])
+        np.subtract(filled[origin], filled[neighbor], out=drop, where=usable)
+        drop /= resolution * np.hypot(dr, dc)
+        improves = usable & (drop > best[origin])
+        best[origin][improves] = drop[improves]
+        targets[origin][improves] = indices[neighbor][improves]
+
+    downstream = targets.ravel()
+    origin = np.flatnonzero(downstream >= 0)
+    neighbor = downstream[origin]
+    r, c = np.divmod(origin, width)
+    rr, cc = np.divmod(neighbor, width)
+    dr, dc = rr-r, cc-c
+    distance = np.zeros(filled.size)
+    distance[origin] = resolution * np.hypot(dr, dc)
+    codes = np.zeros(filled.size, dtype="uint8")
+    for row_offset, col_offset, code in NEIGHBORS:
+        codes[origin[(dr == row_offset) & (dc == col_offset)]] = code
+    return downstream, distance, codes.reshape(filled.shape)
+
+
 def basin_flow_metrics(downstream, order, elevation, inside, resolution):
     """Accumulate only basin cells while retaining routing through the context grid.
 
@@ -117,14 +134,18 @@ def basin_flow_metrics(downstream, order, elevation, inside, resolution):
     longest = np.where(flat_inside, 0.0, -np.inf)
     source = np.where(flat_inside, np.arange(elevation.size), -1)
     width = elevation.shape[1]
+    origins = np.flatnonzero(downstream >= 0)
+    targets = downstream[origins]
+    r, c = np.divmod(origins, width)
+    rr, cc = np.divmod(targets, width)
+    distance = np.zeros(elevation.size)
+    distance[origins] = resolution * np.hypot(rr-r, cc-c)
     for index in order:
         target = downstream[index]
         if target < 0:
             continue
         count[target] += count[index]
-        r, c = divmod(index, width)
-        rr, cc = divmod(int(target), width)
-        length = longest[index] + resolution * np.hypot(rr - r, cc - c)
+        length = longest[index] + distance[index]
         if length > longest[target]:
             longest[target] = length
             source[target] = source[index]

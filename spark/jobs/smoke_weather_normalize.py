@@ -21,8 +21,8 @@ from flashflood_data.pipelines.silver_weather.normalize import normalize_weather
 UTC = timezone.utc  # noqa: UP017 - Spark image currently uses Python 3.10.
 
 
-def dt(hour: int, day: int = 2, month: int = 1):
-    return datetime(2020, month, day, hour, tzinfo=UTC)
+def dt(hour: int, day: int = 2, month: int = 1, year: int = 2020):
+    return datetime(year, month, day, hour, tzinfo=UTC)
 
 
 schema = StructType(
@@ -215,6 +215,35 @@ try:
         for value, expected in zip(by_id["month-first"].values, (1.0, 2.0), strict=True)
     )
     assert by_id["same-cycle-revised"].values == [None, None]
+
+    daily_rows = [
+        row(
+            "daily-prev", "era5_land", "surface_runoff", "m",
+            "accumulation_since_00_utc", dt(23, 2, 10, 2026), dt(0, 2, 10, 2026),
+            [0.008, 0.009], cycle="20261002T0000Z", revision=404,
+        ),
+        row(
+            "daily-first", "era5_land", "surface_runoff", "m",
+            "accumulation_since_00_utc", dt(0, 3, 10, 2026), dt(0, 2, 10, 2026),
+            [0.009, 0.011], cycle="20261003T0000Z", revision=505,
+        ),
+        row(
+            "daily-reset", "era5_land", "surface_runoff", "m",
+            "accumulation_since_00_utc", dt(1, 3, 10, 2026), dt(0, 3, 10, 2026),
+            [0.003, 0.004], cycle="20261003T0000Z", revision=505,
+        ),
+    ]
+    daily = normalize_weather_slices(
+        spark, spark.createDataFrame(daily_rows, schema), config, batch_month="2026-10",
+    )
+    by_id = {item.slice_id: item for item in daily.collect()}
+    assert by_id["daily-first"].normalization_previous_slice_id == "daily-prev"
+    assert all(
+        value is not None and abs(value - expected) < 1e-6
+        for value, expected in zip(by_id["daily-first"].values, (1.0, 2.0), strict=True)
+    )
+    assert by_id["daily-reset"].normalization_previous_slice_id is None
+    assert by_id["daily-reset"].values == [3.0, 4.0]
     print("WEATHER_NORMALIZE_SMOKE_OK")
 finally:
     spark.stop()

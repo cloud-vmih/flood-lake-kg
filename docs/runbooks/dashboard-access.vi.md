@@ -53,6 +53,8 @@ Khi kết thúc trình diễn, chạy lại lệnh với `DASHBOARD_LOCAL_PREVIE
 
 ## Cách đọc báo cáo điều phối
 
+Trong **Tổng hợp nguy cơ**, chọn **Xã/phường** để xem địa bàn theo mức ưu tiên. Chọn một địa bàn để định vị lưu vực cần rà soát trên bản đồ, rồi chọn mã lưu vực để xem chi tiết. Cao nhất là nhóm xã/phường có ít nhất một lưu vực **Ưu tiên rà soát**. **Xuất báo cáo theo xã/phường (CSV)** nằm ở đầu panel và dùng giờ của bản đang mở. Khi Live chưa có bản công bố, vẫn có thể mở **Sự kiện lũ đã ghi nhận** hoặc chọn một mốc Hồi cứu để tải báo cáo.
+
 - Số xã/phường tính theo giao không gian với lưu vực ở mốc đã công bố. Danh sách hiển thị các lưu vực thuộc từng xã/phường; một lưu vực có thể giao nhiều xã. CSV ghi release, giờ, snapshot địa giới và mã lưu vực khử trùng theo từng xã.
 - Khi manifest chưa ghim nguồn địa giới, màn hình dùng snapshot địa giới hiện hành và ghi rõ số snapshot. Chỉ tiêu dân số và công trình tiếp tục đọc theo lưu vực. Tổng hợp cấp xã cần contribution đủ chi tiết về dân số và đối tượng.
 - Khả năng tiếp cận đọc theo release, giờ, nhóm đích và hồ sơ phương tiện. Lớp map ghim điểm có kết quả cần rà soát khi có snapshot điểm truy cập tương ứng. Màn định tuyến đọc cùng release để so sánh phương án.
@@ -107,7 +109,7 @@ docker compose --profile query up -d --wait dashboard-api dashboard-web
 .venv/bin/python tools/smoke/dashboard_oidc.py --serve
 ```
 
-Mở [dashboard đăng nhập local](http://localhost:18097). Lệnh in đường dẫn file `accounts.json` chứa mật khẩu tạm. Dùng `analyst@floodlake.test` cho góc nhìn chuyên viên và `operator@floodlake.test` cho góc nhìn cán bộ. Tài khoản `reviewer@floodlake.test` và `publisher@floodlake.test` có quyền xác minh và công bố tương ứng trong giao diện thử. Cổng người dân mở được khi chưa đăng nhập.
+Mở [dashboard đăng nhập local](http://localhost:18097). Nếu dùng `127.0.0.1:18097`, dịch vụ chuyển về `localhost:18097` trước khi đăng nhập để trình duyệt giữ đúng cookie. Lệnh in đường dẫn file `accounts.json` chứa mật khẩu tạm. Dùng `analyst@floodlake.test` để [đăng nhập KTTV](http://localhost:18097/api/v1/auth/login?workspace=analyst) và `operator@floodlake.test` để [đăng nhập cán bộ](http://localhost:18097/api/v1/auth/login?workspace=officer). Tài khoản `reviewer@floodlake.test` và `publisher@floodlake.test` có quyền xác minh và công bố tương ứng trong giao diện thử. Cổng người dân mở được khi chưa đăng nhập.
 
 Cổng 18097 đọc dữ liệu của lakehouse hiện có và lưu kịch bản thử trong thư mục tạm. Script lấy cấu hình kết nối Neo4j từ container `dashboard-api` của Compose để hiển thị đồ thị đúng phiên bản của bản hồi cứu. Công bố báo cáo đường cần môi trường vận hành có Airflow riêng theo hướng dẫn ở trên. Khi kết thúc, nhấn Ctrl+C ở terminal chạy lệnh để dọn phiên Dex, Redis và dashboard thử.
 

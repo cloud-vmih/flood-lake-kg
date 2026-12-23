@@ -1,0 +1,127 @@
+.officer-panel .officer-header {
+  gap: 8px;
+}
+.officer-export,
+.officer-link,
+.officer-access-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.officer-export {
+  justify-self: start;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none;
+}
+.officer-export:disabled {
+  opacity: 0.55;
+}
+.officer-kpis div {
+  border-top: 2px solid var(--border);
+}
+.officer-kpis .officer-kpi-review {
+  border-top-color: #f27e6b;
+}
+.officer-kpis .officer-kpi-monitor {
+  border-top-color: #eab45c;
+}
+.officer-kpis dd {
+  font-size: 23px;
+  font-variant-numeric: tabular-nums;
+}
+.officer-panel .officer-section {
+  display: grid;
+  gap: 10px;
+}
+.officer-section-title {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.officer-link {
+  padding-inline: 0;
+  background: transparent;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.officer-areas button > span {
+  flex: 1;
+  min-width: 0;
+}
+.officer-area-breakdown {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+}
+.officer-status-bar {
+  display: flex;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--surface);
+}
+.officer-status-bar span + span {
+  box-shadow: -1px 0 var(--surface);
+}
+.officer-area-focus {
+  display: grid;
+  gap: 5px;
+}
+.officer-area-basin-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 112px;
+  overflow-y: auto;
+}
+.officer-area-basin-list button {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-variant-numeric: tabular-nums;
+}
+.officer-area-basin-list button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px currentcolor;
+}
+.officer-access-actions {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+}
+.officer-access-totals {
+  display: grid;
+  gap: 3px;
+}
+.officer-access-totals div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 6px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.officer-access-totals dt {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.officer-access-totals dt i {
+  flex: 0 0 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.officer-access-totals dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+.officer-access-totals small {
+  color: var(--muted);
+  grid-column: 1 / -1;
+}

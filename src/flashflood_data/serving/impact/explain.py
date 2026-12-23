@@ -24,6 +24,24 @@ _ROOT = """
 MATCH (g:KG_GRAPH_VERSION {graph_version:$version,status:'READY'})
 MATCH (root:BasinNode {graph_version:$version,basin_id:$basin})
 """
+_NODE_ROOT = """
+MATCH (g:KG_GRAPH_VERSION {graph_version:$version,status:'READY'})
+MATCH (root:KG_NODE {graph_version:$version,node_id:$node,node_type:$kind})
+"""
+_DIRECT_FLOW = """
+RETURN root.node_id AS node_id, root.business_key AS basin_id,
+       root.edge_status AS edge_status, root.terminal_type AS terminal_type,
+       root.source_downstream_id AS source_downstream_id,
+       COUNT {
+         MATCH (root)<-[:FLOWS_TO {graph_version:$version}]-(incoming:BasinNode {graph_version:$version})
+         RETURN DISTINCT incoming.node_id
+       } AS upstream_count,
+       COUNT {
+         MATCH (root)-[:FLOWS_TO {graph_version:$version}]->(outgoing:BasinNode {graph_version:$version})
+         RETURN DISTINCT outgoing.node_id
+       } AS downstream_count
+LIMIT 1
+"""
 _NEARBY = """
 MATCH p=(root)-[r:LOCATED_IN|INTERSECTS|AFFECTS|EVENT_LOCATION_REF]-(n:KG_NODE)
 WHERE n.graph_version=$version AND r.graph_version=$version
@@ -52,6 +70,18 @@ RETURN { id: root.node_id, key: root.business_key, kind: root.node_type } AS roo
        1 AS depth, g.river_version AS river_version
 ORDER BY node.kind, node.key LIMIT 80
 """
+_FLOW_ORDER = "CASE WHEN edges[0].label = 'FLOWS_TO' THEN 0 ELSE 1 END, "
+
+
+def _direct_flow(driver, root_query, **params):
+    """Read the exact directional counts, independent of graph samples and display filters."""
+    try:
+        rows, _, _ = driver.execute_query(
+            Cypher(root_query + _DIRECT_FLOW, timeout=4), **params, routing_=RoutingControl.READ,
+        )
+    except (DriverError, Neo4jError):
+        return None
+    return rows[0].data() if rows else None
 
 
 def graph_neighbours(driver, release, basin_id, mode, hops, roads=None):
@@ -63,7 +93,7 @@ def graph_neighbours(driver, release, basin_id, mode, hops, roads=None):
     }
     nearby = _NEARBY + _RELATION_RESULT
     if roads is None:
-        nearby = _NETWORK + _RELATION_RESULT
+        nearby = _NETWORK + _RELATION_RESULT.replace("ORDER BY node.kind", f"ORDER BY {_FLOW_ORDER}node.kind")
     query = nearby if mode == "nearby" else f"""
         MATCH p={traversal[mode]}
         WHERE all(x IN nodes(p) WHERE x.graph_version=$version)
@@ -81,7 +111,8 @@ def graph_neighbours(driver, release, basin_id, mode, hops, roads=None):
             Cypher(_ROOT + query, timeout=6), version=release.graph_version, basin=basin_id, roads=roads,
             routing_=RoutingControl.READ,
         )
-        if not rows:
+        flow = _direct_flow(driver, _ROOT, version=release.graph_version, basin=basin_id) if roads is None else None
+        if not rows and flow is None:
             present, _, _ = driver.execute_query(
                 Cypher(_ROOT + " RETURN root.node_id AS id LIMIT 1", timeout=4),
                 version=release.graph_version, basin=basin_id, routing_=RoutingControl.READ,
@@ -90,7 +121,8 @@ def graph_neighbours(driver, release, basin_id, mode, hops, roads=None):
                 return {"status": "UNAVAILABLE", "graph_version": release.graph_version, "rows": []}
     except (DriverError, Neo4jError):
         return {"status": "UNAVAILABLE", "graph_version": release.graph_version, "rows": []}
-    return {"status": "OK", "graph_version": release.graph_version, "rows": [row.data() for row in rows]}
+    result = {"status": "OK", "graph_version": release.graph_version, "rows": [row.data() for row in rows]}
+    return {**result, "flow": flow} if flow is not None else result
 
 
 _LINK_STEPS = {
@@ -115,6 +147,7 @@ def graph_links(driver, release, node_kind, node_id, offset=0):
     if driver is None:
         return result
     step = _LINK_STEPS[node_kind]
+    order = _FLOW_ORDER if node_kind == "BasinNode" else ""
     query = """
         MATCH (g:KG_GRAPH_VERSION {graph_version:$version,status:'READY'})
         MATCH """ + step + """
@@ -122,23 +155,24 @@ def graph_links(driver, release, node_kind, node_id, offset=0):
           AND n.graph_version=$version AND r.graph_version=$version
         """ + _RELATION_RESULT.replace(
             "ORDER BY node.kind, node.key LIMIT 80",
-            "ORDER BY node.kind, node.key, edges[0].id SKIP $offset LIMIT 81",
+            f"ORDER BY {order}node.kind, node.key, edges[0].id SKIP $offset LIMIT 81",
         )
     try:
         rows, _, _ = driver.execute_query(
             Cypher(query, timeout=6), version=version, node=node_id, offset=offset, routing_=RoutingControl.READ,
         )
-        if not rows:
-            ready, _, _ = driver.execute_query(
-                Cypher("MATCH (g:KG_GRAPH_VERSION {graph_version:$version,status:'READY'}) "
-                       "RETURN g.graph_version LIMIT 1", timeout=4),
-                version=version, routing_=RoutingControl.READ,
+        flow = _direct_flow(driver, _NODE_ROOT, version=version, node=node_id, kind=node_kind) if node_kind == "BasinNode" else None
+        if not rows and flow is None:
+            present, _, _ = driver.execute_query(
+                Cypher(_NODE_ROOT + " RETURN root.node_id AS id LIMIT 1", timeout=4),
+                version=version, node=node_id, kind=node_kind, routing_=RoutingControl.READ,
             )
-            if not ready:
+            if not present:
                 return result
     except (DriverError, Neo4jError):
         return result
-    return {**result, "status": "OK", "rows": [row.data() for row in rows[:80]], "truncated": len(rows) > 80}
+    graph = {**result, "status": "OK", "rows": [row.data() for row in rows[:80]], "truncated": len(rows) > 80}
+    return {**graph, "flow": flow} if flow is not None else graph
 
 
 @router.get("/graph/links")

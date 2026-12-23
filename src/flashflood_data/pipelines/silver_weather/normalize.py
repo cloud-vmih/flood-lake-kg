@@ -41,9 +41,9 @@ def normalize_weather_slices(
     """Return a lazy DataFrame with canonical variables, units, and windows.
 
     ERA5 hourly increments require the immediately preceding accumulation on
-    the same source grid, scope, and variable. Revisions must match within a
-    monthly source cycle; the first 00 UTC sample may use the preceding month's
-    cycle, whose file checksum revision is necessarily independent. A missing predecessor
+    the same source grid, scope, and variable. Revisions must match within one
+    source file. At 00 UTC the predecessor may come from the preceding daily
+    or monthly file, which has its own checksum revision. A missing predecessor
     produces null cell values and a warning, never a fabricated hourly value.
     The Spark session must use UTC (as configured by shared/spark/session.py).
     """
@@ -209,9 +209,14 @@ def normalize_weather_slices(
                  AND p.variable = c.variable
                  AND p.vertical_level = c.vertical_level
                  AND (
-                     p.source_revision = c.source_revision OR
-                     (c.source_id = 'era5_land' AND p.source_cycle_id <> c.source_cycle_id
-                      AND dayofmonth(c.valid_time) = 1 AND hour(c.valid_time) = 0)
+                     (p.source_cycle_id = c.source_cycle_id AND p.source_revision = c.source_revision)
+                     OR (c.source_id = 'era5_land' AND p.source_cycle_id <> c.source_cycle_id
+                         AND c.valid_time = date_trunc('DAY', c.valid_time))
+                 )
+                 AND (
+                    c.source_id <> 'era5_land'
+                    OR (p.window_start = c.window_start AND p.window_end = p.valid_time
+                        AND p.value_kind = c.value_kind AND p.unit = c.unit)
                  )
                  AND (
                     c.source_id <> 'gfs_surface'

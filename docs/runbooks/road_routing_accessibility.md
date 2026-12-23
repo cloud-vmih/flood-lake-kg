@@ -154,6 +154,16 @@ tính theo phần đường thực sự giao với các polygon cảnh báo củ
 Danh mục `reviewed_points_path` cần có điểm sơ tán đã xác minh và ghép được
 vào mạng đường để panel hiện lựa chọn điểm đến.
 
+Trong dashboard, có thể tìm điểm dân cư hoặc công trình theo tên trong danh
+sách, hoặc ghim điểm trực tiếp trên bản đồ. Bản đồ hiện tên các điểm gợi ý
+khi rê chuột hoặc đưa bàn phím tới điểm. Khi release đã ghim AOI định tuyến,
+điểm tự ghim trong AOI có thể nối tới cạnh đủ điều kiện gần nhất kể cả khi
+cách hơn 100 m. Với release cũ thiếu AOI đã ghim, bán kính vẫn là 100 m.
+Điểm dân cư và công trình đã có điểm nối đã xác minh dùng lại điểm nối đó.
+Điểm có tên chưa có điểm nối đủ gần có thể dùng quy tắc ghim của tuyến mô
+phỏng. Đoạn nét đứt từ ghim đến mạng đường là khoảng cách đường thẳng, được
+ghi riêng với chiều dài và ETA trên mạng đường.
+
 Release dùng `experimental_basin_exclusion_v1` có thể dùng kết quả đánh giá
 `experimental` khi dữ liệu và phân loại đều `OK`. Panel ghi **Tuyến mô phỏng**
 và cho chọn điểm dân cư hoặc cơ sở đã nối graph làm đích mô phỏng. Danh sách điểm sơ
@@ -172,6 +182,9 @@ khác đủ độ phủ, giảm ít nhất 100 m và 10% chiều dài trên cạ
 phương án. Khi chưa tìm được tuyến ít dốc, API thử tìm `detour` bằng cách
 ưu tiên các cạnh ngoài tuyến chính. Web chính hiển thị kết quả này với nhãn
 **Tuyến vòng**. Nếu cả hai tìm kiếm đều thiếu kết quả, web báo lý do.
+Tuyến chính có thể trùng tuyến ngắn nhất khi cùng một cách đi thỏa các tiêu
+chí. Với mỗi tuyến vòng, panel hiện chênh lệch chiều dài, ETA và quãng đường
+trong vùng cảnh báo khi có số liệu để giải thích giá trị của phương án đó.
 Ngưỡng thử nghiệm là P95 độ dốc lên theo chiều từ 8% và độ phủ
 DEM cạnh từ 80%. Tỷ lệ vùng núi được hiển thị kèm độ phủ của lớp UNEP-WCMC.
 Trong panel kịch bản, lượt tìm tuyến phụ giữ hệ số xếp hạng theo nguy cơ của

@@ -54,6 +54,7 @@ x-airflow-common: &airflow-common
     WEATHER_INCREMENTAL_ENABLED: ${WEATHER_INCREMENTAL_ENABLED:-false}
     WEATHER_GRID_STREAM_SOURCES: ${WEATHER_GRID_STREAM_SOURCES:-}
     TOMORROW_ARCHIVE_ENABLED: ${TOMORROW_ARCHIVE_ENABLED:-false}
+    FORECAST_OUTLOOK_ARCHIVE_ENABLED: ${FORECAST_OUTLOOK_ARCHIVE_ENABLED:-false}
     TOMORROW_ARCHIVE_SMOKE_NAMESPACE: ${TOMORROW_ARCHIVE_SMOKE_NAMESPACE:-}
     TOMORROW_PILOT_LEDGER: ${TOMORROW_PILOT_LEDGER:-}
     TOMORROW_ADAPTIVE_ENABLED: ${TOMORROW_ADAPTIVE_ENABLED:-false}
@@ -308,6 +309,7 @@ services:
       - ./src:/opt/flashflood/src:ro,z
       - ./web/live_pilot:/opt/flashflood/web/live_pilot:ro,z
       - ./config/pipelines/weather/tomorrow_sonla_pilot_points.json:/opt/flashflood/config/pipelines/weather/tomorrow_sonla_pilot_points.json:ro,z
+      - ./config/pipelines/gold/live_pdir_gfs_trial.json:/opt/flashflood/config/pipelines/gold/live_pdir_gfs_trial.json:ro,z
       - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/tomorrow-pilot:/opt/flashflood/pilot:z
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
@@ -724,8 +726,12 @@ services:
     environment:
       <<: [*simulation-settings, *impact-reader]
       FLASHFLOOD_IMPACT_CACHE_DIR: /opt/airflow/staging/gold-impact-cache
+      DASHBOARD_LIVE_TRIAL_ENABLED: ${DASHBOARD_LIVE_TRIAL_ENABLED:-false}
+      LIVE_PDIR_REFERENCE_SET_ID: ${LIVE_PDIR_REFERENCE_SET_ID:-}
+      LIVE_REDIS_URL: ${DASHBOARD_REDIS_URL:-redis://redis:6379/0}
     volumes:
       - ${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging:/opt/airflow/staging:ro,z
+      - ./dataset/harmonized/aoi:/opt/flashflood/dataset/harmonized/aoi:ro,z
       - ./src:/opt/flashflood/src:ro,z
       - ./config:/opt/flashflood/config:ro,z
     depends_on:

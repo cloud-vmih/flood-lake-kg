@@ -66,9 +66,13 @@ def preview_inputs(runtime, frame):
 
 
 def calculate_preview(runtime, frame):
+    graph, pins, rows = preview_inputs(runtime, frame)
+    return basin_preview_summary(runtime, frame, graph, pins, rows)
+
+
+def basin_preview_summary(runtime, frame, graph, pins, rows):
     from flashflood_data.pipelines.gold_impact.runtime import POPULATION
 
-    graph, pins, rows = preview_inputs(runtime, frame)
     version = frame["basin_version"]
     as_of = datetime.fromisoformat(frame["as_of_time"])
     snapshot, population_version, signature = runtime.inputs._population(as_of, version)
@@ -85,7 +89,7 @@ def calculate_preview(runtime, frame):
         context, runtime.config, graph["graph_version"], version, rows, pins
     )
     if {row["basin_id"] for row in results} != set(frame["basins"]):
-        raise ValueError("Incomplete simulation preview")
+        raise ValueError("Incomplete basin impact preview")
     return {row["basin_id"]: {key: row[key] for key in _FIELDS} for row in results}
 
 

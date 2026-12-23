@@ -3,11 +3,11 @@ import { Expand, Maximize2, Minus, Plus, X } from "lucide-react";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { SimulationNotice } from "./useSimulation";
-import { assertTarget, get, isPreview, readPreview, type BasinExplanation, type BasinGeometry, type ReleaseTarget } from "../../api/client";
+import { assertTarget, get, isPreview, readPreview, type BasinExplanation, type BasinFlow, type BasinGeometry, type ReleaseTarget } from "../../api/client";
 import { basinPriority, levels } from "./priority";
 import {
-  networkNodes, nodeKinds, nodeTitle, predicates, type GraphRows as Rows,
-  type GraphLocations, type GraphNode, type VisibleNetwork,
+  flowDirection, networkNodes, nodeKinds, nodeTitle, predicates, relationshipLabel, type GraphRows as Rows,
+  type GraphFilters, type GraphLocations, type GraphNode, type VisibleNetwork,
 } from "./impactNetwork";
 type LinkedGraph = BasinExplanation["graph"] & { truncated?: boolean };
 type LinkResult = ReleaseTarget & { graph: LinkedGraph; locations?: GraphLocations };
@@ -18,6 +18,34 @@ const linkActions: Record<string, string> = {
   FacilityNode: "Mở nhánh công trình", SettlementNode: "Mở nhánh dân cư",
   AccessPointNode: "Mở nhánh tiếp cận", FloodEventNode: "Mở nhánh sự kiện",
 };
+
+const flowEndReasons: Record<string, string> = {
+  sink: "Nút cuối theo nguồn topo.",
+  coastal: "Nguồn topo đánh dấu là lưu vực ven biển.",
+  endorheic: "Nguồn topo đánh dấu là lưu vực nội lưu.",
+  self_reference: "Nguồn topo trỏ về chính lưu vực này.",
+};
+
+function FlowEvidence({ flow }: { flow: BasinFlow }) {
+  const downstream = flow.downstream_count ? `${flow.downstream_count} lưu vực nhận dòng chảy trực tiếp`
+    : flow.edge_status === "exits_AOI" ? "Dòng chảy ra ngoài phạm vi đồ thị"
+      : flow.edge_status === "terminal" ? "Nút cuối trong dữ liệu topo"
+        : "Chưa ghi nhận cạnh hạ lưu trong phiên bản này";
+  const reason = flow.downstream_count ? ""
+    : flow.edge_status === "exits_AOI" && flow.source_downstream_id
+      ? `Mã lưu vực hạ lưu theo nguồn: ${flow.source_downstream_id}.`
+      : flow.edge_status === "internal" && flow.source_downstream_id
+        ? `Nguồn topo có mã ${flow.source_downstream_id}; chưa thấy cạnh tương ứng trong đồ thị.`
+      : flow.edge_status === "terminal" ? flowEndReasons[flow.terminal_type ?? ""] : "";
+  return <section className="graph-flow-evidence" aria-label="Hướng dòng chảy trực tiếp">
+    <strong>Lưu vực {flow.basin_id}</strong>
+    <p><span className="flow-key upstream" />Thượng lưu → nút này · {flow.upstream_count
+      ? `${flow.upstream_count} lưu vực trực tiếp`
+      : "Chưa ghi nhận cạnh thượng lưu trong phiên bản này"}</p>
+    <p><span className="flow-key downstream" />Nút này → hạ lưu · {downstream}</p>
+    {reason && <small>{reason}</small>}
+  </section>;
+}
 
 function GraphCanvas({ rows, priority, selected, choose }: {
   rows: Rows; priority: Map<string, keyof typeof levels>; selected?: string; choose: (id: string) => void;
@@ -91,6 +119,8 @@ function GraphCanvas({ rows, priority, selected, choose }: {
           },
         },
         { selector: "edge.flow", style: { width: 3, "line-color": "#60d9b7", "target-arrow-color": "#60d9b7" } },
+        { selector: "edge.upstream", style: { "line-color": "#83c9ff", "target-arrow-color": "#83c9ff" } },
+        { selector: "edge.downstream", style: { "line-color": "#60d9b7", "target-arrow-color": "#60d9b7" } },
         { selector: "edge.active, edge.flow", style: {
           label: "data(caption)", color: "#e6f4ff", "font-size": 11,
           "text-background-color": "#122338", "text-background-opacity": 0.95, "text-background-padding": "3px",
@@ -111,7 +141,14 @@ function GraphCanvas({ rows, priority, selected, choose }: {
   useEffect(() => {
     const graph = instance.current;
     if (!graph) return;
-    graph.elements().removeClass("active");
+    graph.elements().removeClass("active upstream downstream");
+    const focusId = selected ?? rows[0]?.root.id;
+    graph.edges().forEach(element => {
+      const edge = element.data() as Rows[number]["edges"][number];
+      const direction = flowDirection(edge, focusId);
+      if (direction) element.addClass(direction);
+      element.data("caption", relationshipLabel(edge, focusId));
+    });
     if (selected) {
       const node = graph.getElementById(selected);
       node.addClass("active");
@@ -155,6 +192,9 @@ export default function ImpactGraph({
   onNetwork,
   mapSelection,
   basinGeometry,
+  flow,
+  filters,
+  onFilters,
 }: {
   rows: Rows;
   target?: ReleaseTarget;
@@ -165,12 +205,16 @@ export default function ImpactGraph({
   onNetwork?: (network: VisibleNetwork) => void;
   mapSelection?: { id: string };
   basinGeometry?: BasinGeometry | null;
+  flow?: BasinFlow;
+  filters?: GraphFilters;
+  onFilters?: (filters: GraphFilters) => void;
 }) {
   const notice = useContext(SimulationNotice);
   const dialog = useRef<HTMLDialogElement>(null);
   const [expanded, setExpanded] = useState(false);
-  const [kind, setKind] = useState("");
-  const [relation, setRelation] = useState("");
+  const [localFilters, setLocalFilters] = useState<GraphFilters>({ kind: "", relation: "" });
+  const { kind, relation } = filters ?? localFilters;
+  const changeFilters = onFilters ?? setLocalFilters;
   const [selected, setSelected] = useState<string>();
   const [links, setLinks] = useState<Record<string, Branch>>({});
   const [loading, setLoading] = useState<ReadonlySet<string>>(() => new Set());
@@ -247,17 +291,27 @@ export default function ImpactGraph({
     });
   }
 
-  const relationTypes = [...new Set(rows.flatMap(({ edges }) => edges.map(({ label }) => label)))].sort();
-  const activeRelation = relationTypes.includes(relation) ? relation : "";
+  const relationTypes = [...new Set([
+    ...rows.flatMap(({ edges }) => edges.map(({ label }) => label)), ...(relation ? [relation] : []),
+  ])].sort();
   const filtered = useMemo(() => {
     const byKind = kind ? rows.filter((row) => row.node.kind === kind) : rows;
-    if (!activeRelation) return byKind;
+    if (!relation) return byKind;
     return byKind.flatMap(row => {
-      const edges = row.edges.filter(edge => edge.label === activeRelation);
+      const edges = row.edges.filter(edge => edge.label === relation);
       return edges.length ? [{ ...row, edges }] : [];
     });
-  }, [kind, activeRelation, rows]);
-  const nodes = useMemo(() => networkNodes(rows), [rows]);
+  }, [kind, relation, rows]);
+  const root = useMemo(() => initialRows[0]?.root ?? (flow
+    ? { id: flow.node_id, key: flow.basin_id, kind: "BasinNode" } : undefined), [flow, initialRows]);
+  const nodes = useMemo(() => {
+    const loaded = networkNodes(rows);
+    if (root && !loaded.has(root.id)) loaded.set(root.id, { ...root, kind: root.kind ?? "BasinNode", label: root.key });
+    return loaded;
+  }, [root, rows]);
+  const origin = root && nodes.get(root.id);
+  const focused = nodes.get(selected ?? "") ?? origin;
+  const selectedFlow = focused?.id === flow?.node_id ? flow : focused && links[focused.id]?.flow;
   const titleFor = (id: string) => {
     const node = nodes.get(id);
     return node ? nodeTitle(node) : id;
@@ -269,8 +323,8 @@ export default function ImpactGraph({
     features: [...(initialLocations?.features ?? []),
       ...Object.values(links).flatMap(link => link.locations?.features ?? [])],
   }), [initialLocations, links]);
-  useEffect(() => onNetwork?.({ rows: filtered, locations, focusId: selected ?? initialRows[0]?.root.id }),
-    [onNetwork, filtered, locations, selected, initialRows]);
+  useEffect(() => onNetwork?.({ rows: filtered, locations, focus: focused }),
+    [onNetwork, filtered, locations, focused]);
 
   const directory = new Map<string, Rows[number]>();
   for (const row of filtered) {
@@ -280,9 +334,7 @@ export default function ImpactGraph({
       directory.set(row.node.id, { ...prior, edges: [...edges.values()] });
     } else directory.set(row.node.id, row);
   }
-  const root = initialRows[0]?.root;
-  const origin = root && nodes.get(root.id);
-  if (root && origin && !kind && !activeRelation && !directory.has(origin.id)) {
+  if (root && origin && !kind && !relation && !directory.has(origin.id)) {
     directory.set(origin.id, { root, node: origin, depth: 0, edges: [] });
   }
   const edgeCount = new Set(filtered.flatMap(row => row.edges.map(edge => edge.id))).size;
@@ -296,8 +348,6 @@ export default function ImpactGraph({
     choose(id);
     const node = nodes.get(id);
     if (node && Object.hasOwn(linkActions, node.kind) && links[id]?.status !== "OK") {
-      setKind("");
-      setRelation("");
       void openLinks(node);
     }
   }
@@ -309,7 +359,7 @@ export default function ImpactGraph({
 
   const graph = filtered.length > 0
     ? <GraphCanvas rows={filtered} priority={priority} selected={selected} choose={browse} />
-    : <p role="status">Không có quan hệ khớp bộ lọc.</p>;
+    : <p role="status">{kind || relation ? "Không có quan hệ khớp bộ lọc." : "Không có quan hệ trong phạm vi truy vấn."}</p>;
   const content = (
     <div className="graph-content">
       <div className="graph-toolbar">
@@ -317,21 +367,18 @@ export default function ImpactGraph({
           aria-label="Loại đối tượng"
           value={kind}
           onChange={(event) => {
-            setKind(event.target.value);
-            choose();
+            changeFilters({ kind: event.target.value, relation });
           }}
         >
           <option value="">Tất cả ({nodes.size})</option>
-          {[...new Set([...nodes.values()].map(node => node.kind))].map((type) => (
+          {[...new Set([...Array.from(nodes.values(), node => node.kind), ...(kind ? [kind] : [])])].map((type) => (
             <option key={type} value={type}>
               {nodeKinds[type]?.label ?? type}
             </option>
           ))}
         </select>
-        <select aria-label="Loại quan hệ" value={activeRelation} onChange={(event) => {
-          setRelation(event.target.value);
-          choose();
-        }}>
+        <select aria-label="Loại quan hệ" value={relation}
+          onChange={(event) => changeFilters({ kind, relation: event.target.value })}>
           <option value="">Mọi quan hệ</option>
           {relationTypes.map(type => <option key={type} value={type}>{predicates[type] ?? type}</option>)}
         </select>
@@ -352,6 +399,10 @@ export default function ImpactGraph({
         )}
       </div>
       {graph}
+      {selectedFlow ? <FlowEvidence flow={selectedFlow} />
+        : focused?.kind === "BasinNode" && selected && <p className="muted">
+          Mở nhánh lưu vực để kiểm các cạnh thượng lưu và hạ lưu trong phiên bản đang xem.
+        </p>}
       <div className="graph-directory">
         <p className="graph-summary"><strong>{networkNodes(filtered).size} nút · {edgeCount} quan hệ</strong>
           {origin && <> · Gốc {nodeTitle(origin)}</>}</p>
@@ -360,7 +411,7 @@ export default function ImpactGraph({
             <i style={{ background: nodeKinds[type]?.color }} />{nodeKinds[type]?.label ?? type}
           </span>)}
         </div>
-        <p>Bấm nút để nối thêm nhánh. Mũi tên xanh lá chỉ chiều dòng chảy. Viền lưu vực theo mức ưu tiên của mốc đang xem.</p>
+        <p>Mũi tên chỉ chiều dòng chảy. Xanh dương đi vào nút đang chọn, xanh lá đi về hạ lưu. Viền lưu vực theo mức ưu tiên của mốc đang xem.</p>
         <ul className="graph-relations">
           {[...directory.values()].map(({ node, edges, depth }) => {
             const level = node.kind === "BasinNode" ? priority.get(node.key) : undefined;
@@ -371,7 +422,7 @@ export default function ImpactGraph({
                 <strong title={node.key}>{nodeTitle(node)}</strong>
                 {level && <span>{levels[level].label}</span>}
                 <span>
-                  {[...new Set(edges.map((edge) => predicates[edge.label] ?? edge.label))].join(" · ")}
+                  {[...new Set(edges.map((edge) => relationshipLabel(edge, focused?.id)))].join(" · ")}
                   {depth > 1 && " · " + depth + " bước"}
                 </span>
               </button>
@@ -380,7 +431,7 @@ export default function ImpactGraph({
                   {links[node.id]?.status === "OK"
                     ? <button className="graph-link-action" onClick={() => closeLinks(node.id)}>Thu gọn liên kết</button>
                     : <button className="graph-link-action" disabled={loading.has(node.id)}
-                        onClick={() => { setKind(""); setRelation(""); void openLinks(node); }}>
+                        onClick={() => void openLinks(node)}>
                         {loading.has(node.id) ? "Đang tải liên kết…" : linkActions[node.kind]}
                       </button>}
                   {links[node.id]?.status === "UNAVAILABLE" && <small>Chưa đọc được liên kết. Có thể thử lại.</small>}

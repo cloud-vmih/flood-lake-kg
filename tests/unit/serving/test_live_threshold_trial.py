@@ -136,6 +136,7 @@ def test_route_projects_provisional_result_for_only_the_requested_basin(monkeypa
     payload = {
         "status": "EXPERIMENTAL", "publication": "PROVISIONAL",
         "threshold_version": reference["version"], "basin_version": reference["basin_version"],
+        "reference_set_id": "fixture-reference-set",
         "target_time": TARGET.isoformat(), "revision": "v1", "stream_inputs": ["raw"],
         "basins": {BASIN: {"upstream": [], "confidence": "COMPLETE"}, "other": {"upstream": []}},
     }
@@ -148,6 +149,7 @@ def test_route_projects_provisional_result_for_only_the_requested_basin(monkeypa
     api.dependency_overrides[get_repository] = lambda: SimpleNamespace(trino=None)
     api.state.grid_redis = SimpleNamespace(get=get)
     monkeypatch.setenv("DASHBOARD_LIVE_TRIAL_ENABLED", "true")
+    monkeypatch.setenv("LIVE_PDIR_REFERENCE_SET_ID", payload["reference_set_id"])
     monkeypatch.setattr("flashflood_data.serving.live.threshold_trial.datetime", Clock)
     result = TestClient(api).get("/api/v1/live/threshold-trial", params={
         "scope_id": reference["scope_id"], "basin_id": BASIN,

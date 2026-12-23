@@ -51,8 +51,11 @@ def routing_handler(service, static, release_roads=None):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def _json(self, value, status=HTTPStatus.OK):
             self._send(json.dumps(value, ensure_ascii=False, allow_nan=False).encode(),
@@ -91,11 +94,18 @@ def routing_handler(service, static, release_roads=None):
 
         def do_POST(self):
             path = urlsplit(self.path).path
+            from flashflood_data.serving.routing.live_preview import LivePreviewChanged
+
             if path == "/api/v1/routing/preview" and release_roads:
                 from flashflood_data.serving.routing.preview import serve_preview
 
                 compare = partial(serve_preview, release_roads)
                 request_error = "Mốc mô phỏng hoặc dữ liệu định tuyến tạm chưa hợp lệ."
+            elif path == "/api/v1/routing/live-preview" and release_roads:
+                from flashflood_data.serving.routing.live_preview import serve_live_preview
+
+                compare = partial(serve_live_preview, release_roads)
+                request_error = "Kiểm tra mốc Live, điểm đi và điểm đến."
             elif path == "/api/v1/routing/compare":
                 compare = service.compare
                 request_error = "Kiểm tra kịch bản, điểm đi và điểm đến."
@@ -113,6 +123,8 @@ def routing_handler(service, static, release_roads=None):
                 sid = self.headers.get("X-Simulation-ID")
                 options = {"simulation_id": sid} if sid is not None and path.endswith("release-compare") else {}
                 self._json(compare(json.loads(self.rfile.read(size)), **options))
+            except LivePreviewChanged:
+                self._json({"detail": "Bản tác động Live đã đổi hoặc hết hạn."}, HTTPStatus.CONFLICT)
             except (ValueError, TypeError, TimeoutError):
                 self._json({"detail": request_error}, HTTPStatus.BAD_REQUEST)
             except Exception:  # noqa: BLE001 - HTTP boundary hides backend details.

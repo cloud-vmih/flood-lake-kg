@@ -8,6 +8,7 @@ COPY src/flashflood_data/shared/replay_contract.py /opt/dashboard/flashflood_dat
 COPY src/flashflood_data/shared/dashboard_operations.py /opt/dashboard/flashflood_data/shared/
 COPY src/flashflood_data/shared/flood_review.py /opt/dashboard/flashflood_data/shared/
 COPY src/flashflood_data/shared/release_routing.py /opt/dashboard/flashflood_data/shared/
+COPY src/flashflood_data/shared/simulation_preview.py /opt/dashboard/flashflood_data/shared/
 COPY src/flashflood_data/shared/basin_scope.py /opt/dashboard/flashflood_data/shared/
 COPY src/flashflood_data/shared/graph_identity.py /opt/dashboard/flashflood_data/shared/
 COPY src/flashflood_data/live/grid_cache.py src/flashflood_data/live/threshold_policy.py /opt/dashboard/flashflood_data/live/

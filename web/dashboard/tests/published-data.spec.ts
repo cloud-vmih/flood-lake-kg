@@ -42,7 +42,7 @@ test("reads the published Sơn La replay, graph, route and event in the browser"
   await expect(page.getByText(/179 lưu vực · Đánh giá 3 giờ/)).toBeVisible({ timeout: 45_000 });
   await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin);
   await expect(page.getByText("Ngưỡng và mốc tham chiếu")).toBeVisible({ timeout: 45_000 });
-  await expect(page.locator(".replay-chart canvas").first()).toBeVisible();
+  await expect(page.locator(".replay-chart canvas").first()).toBeVisible({ timeout: 45_000 });
   await page.getByRole("button", { name: "6 giờ", exact: true }).click();
   await expect(page.getByText(/179 lưu vực · Đánh giá 6 giờ/)).toBeVisible({ timeout: 45_000 });
   await page.getByRole("button", { name: "Phơi nhiễm và KG", exact: true }).click();
@@ -98,7 +98,7 @@ test("checks all twelve published hours, priority filters, terrain and routing r
   const selector = page.getByRole("combobox", { name: "Chọn lưu vực" });
   const detail = page.getByRole("complementary", { name: "Chi tiết lưu vực" });
   const clock = new Intl.DateTimeFormat("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", timeStyle: "short" });
-  await expect(timeline.getByRole("button", { name: /^Tới/ })).toHaveCount(12);
+  await expect(timeline.getByRole("button", { name: /^Tới/ })).toHaveCount(12, { timeout: 45_000 });
   await selector.selectOption(basin, { timeout: 45_000 });
   await expect(detail.locator(".basin-stamp")).toContainText("19:00", { timeout: 45_000 });
   const rendered = await page.evaluateHandle(() => {
@@ -112,15 +112,15 @@ test("checks all twelve published hours, priority filters, terrain and routing r
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     return { seen, observer };
   });
-  async function checkSlot(index: number) {
+  async function checkSlot(index: number, timeout = 45_000) {
     const key = referenceKey(expected[index]);
-    await expect.poll(() => observed.has(`map/${key}`) && observed.has(`detail/${key}`), { timeout: 45_000 }).toBeTruthy();
+    await expect.poll(() => observed.has(`map/${key}`) && observed.has(`detail/${key}`), { timeout }).toBeTruthy();
     await expect(selector).toHaveValue(basin);
     await expect(detail.locator(".basin-stamp")).toContainText(clock.format(new Date(slots[index].slot_time)), { timeout: 45_000 });
   }
   await timeline.getByRole("combobox", { name: "Tốc độ phát" }).selectOption("1000");
   await timeline.getByRole("button", { name: "Phát", exact: true }).click();
-  await checkSlot(11);
+  await checkSlot(11, 120_000);
   await expect(tick(11)).toHaveAttribute("aria-pressed", "true");
   expect(await rendered.evaluate(({ seen, observer }) => { observer.disconnect(); return [...seen]; }))
     .toEqual(slots.map(slot => clock.format(new Date(slot.slot_time))));

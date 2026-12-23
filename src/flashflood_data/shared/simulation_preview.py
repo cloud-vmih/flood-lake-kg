@@ -42,3 +42,21 @@ class PreviewRequest(BaseModel):
     @property
     def preview_id(self):
         return f"preview-{self.sequence}-{self.revision}"
+
+
+class LivePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope_id: str = Field(pattern=r"^basins-[a-f0-9]{24}$")
+    revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    graph_version: str | None = Field(default=None, min_length=1, max_length=128)
+    query: PreviewQuery | None = None
+
+    @model_validator(mode="after")
+    def require_pinned_query(self):
+        if self.query is not None and not (self.revision and self.graph_version):
+            raise ValueError("Live preview queries require an exact revision and graph")
+        return self
+
+    @property
+    def preview_id(self):
+        return f"live-preview-{self.revision}"

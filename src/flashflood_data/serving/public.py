@@ -13,6 +13,7 @@ from flashflood_data.serving.impact.api import (
     Repository,
     basin_base,
     basin_map,
+    facility_inventory,
     release_at_hour,
 )
 from flashflood_data.serving.inventory import inventory
@@ -72,6 +73,11 @@ def base(repository: Repository, scope_id: Identifier, reference_release_id: Ide
     for feature in result["features"]:
         feature["properties"] = fields(feature["properties"], "basin_id")
     return result
+
+
+@router.get("/facilities")
+def facilities(repository: Repository, scope_id: Identifier):
+    return facility_inventory(repository, scope_id, public=True)
 
 
 def public_weather(result):

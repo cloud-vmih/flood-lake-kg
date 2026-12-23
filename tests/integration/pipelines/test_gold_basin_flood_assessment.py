@@ -583,6 +583,73 @@ def test_operational_plan_rebuilds_when_inputs_become_available(tmp_path):
     assert plan["classification_threshold_ref"]["sha256"] == hashlib.sha256(artifact.read_bytes()).hexdigest()
 
 
+def test_timer_recovers_a_lost_silver_asset_without_publishing_duplicate_targets(tmp_path):
+    catalog = SqlCatalog("gold_recovery", uri="sqlite:///:memory:", warehouse=(tmp_path / "iceberg").as_uri())
+    store = IcebergTableStore(catalog)
+    staged = _StageFixtures(tmp_path / "staging")
+    runtime = AssessmentRuntime(
+        root=ROOT, catalog=catalog, object_store=staged, submitter=staged, checkpoint_root=staged.checkpoint_root,
+    )
+    runtime.config = runtime.config.model_copy(update={"window_hours": (3,)})
+    _published_input(
+        store, BASIN, "silver_basin_topology",
+        [{"basin_id": "100", "basin_version": BASIN_VERSION, "hydrobasins_level": 12, "quality_status": "passed"}],
+        build_signature=BASIN_SIGNATURE,
+    )
+    _published_input(
+        store, CURVE_NUMBER, "silver_basin_curve_number",
+        [{"basin_id": "100", "basin_version": BASIN_VERSION, "cn_build_version": "cn-v1"}],
+        cn_build_version="cn-v1", scope="study_area",
+    )
+    rain = {
+        "basin_id": "100", "basin_version": BASIN_VERSION, "source_id": "gsmap", "source_product": "gauge_now_v8",
+        "variable": "precipitation", "vertical_level": "surface", "unit": "mm", "value_kind": "interval_sum",
+        "valid_time": UTC_TIME, "window_start": UTC_TIME - timedelta(hours=1), "window_end": UTC_TIME,
+        "value": 10.0, "available_at": UTC_TIME + timedelta(hours=2), "valid_coverage_fraction": 1.0,
+        "source_revision": 2,
+    }
+    _published_input(
+        store, WEATHER, "silver_weather_incremental",
+        [{**rain, "source_revision": 1, "value": 5.0, "available_at": UTC_TIME}],
+    )
+    change_id = "b" * 64
+    snapshot = _published_input(
+        store, WEATHER, "silver_weather_incremental", [rain], suffix="late",
+        bronze_change_ids=json.dumps([change_id]),
+        published_at=UTC_TIME + timedelta(hours=2, minutes=15),
+    )
+    as_of = UTC_TIME + timedelta(hours=3, minutes=20)
+    latest = as_of.replace(minute=0)
+    assert [AssessmentRequest.model_validate(plan["request"]).start for plan in runtime.plan_live(as_of)] == [latest]
+    event = {
+        "change_id": change_id, "source_id": "gsmap", "source_product": "gauge_now_v8",
+        "silver_snapshot_id": snapshot, "valid_times": [UTC_TIME.isoformat()],
+    }
+    receipt_key = f"staging/weather/bronze-changes/v1/receipts/{change_id}.json"
+    staged.manifests[receipt_key] = json.dumps({
+        "change_id": change_id, "silver_snapshot_id": snapshot, "event": {**event, "valid_times": ["invalid"]},
+    }).encode()
+    assert [AssessmentRequest.model_validate(plan["request"]).start for plan in runtime.plan_live(as_of)] == [latest]
+    staged.manifests[receipt_key] = json.dumps({
+        "change_id": change_id, "silver_snapshot_id": snapshot, "event": event,
+    }).encode()
+    assert [
+        AssessmentRequest.model_validate(plan["request"]).start
+        for plan in runtime.plan_live(as_of - timedelta(hours=1, minutes=10))
+    ] == [UTC_TIME + timedelta(hours=1)]
+    recovered = runtime.plan_live(as_of)
+    targets = [AssessmentRequest.model_validate(plan["request"]).start for plan in recovered]
+    assert targets == [UTC_TIME + timedelta(hours=index) for index in range(4)]
+    publisher = AssessmentPublisher(catalog, runtime.policy)
+    for plan, target in zip(recovered, targets, strict=True):
+        scores = score_basin(
+            {"basin_id": "100", "basin_version": BASIN_VERSION, "cn_ii": 80.0, "cn_build_version": "cn-v1"},
+            [rain], (target,), dry_gap_hours=6, initial_abstraction_ratio=0.2, run_mode="operational",
+        )
+        publisher.publish(plan, scores, orchestrator_run_id="lost-silver-asset")
+    assert runtime.plan_live(as_of + timedelta(minutes=5)) == []
+
+
 def test_multiscale_publish_evolves_legacy_table_and_tracks_window_revisions(tmp_path):
     catalog = SqlCatalog(
         "gold_multiscale", uri="sqlite:///:memory:", warehouse=(tmp_path / "iceberg").as_uri()

@@ -44,6 +44,30 @@
   border-color: currentColor;
 }
 .resident-view main > .role-nav label { margin-left: auto; }
+.resident-map-layers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.resident-map-layers button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.resident-map-layers button[aria-pressed="true"] {
+  background: var(--public-selected);
+  color: var(--public-blue);
+  border-color: currentColor;
+}
+.resident-map-layers i { display: block; width: 13px; flex: none; }
 .public-heading { padding: 9px 0 6px; }
 .public-heading small {
   display: flex;
@@ -129,7 +153,12 @@
 }
 .resident-view .event-filters input[type=search] { width: 100%; }
 .resident-view .event-filters select { min-height: 40px; }
-.weather-details { grid-template-columns: minmax(0,1fr); }
+.weather-details {
+  --public-blue: light-dark(#175c99, #89c6ff);
+  --public-base: light-dark(#f2f7fc, #0c1829);
+  --public-selected: light-dark(#e0f3ff, #142d47);
+  grid-template-columns: minmax(0,1fr);
+}
 .weather-now {
   background: linear-gradient(120deg, var(--public-selected), var(--public-base));
   padding: 14px;
@@ -141,7 +170,8 @@
 .weather-now dt { display: flex; gap: 6px; align-items: center; }
 .weather-now svg, .weather-hours span { color: var(--accent); }
 .weather-now dd { font-size: 20px; color: var(--public-blue); }
-.weather-hours { display: grid; grid-template-columns: repeat(3,1fr); gap: 6px; padding-bottom: 8px; }
+.weather-details .role-card { grid-template-columns: minmax(0, 1fr); }
+.weather-hours { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; padding-bottom: 8px; }
 .weather-hours article { display: grid; gap: 5px; justify-items: center; font-size: 13px; }
 .weather-hours time { color: var(--muted); }
 .weather-chart { display: flex; gap: 3px; margin: 10px 0; }
@@ -161,8 +191,6 @@
   .resident-view main > .role-nav { position: sticky; top: 0; z-index: 12; background: light-dark(#edf3f8,#081220); }
   .resident-view .sl-atlas { overflow: visible; flex: auto; }
   .resident-view .events-page { flex: 1 0 470px; }
-  .resident-view .account-settings { order: 1; }
-  .resident-view .account-settings-panel { left: auto; right: 0; }
 }
 @media (max-width: 1100px) {
   .public-basins > div { grid-template-columns: repeat(2,minmax(0,1fr)); }

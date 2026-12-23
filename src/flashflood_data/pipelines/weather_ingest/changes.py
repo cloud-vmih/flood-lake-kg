@@ -139,7 +139,7 @@ class WeatherChangeStore:
         if self.object_store.exists(self._receipt_key(change.change_id)):
             return None
         document = change.model_dump(mode="json")
-        if self.direct_backfill and self.object_store.exists(change.manifest_key):
+        if self.object_store.exists(change.manifest_key):
             original = BronzeWeatherChange.model_validate_json(self.object_store.read(change.manifest_key))
             if original.model_copy(update={"bronze_pipeline_run_id": change.bronze_pipeline_run_id}) != change:
                 raise ValueError(f"conflicting weather change evidence: {change.manifest_key}")
@@ -196,10 +196,41 @@ class WeatherChangeStore:
         self.object_store.delete(self._pending_key(change.change_id))
 
     def replay_event(self, change_id: str, *, orchestrator_run_id: str) -> dict[str, object] | None:
+        receipt = self._read_receipt(change_id)
+        if receipt is None or receipt.get("orchestrator_run_id") != orchestrator_run_id:
+            return None
+        return receipt.get("event")
+
+    def published_event(self, change_id: str) -> dict[str, object] | None:
+        """Read an acknowledged Silver update independently of Airflow asset delivery."""
+        receipt = self._read_receipt(change_id)
+        if receipt is None or (event := receipt.get("event")) is None:
+            return None
+        snapshot_id = receipt.get("silver_snapshot_id")
+        if (
+            not isinstance(event, dict)
+            or event.get("change_id") != change_id
+            or type(snapshot_id) is not int
+            or snapshot_id <= 0
+            or event.get("silver_snapshot_id") != snapshot_id
+            or not all(isinstance(event.get(field), str) and event[field] for field in ("source_id", "source_product"))
+        ):
+            raise ValueError("Silver weather receipt event does not match its publication")
+        valid_times = event.get("valid_times")
+        if not isinstance(valid_times, list) or not all(
+            isinstance(value, str) and datetime.fromisoformat(value).utcoffset() is not None
+            for value in valid_times
+        ):
+            raise ValueError("Silver weather receipt has invalid valid times")
+        return event
+
+    def _read_receipt(self, change_id: str) -> dict[str, object] | None:
+        if re.fullmatch(r"[a-f0-9]{64}", change_id) is None:
+            raise ValueError("invalid Bronze weather change ID")
         key = self._receipt_key(change_id)
         if not self.object_store.exists(key):
             return None
         receipt = json.loads(self.object_store.read(key))
-        if receipt.get("orchestrator_run_id") != orchestrator_run_id:
-            return None
-        return receipt.get("event")
+        if not isinstance(receipt, dict) or receipt.get("change_id") != change_id:
+            raise ValueError("Silver weather receipt identity mismatch")
+        return receipt

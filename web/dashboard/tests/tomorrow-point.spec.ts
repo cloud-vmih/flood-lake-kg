@@ -30,7 +30,13 @@ test("opens the selected point and displays a zero-rain update in React Live", a
     const query = new URL(route.request().url()).searchParams;
     expect(query.get("scope_id")).toBe(scope);
     expect(query.get("location_id")).toBe(location);
-    return route.fulfill({ json: { status: ready ? "PROVISIONAL" : "NO_DATA", forecast: ready ? forecast : null } });
+    return route.fulfill({ json: {
+      status: ready ? "PROVISIONAL" : "NO_DATA", forecast: ready ? forecast : null,
+      outlook: ready ? {
+        status: "NO_DATA", window_start: forecast.retrieved_at, window_end: forecast.expires_at,
+        rainfall_mm: null, threshold_mm: null, exceeds: null, valid_minutes: 1,
+      } : undefined,
+    } });
   });
   await page.route("**/api/v1/live/events?*", async (route) => {
     await updated;
@@ -55,6 +61,7 @@ test("opens the selected point and displays a zero-rain update in React Live", a
   await expect(panel.getByRole("img", { name: "Cường độ mưa dự báo theo phút" })).toBeVisible();
   await expect(panel).toContainText("0 mm/h");
   await expect(panel).toContainText("1/2");
+  await expect(panel.getByRole("region", { name: "Sàng lọc mưa tại điểm" })).toContainText("1/60 phút có dữ liệu");
   await page.getByRole("button", { name: "Phát lại lịch sử" }).click();
   await expect(panel).toHaveCount(0);
 });

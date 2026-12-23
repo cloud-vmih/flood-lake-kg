@@ -658,3 +658,69 @@ checksum danh sách cạnh. Đo trực tiếp trên graph READY của replay Sơ
 Lượt thứ hai cần 1,67 giây và 0 truy vấn Neo4j. Checksum kết quả của hai lượt
 trùng khớp. Đây là số đo riêng pha lấy quan hệ đường, chưa tính truy vấn phơi
 nhiễm, định tuyến, ghi Iceberg và công bố release.
+
+### Silver Static và hydrology ngày 23/12/2026
+
+Phép tìm outlet trước đây lặp qua toàn bộ danh sách reach theo từng lưu vực.
+Chỉ mục không gian hiện được xây một lần cho mỗi tập HydroRIVERS đã ghim.
+Cùng 43.512 reach và 179 lưu vực, tính outlet giảm từ 163,321 giây xuống
+3,066 giây, gồm 2,008 giây dựng chỉ mục. Quyết định của cả 179 lưu vực giữ
+nguyên. Đỉnh RSS của phép đo giảm từ khoảng 510 xuống 268 MiB.
+
+Hạt nhân D8 dùng phép toán mảng để lọc nhóm ô phải xét thêm. Ba phép đo
+trên lưới 300 × 300 giảm từ 4,44–6,31 giây xuống 0,79–1,35 giây. Có 143 ca
+mảng bằng nhau và 45 lưu vực thật cho kết quả giống lần chạy trước. Đợt thử
+179 lưu vực mất khoảng 10 phút. Đây là phép đo thử hạt nhân hydrology. Chỉ
+một lưu vực đồng thời qua DQ độ phủ đường dòng và đối chiếu hướng dòng chảy
+native. Giữ cổng chất lượng khi công bố.
+
+### Bảo trì Iceberg ngày 23/12/2026
+
+Trên bảng Meta cô lập, runtime gom 132 file Parquet cũ. Tổng số file giảm từ
+136 xuống 5, số dòng giữ nguyên 136. Phép đo đọc lần lượt trước và sau là
+0,403/0,432/0,394 giây và 0,120/0,116/0,119 giây. Đã so khóa và giá trị, đọc
+lại được snapshot cũ và chạy lại trả cùng receipt. Thao tác ghi mất 18,972
+giây. Phép đo này chưa bao gồm thời gian tranh lượt writer. Trên lakehouse
+vận hành chỉ đọc inventory.
+
+### Dashboard Replay và định tuyến ngày 23/12/2026
+
+API liệt kê điểm đi và đến trước đây dựng cả đồ thị tuyến đường. Khi reverse
+proxy hết hạn chờ, bản đồ không mở được trình chọn điểm. API giờ chỉ đọc
+geometry của cạnh chứa điểm từ snapshot đã ghim. Phép tìm tuyến vẫn dựng mạng
+khi có yêu cầu, và tái sử dụng mạng theo phiên bản snapshot.
+
+Cùng hai kịch bản Playwright trên release thật, lượt trước có một ca
+timeout và một ca đạt. Sau sửa cả hai đạt, tổng thời gian 2 phút 18 giây.
+Đây là thời gian của cả bộ kiểm trình duyệt, gồm cả bản đồ, KG và tuyến.
+Lệnh `make query-smoke` cũng giới hạn heap của JVM CLI chạy trong container
+Trino. Điều này giảm áp lực RAM khi kiểm kết nối.
+
+[Bằng chứng của đợt 23/12](../dataset/qa/pipeline_review/20261223-acceptance/report.md).
+
+### Chạy bù hàng đợi Silver Weather ngày 23/12/2026
+
+Lượt thử một manifest PDIR mất khoảng 176 giây, trong đó Spark mất 56 giây và
+audit mất 114 giây. Vì chi phí audit chủ yếu trả theo lượt, 59 manifest còn
+lại được chia thành năm lô theo cùng nguồn, sản phẩm, lưới và phạm vi.
+Mỗi lô dùng cùng ứng dụng Spark và một audit có danh sách ID manifest.
+Mỗi manifest nhận receipt riêng sau khi kiểm khóa Silver và đọc lại audit.
+Các lô chạy tuần tự, không đổi lịch DAG hoặc số writer.
+
+Năm lô ghi nhận khoảng 179–202 giây xử lý mỗi lô, với 2–31 manifest mỗi lô.
+Hàng đợi gốc giảm từ 60 xuống 0. Ca thử chạy lại giữ nguyên snapshot.
+[Kế hoạch, kết quả và log](../dataset/qa/pipeline_review/20261223-weather-recovery/report.md).
+
+### Bảo trì manifest và độ trễ Live Grid ngày 23/12/2026
+
+Trên stack thử, Spark mất 23,455 giây để gộp 133 manifest Meta thành 1.
+Giữ nguyên 133 file dữ liệu và 140 dòng. Retry dùng lại bằng chứng trên
+MinIO. Thao tác được hoãn khi backfill giữ khóa hoặc khi snapshot thay đổi
+sau bước kiểm. Airflow đợi pool bảo trì rảnh trước khi khởi chạy.
+[Nhật ký kiểm bảo trì](../dataset/qa/pipeline_review/20261223-final-operations/maintenance/report.md)
+
+Ca một receipt GSMaP NOW, một ô lưới và một lưu vực đi đến Redis/SSE sau
+12,5 giây, gồm thời gian chờ nhận bản tin trùng của fixture. Silver hoàn tất
+sau 58,2 giây, Gold Assessment sau 93,1 giây và API đọc được 3,5 mm sau
+94,1 giây. Đây là số đo một lượt trên stack thử, chưa dùng làm p95 vận hành.
+[Bằng chứng API](../dataset/qa/pipeline_review/20261223-final-operations/e2e/results/one-receipt-result.json)

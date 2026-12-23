@@ -1,4 +1,5 @@
 .routing-panel {
+  min-width: 0;
   font-size: 13px;
   line-height: 1.45;
 }
@@ -15,6 +16,7 @@
 }
 .routing-heading {
   justify-content: space-between;
+  flex-wrap: wrap;
   margin-bottom: 17px;
 }
 .routing-badge {
@@ -25,15 +27,16 @@
   border-radius: 5px;
   padding: 3px 8px;
 }
-.routing-form {
+.routing-form,
+.route-unavailable {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 13px;
 }
+.route-unavailable p { margin: 0; color: var(--muted); }
 .route-stop {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
+  display: flex;
+  align-items: stretch;
   gap: 9px;
   position: relative;
 }
@@ -66,23 +69,29 @@
   font-size: 14px;
   padding: 0 8px;
   width: 100%;
+  min-width: 0;
   margin-top: 5px;
 }
 .route-stop button {
-  width: 42px;
   color: light-dark(#075778, #42c6fc);
   display: grid;
   place-items: center;
 }
 .route-stop .route-stop-picker {
-  width: 100%;
+  flex: 1 1 0;
   min-height: 52px;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: 24px minmax(0, 1fr) 18px;
   justify-items: start;
   gap: 9px;
   margin-top: 0;
   padding: 8px;
   text-align: left;
+}
+.route-stop .route-stop-clear {
+  width: 42px;
+  flex: 0 0 42px;
+  margin-top: 0;
+  padding: 0;
 }
 .route-stop-picker strong { color: var(--ink); }
 .route-stop button[aria-pressed="true"],
@@ -90,6 +99,46 @@
   border-color: #42c6fc;
   background: light-dark(#dfedf7, #133955);
 }
+.route-stop-group { display: grid; gap: 5px; min-width: 0; }
+.route-stop-list { min-width: 0; }
+.route-stop-list summary {
+  cursor: pointer;
+  color: light-dark(#075778, #9fdfff);
+  min-height: 30px;
+  padding: 5px 0;
+}
+.route-stop-list label { display: block; margin: 5px 0; }
+.route-stop-list input {
+  width: 100%;
+  min-height: 42px;
+  padding: 7px 9px;
+  color: var(--ink);
+  background: light-dark(#fff, #0a1727);
+  border: 1px solid light-dark(#c6d5e2, #304762);
+  border-radius: 7px;
+}
+.route-candidate-pin[data-point-label]::after {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: max-content;
+  max-width: min(36vw, 15rem);
+  padding: 5px 8px;
+  border-radius: 5px;
+  color: light-dark(#142b43, #f3f7fc);
+  background: light-dark(#ffffff, #102331);
+  border: 1px solid light-dark(#a7bfd3, #496572);
+  box-shadow: 0 2px 7px #07131c66;
+  font-size: 12px;
+  line-height: 1.35;
+  pointer-events: none;
+  content: attr(data-point-label);
+}
+.route-candidate-pin:is(:hover, :focus-visible) { z-index: 6; }
+.route-candidate-pin[data-point-label]:is(:hover, :focus-visible)::after { display: block; }
 .route-submit {
   background: #42c6fc;
   color: #082034;
@@ -98,7 +147,10 @@
   min-height: 44px;
   justify-content: center;
   font-weight: 700;
+  padding: 8px 12px;
+  text-align: center;
 }
+.route-submit svg { flex: none; }
 .route-submit:enabled:hover {
   background: #7ad9ff;
 }

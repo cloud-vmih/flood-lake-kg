@@ -238,7 +238,10 @@ class TrialWorker:
             if (window["variable"] == "precipitation" and hour - keep < end <= hour
                     and end - datetime.fromisoformat(window["window_start"]) == HOUR
                     and not (end.minute or end.second or end.microsecond)):
-                retain_trial_rain(redis, document, window, end + keep)
+                status = retain_trial_rain(redis, document, window, end + keep)
+                if status == "CONFLICT":
+                    _LOG.warning("Live threshold rainfall has conflicting revision evidence event_id=%s window_end=%s",
+                                 document["event_id"], end.isoformat())
         if now.astimezone(VIETNAM).month not in self.reference["months"]:
             return "OUT_OF_SEASON"
         if self.load_reference is not None:

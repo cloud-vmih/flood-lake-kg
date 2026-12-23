@@ -173,6 +173,7 @@ def consume(bootstrap, group, handle, *, reset=None):
 
 def run_worker(bootstrap, redis_url):
     from kafka import KafkaProducer
+    from kafka.structs import OffsetAndMetadata
     from redis import Redis
 
     workers = {}
@@ -188,8 +189,14 @@ def run_worker(bootstrap, redis_url):
             recent = int((datetime.now(UTC) - timedelta(hours=14)).timestamp() * 1000)
             offsets = consumer.offsets_for_times(dict.fromkeys(consumer.assignment(), recent))
             ends = consumer.end_offsets([partition for partition, offset in offsets.items() if offset is None])
-            for partition, offset in offsets.items():
-                consumer.seek(partition, ends[partition] if offset is None else offset.offset)
+            positions = {
+                partition: OffsetAndMetadata(ends[partition] if offset is None else offset.offset, "", -1)
+                for partition, offset in offsets.items()
+            }
+            # A restart must resume at the rewind point even before the first replayed record commits.
+            consumer.commit(positions)
+            for partition, position in positions.items():
+                consumer.seek(partition, position.offset)
             redis.set(_RECOVERY_KEY, "1")
             return True
 
@@ -257,7 +264,9 @@ def main():
                 key = event["source_key"]
                 if key not in receipt_runtimes:
                     receipt_runtimes[key] = grid_collector.source_runtime(key, read_only=True)
-                load_event_receipt(receipt_runtimes[key], event)
+                runtime = receipt_runtimes[key]
+                receipt = load_event_receipt(runtime, event)
+                receipt.require_grid(runtime.read_source_grid())
                 archive.archive(event)
 
             consume(bootstrap, "live-grid-archive-v1", archive_event)

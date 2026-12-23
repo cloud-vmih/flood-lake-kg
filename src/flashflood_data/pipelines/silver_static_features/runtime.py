@@ -21,6 +21,7 @@ from shapely.ops import transform as transform_geometry
 
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.core.paths import ProjectPaths
+from flashflood_data.pipelines.silver_river.pipeline import select_current_source_object
 from flashflood_data.pipelines.silver_static_features.execution_plan import build_execution_plan
 from flashflood_data.pipelines.silver_static_features.flow import compute_flow
 from flashflood_data.pipelines.silver_static_features.group_cache import (
@@ -40,7 +41,10 @@ from flashflood_data.pipelines.silver_static_features.native_reference import (
 from flashflood_data.pipelines.silver_static_features.native_reference import (
     compute_native_reference,
 )
-from flashflood_data.pipelines.silver_static_features.outlet import derive_outlet_hint
+from flashflood_data.pipelines.silver_static_features.outlet import (
+    HydroRiverIndex,
+    derive_outlet_hint,
+)
 from flashflood_data.pipelines.silver_static_features.pipeline import StaticFeaturePipeline
 from flashflood_data.pipelines.silver_static_features.pipeline_config import (
     load_static_feature_pipeline_config,
@@ -109,6 +113,13 @@ class StaticFeatureRuntime:
         self.cache = {}
         self.manifests = []
         self.result = None
+
+    def _execution_config(self):
+        if "hydrology" not in self.config.feature_groups:
+            return self.config
+        return self.config.model_copy(update={
+            "revision_policy_version": f"{self.config.revision_policy_version}-current-parsed-river-v1",
+        })
 
     def _register(self):
         for name in (*OUTPUTS, "quarantine.rejected_rows", "meta.derived_objects"):
@@ -246,12 +257,12 @@ class StaticFeatureRuntime:
             source_ids.add("esa_worldcover_2021_v200")
         if "atlas" in groups:
             source_ids.add("basinatlas_v10")
-        sources = tables["meta.source_objects"].scan(
+        available_sources = tables["meta.source_objects"].scan(
             snapshot_id=ids["meta.source_objects"], row_filter=And(
                 In("source_id", sorted(source_ids)), EqualTo("status", "available"),
             ),
         ).to_arrow().to_pylist()
-        sources = select_static_revisions(sources)
+        sources = select_static_revisions(available_sources)
         by_id = {row["object_id"]: row for row in sources}
         if not by_id:
             raise ValueError("static DEM inputs are unavailable")
@@ -269,13 +280,27 @@ class StaticFeatureRuntime:
                 if identifier in atlas_by_id:
                     raise ValueError("ambiguous BasinATLAS revisions")
                 atlas_by_id[identifier] = {"fields": fields, "object_id": item["object_id"]}
-        rivers = []
+        river_network = None
+        river_object_id = None
         if "hydrology" in groups:
-            rivers = tables["bronze.river_reach_raw"].scan(
-                snapshot_id=ids["bronze.river_reach_raw"], row_filter=In("object_id", list(by_id)),
+            river_sources = {
+                row["object_id"]: row for row in available_sources if row["source_id"] == "hydrorivers_v10"
+            }
+            parsed_ids = set()
+            river_table = tables["bronze.river_reach_raw"]
+            if river_sources:
+                parsed_ids = set(river_table.scan(
+                    snapshot_id=ids["bronze.river_reach_raw"], selected_fields=("object_id",),
+                    row_filter=In("object_id", list(river_sources)),
+                ).to_arrow().column("object_id").to_pylist())
+            river_object_id = select_current_source_object(
+                parsed_ids, list(river_sources.values()), "hydrorivers_v10",
+            )
+            by_id[river_object_id] = river_sources[river_object_id]
+            rivers = river_table.scan(
+                snapshot_id=ids["bronze.river_reach_raw"], row_filter=EqualTo("object_id", river_object_id),
             ).to_arrow().to_pylist()
-            if not rivers:
-                raise ValueError("hydrology requires pinned HydroRIVERS inputs")
+            river_network = HydroRiverIndex(rivers)
         objects = {}
         scoped = []
         for row in basins:
@@ -337,15 +362,16 @@ class StaticFeatureRuntime:
                     objects[item["object_id"]] = {key: source[key] for key in ("object_id", "object_uri", "checksum", "size_bytes")}
                     extra_inputs.append({"group": group, "object_id": item["object_id"], "property": item["property"],
                                          "depth": item["depth_interval"], "statistic": item["statistic"]})
-            for object_id in sorted({item["object_id"] for item in rivers if item["geometry_wkb"] is not None
-                                     and from_wkb(item["geometry_wkb"]).intersects(geometry)}):
-                source = by_id[object_id]
-                objects[object_id] = {key: source[key] for key in ("object_id", "object_uri", "checksum", "size_bytes")}
-                extra_inputs.append({"group": "river", "object_id": object_id})
+            if river_network is not None and river_network.intersects(geometry):
+                source = by_id[river_object_id]
+                objects[river_object_id] = {
+                    key: source[key] for key in ("object_id", "object_uri", "checksum", "size_bytes")
+                }
+                extra_inputs.append({"group": "river", "object_id": river_object_id})
             outlet_reference = None
-            if "hydrology" in groups:
+            if river_network is not None:
                 outlet_reference = derive_outlet_hint(
-                    row["basin_id"], geometry, rivers, processing_crs=self.config.processing_crs,
+                    row["basin_id"], geometry, river_network, processing_crs=self.config.processing_crs,
                     tolerance_m=self.config.outlet_snap_tolerance_m,
                 )
                 if outlet_reference:
@@ -370,13 +396,14 @@ class StaticFeatureRuntime:
                 "native_direction_object_id": native_direction["object_id"] if native_direction else None,
                 "is_endorheic": row["is_endorheic"],
             })
+        plan_config = self._execution_config()
         execution = build_execution_plan(
-            pipeline_run_id=orchestrator_run_id, config=self.config, snapshots=snapshots,
+            pipeline_run_id=orchestrator_run_id, config=plan_config, snapshots=snapshots,
             basins=[BasinKey(basin_id=row["basin_id"], basin_version=row["basin_version"]) for row in scoped],
         )
         build_id = f"static-{execution.build_signature[:32]}"
         execution = build_execution_plan(
-            pipeline_run_id=build_id, config=self.config, snapshots=snapshots,
+            pipeline_run_id=build_id, config=plan_config, snapshots=snapshots,
             basins=[basin for batch in execution.batches for basin in batch.basins],
         )
         relative = f"silver/{PIPELINE_ID}/{sha256(orchestrator_run_id.encode()).hexdigest()[:24]}"
@@ -402,7 +429,7 @@ class StaticFeatureRuntime:
         # Publication scope contains only dirty basins. Pinned snapshots remain
         # in the build identity/audit; clean basins keep their original versions.
         execution = build_execution_plan(
-            pipeline_run_id=build_id, config=self.config, snapshots=snapshots,
+            pipeline_run_id=build_id, config=plan_config, snapshots=snapshots,
             basins=[BasinKey(basin_id=row["basin_id"], basin_version=row["basin_version"])
                     for row in document["basins"]],
         )
@@ -469,7 +496,7 @@ class StaticFeatureRuntime:
         self.steps_document = document
         snapshots = [PinnedSnapshot(**row) for row in document["snapshots"]]
         plan = build_execution_plan(
-            pipeline_run_id=document["pipeline_run_id"], config=self.config, snapshots=snapshots,
+            pipeline_run_id=document["pipeline_run_id"], config=self._execution_config(), snapshots=snapshots,
             basins=[BasinKey(basin_id=row["basin_id"], basin_version=row["basin_version"]) for row in document["basins"]],
         )
         if plan.build_signature != document["build_signature"]:

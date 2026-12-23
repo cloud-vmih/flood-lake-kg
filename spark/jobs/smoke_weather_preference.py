@@ -70,7 +70,7 @@ def coverage_revision_smoke(spark, config):
         ):
             key = f"{cycle}-{tag}"
             rows.append((key, key, "era5_land", "era5_land", "grid", "local", cycle,
-                         None, time, time - timedelta(hours=1), time,
+                         None, time, boundary - timedelta(days=1), time,
                          "total_precipitation", "surface", revision, indices, values,
                          "m", "accumulation_since_00_utc", retrieved, "ingest", "v1", "passed"))
             metadata.append((key, None, retrieved, "available", "{}"))

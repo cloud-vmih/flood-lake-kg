@@ -1,12 +1,40 @@
 """Outlet references from HydroRIVERS basin assignment and NEXT_DOWN topology."""
 
 import json
+from collections import defaultdict
 from math import isfinite
 
 from pyproj import Transformer
-from shapely import from_wkb
+from shapely import STRtree, from_wkb
 from shapely.geometry import Point
 from shapely.ops import transform
+
+
+class HydroRiverIndex:
+    """Index one parsed HydroRIVERS revision for all basins in a build."""
+
+    def __init__(self, river_records):
+        self.records = {}
+        self.by_basin = defaultdict(list)
+        self.upstream = defaultdict(list)
+        geometries = []
+        for row in river_records:
+            if row["geometry_wkb"] is None:
+                continue
+            geometries.append(from_wkb(row["geometry_wkb"]))
+            if row.get("quality_status") not in {"passed", "warning"}:
+                continue
+            fields = json.loads(row["source_fields_json"])
+            reach_id = str(int(fields["HYRIV_ID"]))
+            if reach_id in self.records:
+                raise ValueError("ambiguous HydroRIVERS reach revisions")
+            self.records[reach_id] = row, fields
+            self.by_basin[str(int(fields.get("HYBAS_L12", -1)))].append(reach_id)
+            self.upstream[str(int(fields["NEXT_DOWN"]))].append(row)
+        self.spatial_index = STRtree(geometries)
+
+    def intersects(self, geometry):
+        return self.spatial_index.query(geometry, predicate="intersects").size > 0
 
 
 def derive_outlet_hint(basin_id, geometry, river_records, *, processing_crs, tolerance_m):
@@ -19,34 +47,27 @@ def derive_outlet_hint(basin_id, geometry, river_records, *, processing_crs, tol
     project = Transformer.from_crs("EPSG:4326", processing_crs, always_xy=True).transform
     unproject = Transformer.from_crs(processing_crs, "EPSG:4326", always_xy=True).transform
     polygon = transform(project, geometry)
-    records = {}
-    for row in river_records:
-        if row["geometry_wkb"] is None or row.get("quality_status") not in {"passed", "warning"}:
-            continue
-        fields = json.loads(row["source_fields_json"])
-        reach_id = str(int(fields["HYRIV_ID"]))
-        if reach_id in records:
-            raise ValueError("ambiguous HydroRIVERS reach revisions")
-        records[reach_id] = (row, fields)
-    terminal_sinks = [
-        (reach_id, row) for reach_id, (row, fields) in records.items()
-        if str(int(fields.get("HYBAS_L12", -1))) == str(basin_id)
-        and int(fields.get("ENDORHEIC", 0)) == 1 and int(fields["NEXT_DOWN"]) == 0
-    ]
+    network = river_records if isinstance(river_records, HydroRiverIndex) else HydroRiverIndex(river_records)
+    records = network.records
+    local_reaches = network.by_basin.get(str(basin_id), ())
+    terminal_sinks = []
+    for reach_id in local_reaches:
+        row, fields = records[reach_id]
+        if int(fields.get("ENDORHEIC", 0)) == 1 and int(fields["NEXT_DOWN"]) == 0:
+            terminal_sinks.append((reach_id, row))
     if terminal_sinks:
         sinks = []
         for reach_id, row in sorted(terminal_sinks):
             line = transform(Transformer.from_crs(row["crs"], processing_crs, always_xy=True).transform,
                              from_wkb(row["geometry_wkb"]))
-            incoming = [(up_row, up_fields) for up_row, up_fields in records.values()
-                        if str(int(up_fields["NEXT_DOWN"])) == reach_id]
+            incoming = network.upstream.get(reach_id, ())
             point = None
             method = "unresolved_terminal_orientation"
             used_ids = {row["object_id"]}
             if line.geom_type == "LineString" and not line.is_empty and incoming:
                 endpoints = [Point(line.coords[0]), Point(line.coords[-1])]
                 votes = [0, 0]
-                for up_row, _ in incoming:
+                for up_row in incoming:
                     upstream_line = transform(Transformer.from_crs(up_row["crs"], processing_crs, always_xy=True).transform,
                                               from_wkb(up_row["geometry_wkb"]))
                     linked = [endpoint.distance(upstream_line) <= 2 for endpoint in endpoints]
@@ -103,9 +124,8 @@ def derive_outlet_hint(basin_id, geometry, river_records, *, processing_crs, tol
             "selection_method": "hydrorivers-endorheic-classification-v1",
         }
     candidates = []
-    for reach_id, (row, fields) in records.items():
-        if str(int(fields.get("HYBAS_L12", -1))) != str(basin_id):
-            continue
+    for reach_id in local_reaches:
+        row, fields = records[reach_id]
         downstream_id = str(int(fields["NEXT_DOWN"]))
         target = records.get(downstream_id)
         if target is None or str(int(target[1].get("HYBAS_L12", -1))) == str(basin_id):

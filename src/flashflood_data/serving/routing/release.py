@@ -31,7 +31,12 @@ from flashflood_data.pipelines.gold_road_accessibility.runtime import (
 )
 from flashflood_data.pipelines.silver_road_access_points.reader import pinned_rows
 from flashflood_data.serving.routing.exposure import basin_exposure, route_exposure
-from flashflood_data.serving.routing.graph import AccessPoint, Network, project_geometry
+from flashflood_data.serving.routing.graph import (
+    AccessPoint,
+    Network,
+    project_geometry,
+    snapped_coordinates,
+)
 from flashflood_data.serving.routing.pins import PinIndex
 from flashflood_data.serving.routing.terrain import (
     RoadTerrain,
@@ -188,6 +193,8 @@ class ReleaseRoadService:
         self.read_exceptions = read_exceptions
         self._load = lru_cache(maxsize=1)(self._load_state)
         self._network_key = self._network_data = None
+        self._live_preview_roads = None
+        self._point_catalog = lru_cache(maxsize=1)(self._load_point_catalog)
         self._warning_basins = lru_cache(maxsize=1)(self._load_warning_basins)
         self._load_lock = Lock()
 
@@ -306,6 +313,7 @@ class ReleaseRoadService:
         key = (
             vehicle, manifest["road_version"], manifest["routing_profile_version"],
             manifest["access_build_version"], manifest["routing_policy_id"],
+            manifest.get("routing_aoi_version"),
             *(_snapshot(refs, name, optional=name == TERRAIN) for name in (ROAD, PROFILE, ACCESS, TERRAIN)),
         )
         if self._network_key != key:
@@ -318,18 +326,10 @@ class ReleaseRoadService:
         refs = manifest["input_snapshot_refs"]
         road_version = manifest["road_version"]
         roads, profiles = self._roads_and_profiles(manifest, vehicle, routing=True)
-        access = self._read(PinnedSnapshot(ACCESS, _snapshot(refs, ACCESS)), And(
-            EqualTo("road_version", road_version),
-            EqualTo("access_build_version", manifest["access_build_version"]),
-        ), fields=(
-            "access_point_id", "road_edge_id", "edge_fraction", "point_type", "snap_status",
-            "name", "facility_type", "source_feature_id", "position_method", "is_verified_evacuation_site",
-        ))
+        access = self._access_points(_snapshot(refs, ACCESS), road_version, manifest["access_build_version"])
         points = {row["access_point_id"]: point_ref(row) for row in access}
-        if not points or len(points) != len(access):
-            raise ValueError("Invalid access points in the release snapshots")
         network = Network(make_roads(roads, profiles), points.values())
-        network.pin_index = PinIndex.for_release(network, roads)
+        network.pin_index = PinIndex.for_release(network, roads, manifest.get("routing_aoi_version"))
         terrain_snapshot = _snapshot(refs, TERRAIN, optional=True)
         versions = {row["terrain_version"] for row in profiles}
         terrain_version = versions.pop() if len(versions) == 1 else None
@@ -337,27 +337,74 @@ class ReleaseRoadService:
             self._read, PinnedSnapshot(TERRAIN, terrain_snapshot) if terrain_snapshot else None,
             road_version, terrain_version,
         )
-        selectable = sorted((
-            {"access_point_id": row["access_point_id"],
-             "name": (row["name"] or "").strip() or _unnamed_label(row, coords),
-             "facility_type": row.get("facility_type"),
-             "catalog_id": row.get("source_feature_id") if row.get("position_method") == "catalog_candidate" else None,
-             **({"from_settlement_catalog": True} if row.get("position_method") == "settlement_catalog" else {}),
-             "has_source_name": bool((row["name"] or "").strip()),
-             "point_type": row["point_type"],
-             "coordinates": coords,
-             "is_verified_evacuation_site": row["is_verified_evacuation_site"]}
-            for row in access
-            if row["snap_status"] == "snapped"
-            and (row["point_type"] == "settlement" or (
+        return network, points, terrain, terrain_version if terrain_snapshot else None
+
+    def _access_points(self, snapshot, road_version, access_version):
+        rows = self._read(PinnedSnapshot(ACCESS, snapshot), And(
+            EqualTo("road_version", road_version), EqualTo("access_build_version", access_version),
+        ), fields=(
+            "access_point_id", "road_edge_id", "edge_fraction", "point_type", "snap_status",
+            "name", "facility_type", "source_feature_id", "position_method", "is_verified_evacuation_site",
+            "geometry_wkb", "crs",
+        ))
+        if not rows or len({row["access_point_id"] for row in rows}) != len(rows):
+            raise ValueError("Invalid access points in the release snapshots")
+        return rows
+
+    def _load_point_catalog(self, road_pin, access_pin, road_version, access_version, policy):
+        access = [
+            row for row in self._access_points(access_pin, road_version, access_version)
+            if (row["point_type"] == "settlement" or (
                 row["point_type"] == "facility" and (
-                    row["is_verified_evacuation_site"]
-                    or manifest["routing_policy_id"] == EXPERIMENTAL_BASIN_EXCLUSION
+                    row["is_verified_evacuation_site"] or policy == EXPERIMENTAL_BASIN_EXCLUSION
                 )
             ))
-            and (coords := network.coordinates(points[row["access_point_id"]])) is not None
-        ), key=lambda row: (not row["has_source_name"], row["name"], row["access_point_id"]))
-        return network, points, terrain, terrain_version if terrain_snapshot else None, selectable
+        ]
+        if not access:
+            return []
+        edges = sorted({row["road_edge_id"] for row in access if row["road_edge_id"] and row["snap_status"] == "snapped"})
+        roads = self._read(PinnedSnapshot(ROAD, road_pin), And(
+            EqualTo("road_version", road_version), In("road_edge_id", edges),
+        ), fields=("road_edge_id", "geometry_wkb")) if edges else []
+        geometries = {row["road_edge_id"]: row["geometry_wkb"] for row in roads}
+        if len(geometries) != len(roads):
+            raise ValueError("Duplicate road edges in the release snapshots")
+        points = []
+        for row in access:
+            name = (row["name"] or "").strip()
+            automatic_snap = row["snap_status"] == "too_far"
+            if row["snap_status"] == "snapped":
+                coords = snapped_coordinates(geometries.get(row["road_edge_id"]), row["edge_fraction"])
+            elif (
+                automatic_snap and name and row.get("geometry_wkb") and row.get("crs") == "EPSG:4326"
+                and (row["point_type"] == "settlement" or policy == EXPERIMENTAL_BASIN_EXCLUSION)
+            ):
+                point = from_wkb(row["geometry_wkb"], on_invalid="ignore")
+                coords = (point.x, point.y) if point is not None and point.geom_type == "Point" and not point.is_empty else None
+            else:
+                continue
+            if coords is None:
+                continue
+            points.append({
+                "access_point_id": row["access_point_id"], "name": name or _unnamed_label(row, coords),
+                "facility_type": row.get("facility_type"),
+                "catalog_id": row.get("source_feature_id") if row.get("position_method") == "catalog_candidate" else None,
+                **({"from_settlement_catalog": True} if row.get("position_method") == "settlement_catalog" else {}),
+                "has_source_name": bool(name), "point_type": row["point_type"], "coordinates": coords,
+                "is_verified_evacuation_site": row["is_verified_evacuation_site"] and not automatic_snap,
+                **({"automatic_snap": True} if automatic_snap else {}),
+            })
+        return sorted(points, key=lambda row: (not row["has_source_name"], row["name"], row["access_point_id"]))
+
+    def selectable_points(self, manifest):
+        refs = manifest["input_snapshot_refs"]
+        selectable = self._point_catalog(
+            _snapshot(refs, ROAD), _snapshot(refs, ACCESS), manifest["road_version"],
+            manifest["access_build_version"], manifest["routing_policy_id"],
+        )
+        if manifest["routing_policy_id"] == EXPERIMENTAL_BASIN_EXCLUSION:
+            return [{**point, "is_simulation_destination": True} for point in selectable]
+        return selectable
 
     def points(self, params, *, simulation_id=None):
         query = ReleaseRoadContext.model_validate(params)
@@ -365,10 +412,7 @@ class ReleaseRoadService:
             manifest = self._manifest(query.release_id)
             self._check_scope(manifest, simulation_id)
             self._target_coverage(manifest, query.target_time.astimezone(UTC), query.vehicle_profile_id)
-            selectable = self._route_data(query.release_id, query.vehicle_profile_id)[-1]
-        if manifest["routing_policy_id"] == EXPERIMENTAL_BASIN_EXCLUSION:
-            return [{**point, "is_simulation_destination": True} for point in selectable]
-        return selectable
+            return self.selectable_points(manifest)
 
     def _load_warning_basins(self, release_id, target):
         manifest = self._manifest(release_id)
@@ -481,7 +525,7 @@ class ReleaseRoadService:
         with self._load_lock:
             manifest, states = self._load(query.release_id, target, vehicle)
             self._check_scope(manifest, simulation_id)
-            network, points, terrain, terrain_version, _ = self._route_data(query.release_id, vehicle)
+            network, points, terrain, terrain_version = self._route_data(query.release_id, vehicle)
             warnings, basins = self._route_warnings(manifest, states, target)
             if query.lookahead_hours:
                 targets = {stamp.astimezone(UTC) for stamp in manifest["target_times"]}
@@ -511,7 +555,11 @@ class ReleaseRoadService:
                         "reason": hit.snap_status, "max_distance_m": network.pin_index.max_distance_m,
                     }
                 point = AccessPoint(side, hit.road_edge_id, hit.edge_fraction)
-                pins[side] = {"coordinates": network.coordinates(point), "distance_m": hit.snap_distance_m}
+                pins[side] = {
+                    "coordinates": network.coordinates(point),
+                    "original_coordinates": (endpoint.longitude, endpoint.latitude),
+                    "distance_m": hit.snap_distance_m, "connection_kind": "STRAIGHT_LINE",
+                }
             else:
                 point = points.get(endpoint)
             if point is None or network.node(point) is None:
@@ -568,6 +616,11 @@ class ReleaseRoadService:
                 longest = max(main["ordered_edge_refs"], key=lambda ref: ref["length_m"])
                 excluded = (longest["edge_id"], longest["direction"])
                 detour = network.route(start, end, closed=closed | {excluded}, **detour_options)
+            if detour:
+                detour["non_main_distance_m"] = sum(
+                    ref["length_m"] for ref in detour["ordered_edge_refs"]
+                    if (ref["edge_id"], ref["direction"]) not in main_arcs
+                )
         samples = terrain.samples((baseline, main, alternative, detour))
         measure_exposure = route_exposure(network.roads, basins, states.covered)
         routing_basis = "experimental" if pins or manifest["routing_policy_id"] == EXPERIMENTAL_BASIN_EXCLUSION else "validated"
@@ -616,5 +669,8 @@ class ReleaseRoadService:
             "freshness_deadline": manifest["freshness_deadline"].isoformat(),
             "is_stale": manifest["run_mode"] == "operational" and datetime.now(UTC) >= manifest["freshness_deadline"],
             "baseline": baseline, "risk_aware": main, "alternative": alternative,
+            "main_matches_baseline": (
+                main["ordered_edge_refs"] == baseline["ordered_edge_refs"] if main and baseline else None
+            ),
             "alternative_reason": reason, "detour": detour,
         }

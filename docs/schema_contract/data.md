@@ -1510,6 +1510,25 @@ kích hoạt tính lại. Live và Historical Replay dùng chung contract. Các 
 khí tượng và lớp nền tiếp tục đọc từ Silver theo phiên bản tương ứng.
 [Phương pháp đánh giá đa cửa sổ](../FloodLakeKG_Multi_Window_Flood_Assessment_Plan%20%281%29.md) · [Kế hoạch Gold Impact](../superpowers/plans/2026-12-07-gold-kg-impact-evacuation-routing.vi.md)
 
+### `gold.forecast_rainfall_outlook`
+
+Lưu sàng lọc mưa thử nghiệm theo cửa sổ, lượt dữ liệu và phiên bản ngưỡng.
+IFS có một tín hiệu cho mỗi lưu vực và cửa sổ. Tomorrow.io có một tín hiệu
+cho từng điểm theo dõi, lưu mã lưu vực dùng để tra tham chiếu. Bảng hỗ trợ
+đối chiếu theo thời điểm dự báo đã có, độc lập với release `PROJECTED`.
+
+| Thuộc tính | Ý nghĩa |
+|---|---|
+| `outlook_id` | Khóa xác định từ nội dung đầu vào, cấu hình và kết quả. |
+| `scope_id`, `source_id`, `basin_id`, `basin_version` | Phạm vi, nguồn và lưu vực tham chiếu. |
+| `location_id`, `sampling_version` | Điểm Tomorrow.io và phiên bản ánh xạ. Rỗng với IFS. |
+| `model_run_time`, `available_at` | Cycle của mô hình (nếu có) và giờ đã nhận đủ dữ liệu dùng trong kết quả. |
+| `window_start`, `window_end`, `window_hours` | Khoảng hiệu lực dự báo. |
+| `source_revisions` | Revision đầu vào theo nguồn, kèm tham chiếu snapshot trong Meta. |
+| `rainfall_mm`, `coverage_fraction` | Mưa tích lũy dự báo và độ phủ diện tích hoặc tỷ lệ phút hợp lệ. |
+| `threshold_mm`, `exceeds`, `status` | Ngưỡng tham chiếu, cờ chạm hoặc vượt và trạng thái so sánh. Cờ rỗng khi không so được. |
+| `reference_version`, `policy_version` | Phiên bản bộ tham chiếu và phép sàng lọc thử nghiệm. |
+
 ```mermaid
 flowchart LR
   W["Silver basin_weather_value"] --> ST["Silver storm state và excess interval"]

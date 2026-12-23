@@ -113,7 +113,7 @@ def delta_selectors(scope) -> list[dict]:
     """An omitted field matches all revisions of that dimension for a dependency.
 
     Each anchor is exact. For cumulative ERA5, look up its neighbor without
-    fixing the monthly cycle (the normalizer still validates compatibility).
+    fixing the file cycle (the normalizer still validates compatibility).
     Rain preference compares only the exact hourly window and scope, across
     products/grids. A read-only predecessor never becomes an output by itself.
     """

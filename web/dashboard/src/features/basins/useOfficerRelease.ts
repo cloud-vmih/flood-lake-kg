@@ -3,8 +3,10 @@ import type { FeatureCollection, Point } from "geojson";
 import { assertTarget, get, type ReleaseTarget } from "../../api/client";
 
 export type AreaRow = { admin_id: string; name: string | null; basin_ids: string[]; priority_basin_ids?: string[] | null;
-  priority_count: number; monitor_count: number; unknown_count: number };
-export type AccessibilityRow = { destination_group: string; vehicle_profile_id: string; access_status: string; settlement_count: number };
+  monitor_basin_ids?: string[] | null; priority_count: number; monitor_count: number;
+  not_flagged_count?: number; unknown_count: number };
+export type AccessibilityRow = { destination_group: string; vehicle_profile_id: string; access_status: string;
+  settlement_count: number; compared_eta_count?: number; median_delta_travel_time_s?: number | null };
 type AccessPoint = { access_point_id: string; name?: string; destination_group: string; vehicle_profile_id: string;
   access_status: string; lon: number; lat: number };
 type Briefing = ReleaseTarget & { rows: AreaRow[]; admin_snapshot?: string; admin_is_release_pinned?: boolean };
@@ -14,7 +16,8 @@ export const accessLabels: Record<string, string> = {
   REACHABLE: "Còn tiếp cận", DETOUR: "Cần đi vòng", POTENTIAL_LOSS_OF_ACCESS: "Có thể mất tiếp cận",
   BASELINE_DISCONNECTED: "Mạng nền đã thiếu kết nối", UNKNOWN_SCOPE: "Chưa đủ căn cứ",
 };
-const colors: Record<string, string> = {
+export const accessColors: Record<string, string> = {
+  REACHABLE: "#48b4a3",
   DETOUR: "#ffbf65", POTENTIAL_LOSS_OF_ACCESS: "#ff6f68", BASELINE_DISCONNECTED: "#8899b0", UNKNOWN_SCOPE: "#b49cda",
 };
 
@@ -50,6 +53,6 @@ export function accessibilityMap(points: AccessPoint[], group: string, profile: 
     point.vehicle_profile_id === profile && Number.isFinite(point.lon) && Number.isFinite(point.lat)).map(point => ({
     type: "Feature", id: point.access_point_id, geometry: { type: "Point", coordinates: [point.lon, point.lat] },
     properties: { name: point.name || "Điểm dân cư", status: accessLabels[point.access_status] ?? point.access_status,
-      color: colors[point.access_status] ?? "#8899b0" },
+      color: accessColors[point.access_status] ?? "#8899b0" },
   })) };
 }

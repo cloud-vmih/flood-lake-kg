@@ -71,7 +71,8 @@ def test_era5_deaccumulates_only_with_exact_previous_hour_and_aligned_cells() ->
     assert "p.valid_time = c.valid_time - INTERVAL 1 HOUR" in spark.query
     assert "p.source_revision = c.source_revision" in spark.query
     assert "p.source_cycle_id <> c.source_cycle_id" in spark.query
-    assert "dayofmonth(c.valid_time) = 1 AND hour(c.valid_time) = 0" in spark.query
+    assert "c.valid_time = date_trunc('DAY', c.valid_time)" in spark.query
+    assert "p.window_start = c.window_start" in spark.query
     assert "p.spatial_scope_id = c.spatial_scope_id" in spark.query
     assert "c.cell_indices = p.previous_indices" in spark.query
     assert "hour(c.valid_time) = 1" in spark.query

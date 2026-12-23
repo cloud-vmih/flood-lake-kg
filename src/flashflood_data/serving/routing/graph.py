@@ -19,6 +19,16 @@ def project_geometry(geometry):
     return transform(_FOR, geometry)
 
 
+def snapped_coordinates(geometry_wkb, fraction):
+    if geometry_wkb is None or fraction is None or not 0 <= fraction <= 1:
+        return None
+    line = project_geometry(from_wkb(geometry_wkb))
+    if line.is_empty:
+        return None
+    location = line.interpolate(fraction, normalized=True)
+    return _BACK(location.x, location.y)
+
+
 @dataclass(frozen=True)
 class Road:
     edge_id: str
@@ -135,16 +145,8 @@ class Network:
 
     def coordinates(self, point):
         """Give the same snapped position used by the rendered route geometry."""
-        if self.node(point) is None:
-            return None
-        geometry = self.roads[point.edge_id].geometry_wkb
-        if geometry is None:
-            return None
-        line = project_geometry(from_wkb(geometry))
-        if line.is_empty:
-            return None
-        location = line.interpolate(point.fraction, normalized=True)
-        return _BACK(location.x, location.y)
+        road = self.roads.get(point.edge_id)
+        return snapped_coordinates(road.geometry_wkb, point.fraction) if road else None
 
     def _add(self, arc):
         self.outgoing[arc.source].append(arc)

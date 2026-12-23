@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Crosshair, Layers, LocateFixed, MapPin, Search, X } from "lucide-react";
 import type { BasinGeometry, RoutingPoint } from "../../api/client";
 import { folddiacritics, referenceLayers, within, type Focus, type Place, type ReferenceKey } from "./geography";
-import { type Facilities } from "./mapData";
+import { categories, type Facilities } from "./mapData";
 import { forecastHours } from "./liveWeather";
 import { mapMetrics, type Metric } from "./Overview";
 
@@ -22,6 +22,8 @@ export function MapTools({
   setReference,
   published,
   facilities,
+  onFacilitySearch,
+  showReference = false,
   routingPoints,
   live,
   historical,
@@ -46,6 +48,8 @@ export function MapTools({
   setReference: (keys: ReferenceKey[]) => void;
   published: boolean;
   facilities?: Facilities["features"];
+  onFacilitySearch?: () => void;
+  showReference?: boolean;
   routingPoints?: RoutingPoint[];
   live: boolean;
   historical?: boolean;
@@ -59,7 +63,7 @@ export function MapTools({
   const [open, setOpen] = useState(false);
   const host = useRef<HTMLDivElement>(null);
   const term = folddiacritics(query.trim());
-  const hits = term
+  const hits: { name: string; focus: Focus; kind?: string }[] = term
     ? [
         ...options
           .filter((id) => id.includes(term))
@@ -70,7 +74,8 @@ export function MapTools({
             focus: { point: point.coordinates, routePointId: point.access_point_id } as Focus })),
         ...(facilities ?? [])
           .filter((f) => f.properties.name && folddiacritics(f.properties.name).includes(term))
-          .map((f) => ({ name: f.properties.name!, focus: { point: f.properties.center } as Focus })),
+          .map((f) => ({ name: f.properties.name!, kind: categories[f.properties.category]?.title ?? "Công trình",
+            focus: { point: f.properties.center, facilityName: f.properties.name } as Focus })),
         ...places
           .filter((p) => folddiacritics(p.properties.name).includes(term))
           .map((p) => ({ name: p.properties.name, focus: { point: p.geometry.coordinates, placeName: p.properties.name } as Focus })),
@@ -112,20 +117,24 @@ export function MapTools({
         <input
           type="search"
           aria-label="Tìm lưu vực hoặc địa danh"
-          placeholder={onLocate ? "Tìm địa danh…" : facilities ? "Tìm công trình, địa danh…" : "Tìm địa danh, mã lưu vực…"}
+          placeholder="Tìm địa danh, công trình, mã lưu vực…"
           value={query}
           onFocus={() => setOpen(false)}
-          onChange={(e) => search(e.target.value)}
+          onChange={(e) => {
+            const value = e.target.value;
+            search(value);
+            if (value.trim().length >= 2) onFacilitySearch?.();
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && hits[0]) go(hits[0].focus);
           }}
         />
         {term && (
           <div className="map-results">
-            {hits.map(({ name, focus }, i) => (
+            {hits.map(({ name, focus, kind }, i) => (
               <button key={i} onClick={() => go(focus)}>
                 {focus.point ? <MapPin /> : <Crosshair />}
-                {name}
+                <span>{name}{kind && <small> · {kind}</small>}</span>
               </button>
             ))}
             {!hits.length && <p>Không có kết quả</p>}
@@ -135,7 +144,7 @@ export function MapTools({
       {onLocate && <button type="button" className="map-locate" onClick={onLocate} aria-label="Vị trí của tôi">
         <Crosshair /><span>Vị trí của tôi</span>
       </button>}
-      {!simple && <div className="layer-picker">
+      {(!simple || showReference) && <div className="layer-picker">
         <button
           aria-label="Lớp bản đồ"
           aria-expanded={open}
@@ -170,7 +179,7 @@ export function MapTools({
               </label>
             ))}
             <p className="muted">
-              Địa giới 2025. Phóng to để xem đường nhánh. Bật Công trình để lọc theo loại và tìm theo tên.
+              Địa giới 2025. Phóng to để xem đường nhánh. Bạn có thể tìm công trình theo tên ngay trên thanh tìm kiếm.
             </p>
           </section>
         )}

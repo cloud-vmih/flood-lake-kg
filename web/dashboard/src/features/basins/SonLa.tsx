@@ -1,10 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Building2, ChartNoAxesColumn, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown,
-  ChevronUp, MapPin, Milestone, Search, Users, Waves,
+  ChevronUp, MapPin, Milestone, Mountain, Search, Users, Waves,
 } from "lucide-react";
 import { get } from "../../api/client";
+import { folddiacritics } from "./geography";
 import { categories } from "./mapData";
+import rasters from "./rasters.json";
 import "./sonla.css";
 
 const topics = {
@@ -75,7 +77,6 @@ function Bars({ title, rows, unit }: { title: string; rows: { name: string; valu
   </article>;
 }
 
-const normalize = (s: string) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
 const columns = [
   ["label", "Xã, phường"], ["population_count", "Dân số"], ["coverage_fraction", "Độ phủ"],
 ] as const;
@@ -84,8 +85,8 @@ function Population({ rows }: { rows: Row[] }) {
   const [query, search] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "population_count", desc: true });
   const [page, setPage] = useState(0);
-  const term = normalize(query.trim());
-  const matches = rows.filter(r => normalize(r.label).includes(term));
+  const term = folddiacritics(query.trim());
+  const matches = rows.filter(r => folddiacritics(r.label).includes(term));
   const top = matches.flatMap(r => r.population_count == null ? [] : [{ name: r.label, value: Math.round(r.population_count) }])
     .sort((a,b) => b.value - a.value).slice(0, 6);
   const start = page * 6;
@@ -175,7 +176,7 @@ function details(section: Section, rows: Row[]) {
   </div>;
 }
 
-type Props = { scope: string; onMap?: (section: Section) => void; publicRead?: boolean };
+type Props = { scope: string; onMap?: (section: Section | "elevation") => void; publicRead?: boolean };
 export function SonLa(props: Props) {
   return <Atlas key={props.scope + "/" + props.publicRead} {...props} />;
 }
@@ -224,7 +225,7 @@ function Atlas({scope, onMap, publicRead = false}: Props) {
     else body = details(section, rows);
     return <section id={"sl-" + section} aria-labelledby={"sl-title-" + section}>
       <div className="sl-heading"><Icon /><div>
-        <h3 id={"sl-title-" + section}>{title} <small>/ 0{sections.indexOf(section)+1}</small></h3>
+        <h3 id={"sl-title-" + section}>{title}</h3>
         <p>{descriptions[section]}</p></div>
         {onMap && section !== "population" && !!rows?.length &&
           <button onClick={() => onMap(section)}>Xem trên bản đồ</button>}
@@ -237,7 +238,7 @@ function Atlas({scope, onMap, publicRead = false}: Props) {
         <Topography />
         <div><span><MapPin size={16} />Tây Bắc Việt Nam</span>
           <h2>Tổng quan tỉnh Sơn La</h2>
-          <p>Dân số, sông suối, giao thông và công trình</p>
+          <p>Dân số, địa hình, sông suối, giao thông và công trình</p>
         </div>
       </div>
       <div className="sl-stats">{sections.map(id => {
@@ -252,6 +253,18 @@ function Atlas({scope, onMap, publicRead = false}: Props) {
       {topic("population")}
       <div className="sl-networks">{topic("rivers")}{topic("roads")}</div>
       {topic("facilities")}
+      <section aria-labelledby="sl-title-elevation">
+        <div className="sl-heading">
+          <Mountain />
+          <div><h3 id="sl-title-elevation">Độ cao địa hình</h3><p>Các dải độ cao tính theo mét trên mực nước biển.</p></div>
+          {onMap && <button onClick={() => onMap("elevation")}>Xem độ cao trên bản đồ</button>}
+        </div>
+        <ul className="sl-panel sl-elevation" aria-label="Các dải độ cao">
+          {rasters.elevation.map(band => <li key={band.label}>
+            <i style={{ background: band.color }} aria-hidden="true" />{band.label} m
+          </li>)}
+        </ul>
+      </section>
       <p className="sl-note">Sông, đường và công trình được thống kê trong các lưu vực nghiên cứu. Mỗi đoạn hoặc công trình chỉ được tính một lần. Hình địa hình chỉ mang tính minh họa.</p>
     </div>
   </section>;

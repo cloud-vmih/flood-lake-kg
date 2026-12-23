@@ -46,6 +46,7 @@ from flashflood_data.pipelines.gold_basin_flood_assessment.policy_a import (
     load_threshold_set,
 )
 from flashflood_data.pipelines.gold_basin_flood_assessment.publish import AssessmentPublisher
+from flashflood_data.pipelines.gold_basin_flood_assessment.recovery import recent_silver_updates
 from flashflood_data.pipelines.gold_basin_flood_assessment.runoff import (
     index_gfs_cycles,
     is_gfs_runoff,
@@ -395,6 +396,13 @@ class AssessmentRuntime:
             as_of_time, changes, allow_pdir_now_fallback=allow_fallback,
             max_window_hours=max(self.config.window_hours),
         )
+        if changes is None:
+            recovered = recent_silver_updates(self.catalog, self.store, as_of_time)
+            if recovered:
+                targets = tuple(sorted(set(targets) | set(live_targets(
+                    as_of_time, recovered, allow_pdir_now_fallback=allow_fallback,
+                    max_window_hours=max(self.config.window_hours),
+                ))))
         if not targets:
             return []
         scope = AssessmentRequest(

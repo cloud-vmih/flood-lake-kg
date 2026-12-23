@@ -98,8 +98,9 @@ test("GIS workspace fits laptop, keeps timeline accessible and opens a basin fro
   await views.getByRole("button", { name: "Cán bộ điều phối" }).click();
   const officer = page.getByRole("region", { name: "Tổng hợp nguy cơ và tác động" });
   await expect(officer).toBeVisible();
+  await officer.getByRole("button", { name: "Lưu vực", exact: true }).click();
   await officer.getByLabel("Mức ưu tiên").selectOption("MONITOR");
-  await expect(officer).toContainText("1 / 1 lưu vực");
+  await expect(officer).toContainText("1/1 lưu vực phù hợp");
   await expect(page.locator(".map-caption")).toContainText("Đang hiển thị 1/1 lưu vực");
   await expect(page.getByLabel("Chú giải bản đồ")).toContainText("Thống kê toàn tỉnh");
   await expect(officer).toContainText("143 người");
@@ -274,7 +275,14 @@ test("all roles can see the same spatial rain layer with zero and missing kept d
   await page.route("**/api/v1/live/grid?*", route => route.fulfill({ json: { basin_ids: [basin, second], sources: [] } }));
   await page.route("**/api/v1/map/rain?*", route => {
     const query = new URL(route.request().url()).searchParams;
-    return route.fulfill({ json: query.get("source") === "ifs_precip" ? { values: {}, status: "NO_DATA" } : {
+    return route.fulfill({ json: query.get("source") === "ifs_precip" ? {
+      scope_id: scope, basin_version: "v1", source: "ifs_precip", status: "SILVER",
+      window_start: "2026-12-19T20:00:00Z", window_end: "2026-12-19T21:00:00Z",
+      model_run_time: "2026-12-19T18:00:00Z", values: { [basin]: 25 }, coverage: { [basin]: 0.95 },
+      outlook: { status: "EXPERIMENTAL", basins: {
+        [basin]: { status: "EXPERIMENTAL", threshold_mm: 20, exceeds: true },
+      } },
+    } : {
       scope_id: scope, basin_version: "v1", source: "gsmap_now", status: "SILVER",
       window_start: "2026-12-19T18:00:00Z", window_end: "2026-12-19T19:00:00Z",
       values: { [basin]: 0 }, coverage: { [basin]: 1 },
@@ -294,7 +302,10 @@ test("all roles can see the same spatial rain layer with zero and missing kept d
     await expect(legend).toContainText("Thiếu dữ liệu");
   }
   await maps.getByRole("button", { name: "Mưa dự báo" }).click();
-  await expect(page.locator(".map-caption")).toContainText("Chưa có mưa đủ độ phủ");
+  const outlook = page.getByRole("region", { name: "Sàng lọc mưa dự phóng IFS" });
+  await expect(outlook).toContainText("1/1 lưu vực được so sánh chạm hoặc vượt ngưỡng PDIR");
+  await expect(outlook).toContainText("Ngưỡng 20 mm");
+  await expect(page.locator(".map-caption")).toContainText("Dự báo IFS");
 });
 
 test("event catalog filters by year, category and replay without fabricating a time", async ({ page }) => {
@@ -324,6 +335,43 @@ test("event catalog filters by year, category and replay without fabricating a t
   await page.getByLabel("Năm xảy ra").selectOption("2024");
   await expect(page.locator(".event-list li")).toHaveCount(0);
   await expect(page.getByText("Mở phát lại trận này")).toHaveCount(0);
+});
+
+test("KTTV and officer can view the same 24-hour weather at a selected basin", async ({ page }) => {
+  await page.route("**/api/v1/impact/releases/latest?*", route =>
+    route.fulfill({ json: { status: "NO_DATA", release: null } }));
+  await page.route("**/api/v1/replays?*", route => route.fulfill({ json: { runs: [] } }));
+  await page.route("**/api/v1/map/layers/basins/base?*", route => route.fulfill({ json: {
+    scope_id: scope, basin_version: "v1", type: "FeatureCollection",
+    features: [{ type: "Feature", properties: { basin_id: basin }, geometry: { type: "Polygon",
+      coordinates: [[[104, 21], [104.2, 21], [104.2, 21.2], [104, 21]]] } }],
+  } }));
+  const now = Math.floor(Date.now() / 1000);
+  let fetches = 0;
+  await page.route("https://api.open-meteo.com/v1/forecast?*", route => {
+    fetches++;
+    return route.fulfill({ headers: { "Access-Control-Allow-Origin": "*" }, json: {
+      current: { time: now, temperature_2m: 21 },
+      hourly: {
+        time: Array.from({ length: 24 }, (_, index) => now + (index + 1) * 3600),
+        precipitation: Array(24).fill(0.5),
+      },
+    } });
+  });
+  await page.goto("/?mode=live");
+  await page.getByRole("navigation", { name: "Màn hình dashboard" })
+    .getByRole("button", { name: "Thời tiết địa phương" }).click();
+  await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin);
+  const panel = page.getByRole("region", { name: "Thời tiết địa phương" });
+  await expect(panel.getByRole("heading", { name: "Dự báo đến 24 giờ tới" })).toBeVisible();
+  await expect(panel).toContainText("21 °C");
+  await page.getByRole("button", { name: "Cài đặt tài khoản" }).click();
+  await page.getByRole("group", { name: "Góc nhìn nghiệp vụ" }).getByRole("button", { name: "Cán bộ điều phối" }).click();
+  await page.getByRole("group", { name: "Chức năng cán bộ" }).getByRole("button", { name: "Thời tiết" }).click();
+  await expect(panel).toContainText("21 °C");
+  await panel.getByRole("button", { name: "24 giờ tới" }).click();
+  await expect(panel.getByRole("list", { name: "Biểu đồ lượng mưa" }).getByRole("listitem")).toHaveCount(24);
+  expect(fetches).toBe(1);
 });
 
 test("Live map separates missing values, zero, reference terrain and facility groups", async ({ page }) => {

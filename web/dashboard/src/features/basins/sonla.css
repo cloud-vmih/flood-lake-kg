@@ -66,7 +66,15 @@
 .sl-heading > svg { width: 40px; height: 40px; padding: 10px; }
 .sl-heading > div { flex: 1; }
 .sl-heading h3 { font-size: 19px; letter-spacing: -.03em; }
-.sl-heading small { font: 12px monospace; margin-left: 6px; }
+.sl-elevation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  padding: 16px 18px;
+  list-style: none;
+}
+.sl-elevation li { display: inline-flex; align-items: center; gap: 6px; }
+.sl-elevation i { width: 14px; height: 14px; border-radius: 3px; }
 .sl-pair { grid-template-columns: 7fr 5fr; }
 .sl-atlas h4 { font-size: 16px; margin: 0; font-weight: 620; letter-spacing: -.02em; }
 .sl-toolbar, .sl-panel > h4:first-child { padding: 14px 18px; }

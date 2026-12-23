@@ -14,6 +14,7 @@ export interface Release {
   freshness_deadline: string;
   basin_version: string;
   graph_version?: string;
+  assessment_set_ids?: string[];
 }
 
 export type Discovery = { status: "NO_DATA"; release: null } | { status: ReleaseStatus; release: Release };
@@ -115,6 +116,7 @@ export interface BasinDetail {
 
 export interface ReleaseTarget {
   simulation_id?: string;
+  live_scope_id?: string;
   graph_version?: string;
   release_id: string;
   target_time: string;
@@ -126,6 +128,8 @@ export interface RoutingPoint {
   facility_type?: string | null;
   catalog_id?: string | null;
   from_settlement_catalog?: boolean;
+  has_source_name?: boolean;
+  automatic_snap?: boolean;
   access_point_id: string;
   name: string;
   point_type: string;
@@ -143,7 +147,8 @@ export interface RoutePath {
   exposure_status?: "MEASURED" | "UNKNOWN";
   exposure_reason?: string | null;
   basin_evidence?: { basin_id: string; priority: string; road_edge_ids: string[] }[];
-  ordered_edge_refs?: { edge_id: string }[];
+  ordered_edge_refs?: { edge_id: string; direction?: string; from?: number; to?: number }[];
+  non_main_distance_m?: number;
   steep_reduction_m?: number;
   delta_travel_time_s?: number;
   terrain?: {
@@ -161,12 +166,18 @@ export interface RoutePath {
 export interface RoutingResult extends ReleaseTarget {
   origin: RouteEndpoint;
   destination: RouteEndpoint;
-  pins?: Partial<Record<"origin" | "destination", { coordinates: [number, number]; distance_m: number }>>;
+  pins?: Partial<Record<"origin" | "destination", {
+    coordinates: [number, number];
+    original_coordinates?: [number, number];
+    distance_m: number;
+    connection_kind?: "STRAIGHT_LINE";
+  }>>;
   status: "OK" | "NO_VERIFIED_ROUTE" | "NO_RELIABLE_ROUTE";
   routing_basis: "experimental" | "validated";
   graph_version?: string;
   risk_aware: RoutePath | null;
   baseline?: RoutePath | null;
+  main_matches_baseline?: boolean | null;
   alternative: RoutePath | null;
   alternative_reason: string | null;
   detour: RoutePath | null;
@@ -260,6 +271,16 @@ export interface EventDetail {
 }
 
 export type GraphMode = "nearby" | "upstream" | "downstream";
+export interface BasinFlow {
+  node_id: string;
+  basin_id: string;
+  upstream_count: number;
+  downstream_count: number;
+  edge_status: string | null;
+  terminal_type: string | null;
+  source_downstream_id: string | null;
+}
+
 export interface BasinExplanation extends ReleaseTarget {
   basin_id: string;
   impact: BasinDetail["impact"];
@@ -269,6 +290,7 @@ export interface BasinExplanation extends ReleaseTarget {
   graph: {
     status: "OK" | "UNAVAILABLE";
     graph_version: string;
+    flow?: BasinFlow;
     rows: Array<{
       root: { id: string; key: string; kind?: string };
       node: { id: string; key: string; label: string; kind: string };
@@ -355,28 +377,37 @@ export function simulationHeaders(id?: string): Record<string, string> {
 
 // A preview key lives only in the UI. Never send it to a published-release endpoint.
 export function isPreview(target?: ReleaseTarget | null) {
-  return !!target?.simulation_id && target.release_id.startsWith("preview-");
+  return !!target && (
+    (!!target.simulation_id && target.release_id.startsWith("preview-")) ||
+    (!!target.live_scope_id && /^live-preview-[a-f0-9]{64}$/.test(target.release_id))
+  );
 }
 
 export async function readPreview<T extends ReleaseTarget>(
   target: ReleaseTarget, body: Record<string, unknown>, signal: AbortSignal,
 ): Promise<T> {
   const match = /^preview-(\d+)-([a-f0-9]{64})$/.exec(target.release_id);
-  if (!match || !target.simulation_id) throw new Error("Mốc mô phỏng không hợp lệ.");
-  const path = "/api/v1/simulations/" + encodeURIComponent(target.simulation_id)
-    + "/previews/" + match[1] + "/" + match[2];
+  const liveRevision = target.live_scope_id && /^live-preview-([a-f0-9]{64})$/.exec(target.release_id)?.[1];
+  if (!liveRevision && (!match || !target.simulation_id)) throw new Error("Mốc tạm không hợp lệ.");
+  const path = liveRevision ? "/api/v1/live/impact/query"
+    : "/api/v1/simulations/" + encodeURIComponent(target.simulation_id!) + "/previews/" + match![1] + "/" + match![2];
+  const query = { ...body, target_time: target.target_time };
   const response = await fetch(path, {
     method: "POST", signal,
     headers: { "Content-Type": "application/json", ...simulationHeaders(target.simulation_id) },
-    body: JSON.stringify({ ...body, target_time: target.target_time }),
+    body: JSON.stringify(liveRevision ? {
+      scope_id: target.live_scope_id, graph_version: target.graph_version, revision: liveRevision, query,
+    } : query),
   });
   if (!response.ok) throw new Error(response.status === 409
-    ? "Kiểm tra mốc mô phỏng và các điểm đã chọn." : "Chưa đọc được kết quả tạm. Thử lại sau.");
+    ? "Mốc tạm đã đổi hoặc hết hạn. Hãy xem lại giờ đang chọn." : "Chưa đọc được kết quả tạm. Thử lại sau.");
   const raw = await response.json();
   if (raw.result_stage !== "PROVISIONAL" || raw.preview_id !== target.release_id ||
-      raw.release_id || !target.graph_version || raw.graph_version !== target.graph_version)
+      raw.release_id || !target.graph_version || raw.graph_version !== target.graph_version ||
+      (liveRevision && (raw.scope_id !== target.live_scope_id || raw.revision !== liveRevision ||
+        Date.parse(raw.expires_at) <= Date.now())))
     throw new Error("Bản tạm không khớp với mốc đang xem.");
-  const result = { ...raw, release_id: raw.preview_id } as T;
+  const result = { ...raw, release_id: raw.preview_id, live_scope_id: target.live_scope_id } as T;
   assertTarget(target, result);
   return result;
 }
@@ -389,6 +420,7 @@ export function assertTarget(expected: ReleaseTarget, received: ReleaseTarget) {
   if (
     expected.release_id !== received.release_id ||
     (expected.simulation_id ?? null) !== (received.simulation_id ?? null) ||
+    (expected.live_scope_id ?? null) !== (received.live_scope_id ?? null) ||
     Date.parse(expected.target_time) !== Date.parse(received.target_time)
   ) {
     throw new Error("Lakehouse trả dữ liệu khác giờ hoặc phiên bản đang xem.");
@@ -505,11 +537,13 @@ export async function compareReleaseRoute(
   }
   if (result.status === "PIN_UNAVAILABLE") {
     const side = result.side === "origin" ? "Điểm đi" : "Điểm đến";
-    throw new Error(
-      result.reason === "ambiguous"
-        ? side + " nằm gần nhiều đoạn đường. Phóng to và ghim lại trên một đoạn cách xa giao lộ."
-        : side + " chưa nối được vào đường ô tô trong " + result.max_distance_m + " m. Ghim lại gần đường hơn.",
-    );
+    const details: Record<string, string> = {
+      ambiguous: " nằm gần nhiều đoạn đường. Phóng to và ghim lại trên một đoạn cách xa giao lộ.",
+      outside_aoi: " nằm ngoài phạm vi mạng đường của mốc đang xem.",
+      no_eligible_road: " chưa có đoạn đường ô tô phù hợp trong phạm vi này.",
+    };
+    throw new Error(side + (details[result.reason] ??
+      " cách đường hơn " + result.max_distance_m + " m. Bản này chưa có ranh định tuyến để tìm điểm nối xa hơn."));
   }
   if (target.graph_version && target.graph_version !== result.graph_version)
     throw new Error("Tuyến khác phiên bản đồ thị mô phỏng.");

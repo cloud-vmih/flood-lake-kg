@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { outlookStatus, type ForecastComparison } from "../basins/forecastOutlook";
 
 const ForecastChart = lazy(() => import("./ForecastChart"));
 const minute = 60_000;
@@ -22,6 +23,12 @@ interface Forecast {
 interface Reading {
   status: "LOADING" | "PROVISIONAL" | "STALE" | "NO_DATA" | "UNAVAILABLE";
   forecast: Forecast | null;
+  outlook?: ForecastComparison & {
+    window_start: string;
+    window_end: string;
+    rainfall_mm: number | null;
+    valid_minutes: number;
+  };
 }
 
 function PointReading({ point, controls, token, setToken }: {
@@ -90,6 +97,7 @@ function PointReading({ point, controls, token, setToken }: {
   }
 
   const forecast = reading.forecast;
+  const outlook = reading.outlook;
   const rates = forecast?.forecast.flatMap((row) => row.rain_rate_mm_h === null ? [] : [row.rain_rate_mm_h]) ?? [];
   return <>
     {controls && <form className="point-forecast-controls" onSubmit={start}>
@@ -114,6 +122,15 @@ function PointReading({ point, controls, token, setToken }: {
         <div><dt>Mốc có dữ liệu</dt><dd>{rates.length}/{forecast.forecast.length}</dd></div>
         <div><dt>Cường độ cao nhất</dt><dd>{rates.length ? number.format(Math.max(...rates)) + " mm/h" : "—"}</dd></div>
       </dl>
+      {outlook && <section className="forecast-screening" aria-label="Sàng lọc mưa tại điểm">
+        <strong>Sàng lọc mưa 1 giờ tại điểm · Thử nghiệm</strong>
+        <p>{when.format(new Date(outlook.window_start))} – {when.format(new Date(outlook.window_end))}
+          {" · "}{outlook.valid_minutes}/60 phút có dữ liệu
+          {outlook.rainfall_mm != null && " · " + number.format(outlook.rainfall_mm) + " mm"}</p>
+        <p>{outlook.threshold_mm != null
+          ? `${outlook.exceeds ? "Chạm hoặc vượt" : "Dưới"} ngưỡng mưa tham chiếu PDIR ${number.format(outlook.threshold_mm)} mm.`
+          : outlookStatus[outlook.status]}</p>
+      </section>}
       <Suspense fallback={<p className="muted">Đang tải biểu đồ…</p>}><ForecastChart forecast={forecast} /></Suspense>
     </>}
   </>;
@@ -124,7 +141,8 @@ export function PointForecast({ basin, onSelectBasin }: {
   onSelectBasin: (basin: string) => void;
 }) {
   const [points, setPoints] = useState<Point[] | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
+  const [availability, setAvailability] = useState<"denied" | "unavailable" | null>(null);
+  const [retry, setRetry] = useState(0);
   const [controls, setControls] = useState(false);
   const [location, setLocation] = useState("");
   const [token, setToken] = useState("");
@@ -133,18 +151,29 @@ export function PointForecast({ basin, onSelectBasin }: {
     async function read() {
       try {
         const response = await fetch(root + "points", { signal: request.signal });
+        if (response.status === 401 || response.status === 403) {
+          setAvailability("denied");
+          return;
+        }
         if (!response.ok) throw new Error("Points unavailable");
         const data = await response.json() as { points: Point[] };
+        if (!Array.isArray(data.points)) throw new Error("Missing points");
         setPoints(data.points);
+        setAvailability(null);
+      } catch {
+        if (!request.signal.aborted) setAvailability("unavailable");
+        return;
+      }
+      try {
         const permissions = await fetch(root + "session-controls", { signal: request.signal });
         if (permissions.ok) setControls((await permissions.json()).enabled === true);
       } catch {
-        if (!request.signal.aborted) setUnavailable(true);
+        if (!request.signal.aborted) setControls(false);
       }
     }
     void read();
     return () => request.abort();
-  }, []);
+  }, [retry]);
 
   const basinIds = [...new Set((points ?? []).map(({ basin_id }) => basin_id))];
   const available = (points ?? []).filter(({ basin_id }) => basin_id === basin);
@@ -152,7 +181,9 @@ export function PointForecast({ basin, onSelectBasin }: {
   return <section className="point-forecast" aria-labelledby="point-forecast-title">
     <h2 id="point-forecast-title">Dự báo mưa theo phút</h2>
     <p className="muted">Tomorrow.io · Dự báo tại điểm</p>
-    {!points && <p role="status">{unavailable ? "Chưa kết nối được dịch vụ Tomorrow.io." : "Đang tải điểm theo dõi…"}</p>}
+    {!points && <p role="status">{availability === "denied" ? "Tài khoản chưa có quyền xem dự báo tại điểm."
+      : availability ? "Chưa kết nối được dịch vụ Tomorrow.io." : "Đang tải điểm theo dõi…"}</p>}
+    {availability === "unavailable" && <button onClick={() => { setAvailability(null); setRetry(value => value + 1); }}>Thử kết nối lại</button>}
     {points && <>
       <div className="point-forecast-controls">
         <label>Lưu vực lấy dự báo<select value={basin} onChange={(event) => onSelectBasin(event.target.value)}>

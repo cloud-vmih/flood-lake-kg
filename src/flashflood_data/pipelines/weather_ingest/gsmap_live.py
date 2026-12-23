@@ -62,7 +62,7 @@ def select_now_windows(
         if window.end > expected_end or (start_at is not None and window.start < start_at):
             continue
         previous = committed.get(window.end)
-        changed = previous is not None and asset.revision is not None and previous != asset.revision
+        changed = asset.revision is not None and previous != asset.revision
         if window.end not in committed or changed:
             pending.append(asset)
         if len(pending) == limit:

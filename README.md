@@ -64,6 +64,7 @@ Giữ `.env` và dữ liệu lakehouse ở máy local.
 | `make lakehouse-smoke` | Kiểm tra các service cơ sở, bucket, catalog và Airflow. |
 | `make spark-up` | Bật stack cơ sở và Spark master, worker, submit gateway. |
 | `make lakehouse-all-up` | Bật stack cơ sở, Spark, Trino, CloudBeaver, Neo4j và worker Gold Impact. |
+| `make dashboard-up` | Bật Dashboard, Trino, Neo4j, Mô phỏng và dịch vụ Tomorrow.io theo phiên. |
 | `make simulation-up` | Bật dashboard cùng API, worker và dispatcher mô phỏng sau khi [cấu hình mô phỏng](docs/runbooks/live_simulation.vi.md). |
 | `make lakehouse-kg-up` | Bật Neo4j cho `kg_graph_sync` và worker tính Gold Impact. [README KG](src/flashflood_data/pipelines/knowledge_graph/README.md) · [Runbook KG](docs/runbooks/kg_graph_sync.md) |
 | `make lakehouse-all-down` | Dừng stack cơ sở và các profile `query`, `query-ui`, `spark`, `kg`. Giữ image và volume. |
@@ -92,6 +93,11 @@ Sau `compose down`, có thể dùng riêng lệnh này nếu chỉ cần mô ph�
 ```bash
 make simulation-up
 ```
+
+Để mở Dashboard và có sẵn nút **Mô phỏng** cho tài khoản được cấp quyền,
+dùng `make dashboard-up`. Lệnh khởi động các dịch vụ theo dõi Tomorrow.io.
+API lấy dự báo khi có phiên đang hoạt động. Nếu cần chạy cả hai DAG công
+bố tác động mô phỏng, dùng `make simulation-up` với Airflow đã cấu hình.
 
 Kiểm tra trạng thái rồi mở [dashboard Live](http://localhost:8097/?mode=live).
 
@@ -399,8 +405,9 @@ cho toàn bộ Sơn La. `gold_live_assessment` công bố cùng bộ đánh giá
 vào Gold khi bật cấu hình, ghim graph cho Impact và định tuyến.
 [Cách xem mô phỏng 26–28/07/2025](docs/runbooks/live_grid_weather.md).
 
-Chế độ [Mô phỏng Live](docs/runbooks/live_simulation.vi.md) mặc định tắt.
-Dùng mưa tự tạo hoặc bản sao PDIR-Now để thử ngưỡng giả định ngoài mùa.
+Chế độ [Mô phỏng Live](docs/runbooks/live_simulation.vi.md) có sẵn khi mở
+dashboard bằng `make dashboard-up`. Dùng mưa tự tạo hoặc bản sao PDIR-Now
+để thử ngưỡng giả định ngoài mùa.
 Có thể chọn giờ cần công bố Gold, xem tác động qua KG và so sánh tuyến.
 Profile `simulation` dùng Redis riêng. Hai DAG xử lý là `gold_live_assessment`
 và `gold_impact_and_publish`.
@@ -437,7 +444,7 @@ và để trống password. Trino Iceberg connector ở chế độ chỉ đọc
 Xem [hướng dẫn kết nối và câu SQL mẫu](docs/query_iceberg_with_trino.md).
 
 ```bash
-docker compose --profile query exec -T trino trino \
+docker compose --profile query exec -T -e 'JAVA_TOOL_OPTIONS=-Xms16m -Xmx96m' trino trino \
   --execute 'SHOW TABLES FROM lakehouse.silver'
 
 docker compose logs -f airflow-scheduler airflow-dag-processor airflow-api-server
