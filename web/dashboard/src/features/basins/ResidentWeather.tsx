@@ -1,3 +1,4 @@
+import { CloudRain, Droplets, Thermometer, Wind } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { BasinProperties } from "../../api/client";
 import type { Position } from "geojson";
@@ -30,6 +31,7 @@ export function ResidentWeather({ point, name, assessment, live, now, localTime 
   const latitude = point?.[1]?.toFixed(4);
   const key = live && longitude && latitude ? latitude + "," + longitude : "";
   const [state, setState] = useState<{ key: string; data?: Weather; error?: boolean }>();
+  const [period, setPeriod] = useState(6);
   const [refresh, retry] = useState(0);
   const result = state?.key === key ? state : undefined;
   useEffect(() => {
@@ -64,7 +66,13 @@ export function ResidentWeather({ point, name, assessment, live, now, localTime 
   const hours = hourly?.time.flatMap((time, index) => time * 1000 > now ? [{ time, index }] : []).slice(0, 24) ?? [];
   const local = (seconds: number) => localTime(new Date(seconds * 1000).toISOString());
 
-  return <section className="role-panel" aria-label="Thời tiết địa phương">
+  const forecast = hours.slice(0, period).map(({ time, index }) => ({
+    time, amount: hourly?.precipitation?.[index], probability: hourly?.precipitation_probability?.[index],
+    temperature: hourly?.temperature_2m?.[index],
+  }));
+  const amounts = forecast.flatMap(row => row.amount == null ? [] : [row.amount]);
+  const max = Math.max(0, ...amounts);
+  return <section className="role-panel weather-details" aria-label="Thời tiết địa phương">
     <header><h2>Thời tiết địa phương</h2>{name && <p className="muted">{name}</p>}</header>
     {assessment && <section className="role-card">
       <h3>Dữ liệu lưu vực tại mốc đang xem</h3>
@@ -80,11 +88,37 @@ export function ResidentWeather({ point, name, assessment, live, now, localTime 
         <p>Chưa tải được thời tiết tại điểm này.</p>
         <button type="button" onClick={() => { setState(undefined); retry(n => n + 1); }}>Thử lại</button>
       </div> : <>
-        {current && <section className="role-card"><h3>Thời tiết hiện tại</h3>
-          <p className="muted">{local(current.time)} · UTC+7</p>
+        {current && <section className="weather-now">
+          <h3>Thời tiết hiện tại</h3><p>{local(current.time)} · UTC+7</p>
           <dl className="role-metrics">
-            {metrics.map(([id, label, unit]) => <div key={id}><dt>{label}</dt><dd>{measurement(current[id], unit)}</dd></div>)}
+            {metrics.map(([id, label, unit], i) => {
+              const Icon = [Thermometer, Droplets, Wind][i];
+              return <div key={id}><dt><Icon />{label}</dt><dd>{measurement(current[id], unit)}</dd></div>;
+            })}
+            <div><dt><CloudRain />Xác suất mưa giờ tới</dt><dd>{measurement(forecast[0]?.probability, "%")}</dd></div>
           </dl>
+        </section>}
+        {!!forecast.length && <section className="role-card">
+          <h3>Dự báo theo giờ</h3>
+          <div className="weather-hours">{forecast.slice(0,6).map(row =>
+            <article key={row.time}><time>{local(row.time).slice(0,5)}</time>
+              <strong>{measurement(row.temperature, "°C")}</strong>
+              <span>{measurement(row.probability, "%")}</span>
+            </article>)}</div>
+          <h3>Lượng mưa dự báo (mm)</h3>
+          <div className="role-actions">{[6,24].map(n => <button key={n} aria-pressed={period === n}
+            onClick={() => setPeriod(n)}>{n} giờ tới</button>)}</div>
+          <div className="weather-chart" role="list" aria-label="Biểu đồ lượng mưa">
+            {forecast.map(({time, amount}, i) => {
+              const label = local(time) + " · " + (amount == null ? "Thiếu dữ liệu" : measurement(amount, "mm"));
+              return <div role="listitem" key={time} aria-label={label} title={label}>
+                <div>{amount == null ? "—" : <i style={{ height: amount / (max || 1) * 100 + "%" }} />}</div>
+                <small>{i % (period / 6) === 0 && local(time).slice(0,2) + "h"}</small>
+              </div>;
+            })}
+          </div>
+          <p className="muted">Mưa lớn nhất · {amounts.length
+            ? measurement(max, "mm") : "Chưa có dữ liệu"}</p>
         </section>}
         <section className="role-card"><h3>Dự báo đến 24 giờ tới</h3>
           {hours.length && hourly ? <div className="role-table"><table>

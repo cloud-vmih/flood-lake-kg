@@ -6,8 +6,9 @@ import { basinPriority, levels, residentPriorityLabels } from "./priority";
 const rainSources = { gsmap_now: "GSMaP NOW", pdir_now: "PDIR‑Now" };
 const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
 
-export function ResidentPanel({ basin, area, assessment, loading, stale, live, projected, effectiveTime,
+export function ResidentPanel({ onWeather, basin, area, assessment, loading, stale, live, projected, effectiveTime,
                                 now, localTime }: {
+  onWeather: () => void;
   basin: string;
   area?: string;
   assessment?: BasinProperties;
@@ -50,8 +51,9 @@ export function ResidentPanel({ basin, area, assessment, loading, stale, live, p
         </p> : assessment?.rainfall_mm != null ? (
           <p>Mưa trong 3 giờ đánh giá · <strong>{number.format(assessment.rainfall_mm)} mm</strong></p>
         ) : <p className="muted">Chưa có số liệu mưa cho khu vực này.</p>}
-        <small className="muted">Lưu vực {basin}{rain && " · " + rainSources[rain.source]}</small>
+        <small className="muted">Lưu vực {basin}{assessment?.basin_area_km2 != null && " · " + number.format(assessment.basin_area_km2) + " km²"}{rain && " · " + rainSources[rain.source]}</small>
       </div>
+      <button type="button" onClick={onWeather}>Xem dữ liệu thời tiết →</button>
     </section>
   );
 }

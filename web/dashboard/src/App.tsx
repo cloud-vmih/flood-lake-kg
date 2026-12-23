@@ -59,6 +59,8 @@ import { MapTools } from "./features/basins/MapTools";
 import { LivePanel } from "./features/basins/LivePanel";
 import { LiveHistory } from "./features/basins/LiveHistory";
 import { Methods } from "./features/basins/Methods";
+import "./resident.css";
+import { ResidentSummary, BasinList } from "./features/basins/ResidentSummary";
 import { ResidentPanel } from "./features/basins/ResidentPanel";
 import { ResidentWeather } from "./features/basins/ResidentWeather";
 import { OfficerPanel } from "./features/basins/OfficerPanel";
@@ -650,6 +652,17 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
       </section>}
     </div>
   );
+  function showWeather() {
+    setWorkspace("resident");
+    setResidentTab("weather");
+    setRainMode("observed");
+  }
+  const publicLayer = residentAssessmentReady && layer ? layer : undefined;
+  const mainRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (resident) mainRef.current?.scrollTo(0, 0);
+  }, [resident, workspace, residentTab]);
+
   return (
     <div className={"app" + (resident ? " resident-view" : officer ? " officer-view" : "") + (capabilities?.enabled && !resident && !officer ? " with-simulation" : "") + (simulate ? " simulation-view" : wide && !resident && !officer ? " wide-nav" : "") + (full ? " full-map" : "")}>
       <header className="topbar">
@@ -660,10 +673,11 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
           </span>
           <strong>
             FloodLake<span>KG</span>
+            {resident && <small>Hệ thống giám sát lũ quét</small>}
           </strong>
         </div>
         <div className="project">
-          <h1>Nguy cơ lũ quét</h1>
+          {resident ? <MapIcon size={18} /> : <h1>Nguy cơ lũ quét</h1>}
           <span>Sơn La</span>
         </div>
         <nav className="modes" aria-label="Chế độ xem">
@@ -749,7 +763,7 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
           </button>
           {settingsInSidebar && accountSettings}
         </nav>}
-      <main>
+      <main ref={mainRef}>
         {officer && <div className="role-nav" role="group" aria-label="Chức năng cán bộ">
           <button type="button" aria-pressed={panel === "briefing"} onClick={() => showOfficer("briefing")}>Tổng hợp nguy cơ</button>
           <button type="button" aria-pressed={panel === "impact"} onClick={() => showOfficer("impact")}>Tác động theo lưu vực</button>
@@ -762,16 +776,28 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
         </div>}
         {resident && <div className="role-nav" role="group" aria-label="Chức năng người dân">
           <button type="button" aria-pressed={workspace === "resident" && residentTab === "risk"}
-            onClick={() => { setWorkspace("resident"); setResidentTab("risk"); setRainMode("off"); }}>Nguy cơ lũ</button>
+            onClick={() => { setWorkspace("resident"); setResidentTab("risk"); setRainMode("off"); }}><CircleAlert />Nguy cơ lũ</button>
           <button type="button" aria-pressed={workspace === "resident" && residentTab === "weather"}
-            onClick={() => { setWorkspace("resident"); setResidentTab("weather"); setRainMode("observed"); }}>Thời tiết</button>
-          <button type="button" aria-pressed={workspace === "events"} onClick={() => { setWorkspace("events"); }}>Sự kiện lũ</button>
-          <button type="button" aria-pressed={workspace === "sonla"} onClick={() => { setWorkspace("sonla"); }}>Sơn La</button>
+            onClick={showWeather}><CloudRain />Thời tiết</button>
+          <button type="button" aria-pressed={workspace === "events"} onClick={() => { setWorkspace("events"); }}><History />Sự kiện lũ</button>
+          <button type="button" aria-pressed={workspace === "sonla"} onClick={() => { setWorkspace("sonla"); }}><MapIcon />Sơn La</button>
           {workspace === "resident" && residentTab === "risk" && isLive && !liveHistoryAt && <label>Xem nguy cơ
             <select value={product} onChange={event => setProduct(event.target.value === "PROJECTED" ? "PROJECTED" : "CURRENT")}>
               <option value="CURRENT">Hiện tại</option><option value="PROJECTED">Dự báo lũ</option>
             </select>
           </label>}
+        </div>}
+        {resident && !full && workspace !== "sonla" && <div className="public-heading">
+          {workspace === "events" ? <>
+            <small>Kho dữ liệu lịch sử</small><h2>Sự kiện lũ</h2>
+            <p>Tra cứu hồ sơ, xem bằng chứng và phát lại diễn biến trên bản đồ.</p>
+          </> : residentRisk ? <>
+            <small>Trung tâm giám sát</small><h2>Giám sát nguy cơ lũ quét</h2>
+            <p>Theo dõi lượng mưa và nguy cơ lũ quét theo lưu vực tại Sơn La.</p>
+          </> : <>
+            <small>Khí tượng thủy văn</small><h2>Thời tiết tại Sơn La</h2>
+            <p>Chọn địa danh hoặc lưu vực trên bản đồ để xem thời tiết và dự báo theo giờ.</p>
+          </>}
         </div>}
         {workspace === "events" ? (
           <Events
@@ -815,6 +841,7 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
               }}
               published={showTrial ? Boolean(displayGeometry) : !!layer && (!officer || !stale)}
             />}
+            {residentRisk && !full && <ResidentSummary count={basinOptions.length} layer={publicLayer} />}
             <div className={"workspace" + (residentRisk ? " resident-lookup" : "")}>
               <section className="map-panel" aria-label="Bản đồ lưu vực">
                 <div className="map-modes">
@@ -917,7 +944,7 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                   published={!!layer}
                 />
                 {resident && locationNotice && <p className="map-role-actions" role="status">{locationNotice}</p>}
-                {residentRisk && basin && <ResidentPanel
+                {residentRisk && basin && <ResidentPanel onWeather={showWeather}
                   basin={basin}
                   area={selectedArea?.basin === basin ? selectedArea.name : undefined}
                   assessment={residentAssessmentReady ? basinProperties : undefined}
@@ -1302,6 +1329,12 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                 playReset={playReset}
               />
             )}
+            {residentRisk && !full && basinOptions.length > 0 && <BasinList ids={basinOptions}
+              layer={publicLayer} selected={basin} choose={id => {
+                choose(id);
+                setFocus({ basin: id });
+                mainRef.current?.querySelector(".map-panel")?.scrollIntoView({ block: "start" });
+              }} />}
             <footer>
               {!isLive && view && !timeline && (
                 <label>

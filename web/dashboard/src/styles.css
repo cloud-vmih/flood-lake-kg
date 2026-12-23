@@ -1865,7 +1865,7 @@ footer select {
     font-size: 12px;
   }
 }
-.live-history, .basemap-controls, .inventory-tabs, .inventory-summary {
+.live-history, .basemap-controls {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1892,7 +1892,7 @@ footer select {
   border-radius: 6px;
   padding: 5px 8px;
 }
-.live-history button, .inventory-page button {
+.live-history button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1905,21 +1905,6 @@ footer select {
 .live-history button:disabled { opacity: .45; }
 .basemap-controls { padding: 7px 10px; border-bottom: 1px solid light-dark(#c6d5e2, #294557); }
 .basemap-controls input { accent-color: #63c5e7; max-width: 135px; }
-.inventory-page { max-width: 1100px; padding: 24px; }
-.inventory-tabs { margin-bottom: 14px; }
-.inventory-tabs button[aria-pressed="true"] { border-color: #74d4e6; color: light-dark(#075778, #a9ebf7); }
-.inventory-summary {
-  padding: 14px;
-  background: light-dark(#f2f6fa, #132838);
-  border: 1px solid light-dark(#c6d5e2, #294557);
-  border-radius: 8px;
-}
-.inventory-summary strong { font-size: 1.2rem; }
-.inventory-table { overflow: auto; max-height: 68vh; border: 1px solid light-dark(#c6d5e2, #294557); border-radius: 8px; }
-.inventory-table table { border-collapse: collapse; width: 100%; }
-.inventory-table th, .inventory-table td { padding: 8px 12px; text-align: left; border-bottom: 1px solid light-dark(#c6d5e2, #24394b); }
-.inventory-table thead { position: sticky; top: 0; background: light-dark(#f2f6fa, #172b3a); }
-.inventory-table td { font-variant-numeric: tabular-nums; }
 .methods-page section { border-bottom: 1px solid light-dark(#c6d5e2, #294557); padding: 8px 0 14px; }
 .methods-page p { max-width: 76ch; line-height: 1.65; }
 .methods-page a { color: light-dark(#075778, #8adcfa); }

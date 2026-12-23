@@ -1,3 +1,4 @@
+import { folddiacritics } from "../basins/geography";
 import { ReviewInbox } from "./ReviewInbox";
 import { useEffect, useState } from "react";
 import { listEvents, loadEvent, type EventDetail, type HistoricalEvent } from "../../api/client";
@@ -41,6 +42,8 @@ export function Events({
   const [review, reviewing] = useState(false);
   const [refresh, refreshEvents] = useState(0);
   const [catalog, setCatalog] = useState<HistoricalEvent[] | null>(null);
+  const [query, setQuery] = useState("");
+  const term = folddiacritics(query.trim());
   const [year, setYear] = useState("");
   const [kind, setKind] = useState("");
   const [onlyReplay, toggleReplay] = useState(false);
@@ -48,13 +51,14 @@ export function Events({
   const yearOf = (row: HistoricalEvent) => (row.start_time ? localTime(row.start_time).slice(-4) : "");
   const filtered = (catalog ?? []).filter(
     (row) =>
+      (!term || folddiacritics([eventName(row), row.flood_event_id, row.admin_id].join(" ")).includes(term)) &&
       (!year || yearOf(row) === year) &&
       (!kind || row.event_type === kind) &&
       (!onlyReplay || row.replay_runs?.length),
   );
   const [chosen, setSelected] = useState(initial);
   const selected =
-    year || kind || onlyReplay
+    term || year || kind || onlyReplay
       ? (filtered.find((row) => row.flood_event_id === chosen)?.flood_event_id ??
         filtered[0]?.flood_event_id ??
         "")
@@ -117,11 +121,13 @@ export function Events({
   return (
     <section className="events-page" aria-label="Sự kiện lũ lịch sử">
       <div className="overview-panel">
-        <h2>Sự kiện lũ lịch sử</h2>
+        <h2>{publicView ? "Danh sách sự kiện" : "Sự kiện lũ lịch sử"}</h2>
         {canReview && <button className="review-open" onClick={() => reviewing(true)}>
           Duyệt bằng chứng
         </button>}
         <div className="event-filters">
+          {publicView && <input type="search" aria-label="Tìm sự kiện" value={query}
+            onChange={e => setQuery(e.target.value)} placeholder="Tìm loại lũ, mã sự kiện hoặc mã địa bàn…" />}
           <select aria-label="Năm xảy ra" value={year} onChange={(e) => setYear(e.target.value)}>
             <option value="">Mọi năm</option>
             {Array.from(new Set(catalog?.map(yearOf).filter(Boolean))).map((y) => (
@@ -161,6 +167,7 @@ export function Events({
                 }}
               >
                 <strong>{eventName(event)}</strong>
+                {publicView && <small className="event-id">{event.flood_event_id}</small>}
                 <span>{when(event)}</span>
                 <small>{event.basins} lưu vực liên quan</small>
                 {event.replay_runs?.length ? " · Có phát lại" : ""}

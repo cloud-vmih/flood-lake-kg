@@ -225,6 +225,8 @@ test("resident Live opens directly and shows real zero rain separately from a st
   await expect(lookup).toContainText("Bản đánh giá gần nhất đã quá hạn.");
   await expect(lookup).toContainText("Mưa vệ tinh gần nhất · 0 mm");
   await expect(lookup).not.toContainText(/Không gắn cờ|12 mm/);
+  await expect(page.locator(".public-stats")).not.toContainText("12 mm");
+  await expect(page.locator(".public-stats article").last()).toContainText("Chưa có dữ liệu");
   await expect(page.locator(".legend")).toContainText("Ranh giới và địa hình tham khảo");
   await expect(page.getByRole("combobox", { name: "Lớp hiển thị" })).toHaveCount(0);
   await expect(page.getByText("Mã điều khiển")).toHaveCount(0);
@@ -238,7 +240,19 @@ test("resident Live opens directly and shows real zero rain separately from a st
   await expect(weather).toContainText("7 km/h");
   await expect(weather).toContainText("0 mm");
   await expect(weather).toContainText("20 %");
+  await weather.getByRole("button", { name: "24 giờ tới" }).click();
+  await expect(weather.getByRole("listitem")).toHaveAttribute("aria-label", /0 mm$/);
+  await page.route("**/api/v1/events?*", route => route.fulfill({ json: { events: [
+    { flood_event_id: "SL-1", event_type: "flash_flood", basins: 1 },
+    { flood_event_id: "SL-2", event_type: "inundation", basins: 1 },
+  ] } }));
+  await page.route("**/api/v1/events/SL-*", route => route.fulfill({ json: {
+    event: { event_type: "flash_flood" }, evidence: [], basins: [],
+  } }));
   await sections.getByRole("button", { name: "Sự kiện lũ" }).click();
+  await page.getByLabel("Tìm sự kiện").fill("lu quet");
+  await expect(page.locator(".event-list li")).toHaveCount(1);
+  await expect(page.locator(".event-list")).toContainText("SL-1");
   await expect(page.getByRole("region", { name: "Sự kiện lũ lịch sử" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Duyệt bằng chứng" })).toHaveCount(0);
   await sections.getByRole("button", { name: "Sơn La" }).click();
