@@ -244,7 +244,8 @@ def main():
             f"DASHBOARD_PUBLIC_ORIGIN={origin}", f"DASHBOARD_OIDC_ISSUER={issuer}",
             f"DASHBOARD_OIDC_STATE_SECRET={secrets.token_urlsafe(32)}", f"DASHBOARD_OIDC_CLIENT_SECRET={secret}",
             "DASHBOARD_OIDC_CLIENT_ID=dashboard-smoke", "DASHBOARD_GRANTS_FILE=/smoke/grants.json",
-            "DASHBOARD_REDIS_URL=redis://127.0.0.1:6379/0", "DASHBOARD_TRINO_URL=http://trino:8080",
+            "DASHBOARD_REDIS_URL=redis://redis:6379/0", "DASHBOARD_SESSION_REDIS_URL=redis://127.0.0.1:6379/0",
+            "DASHBOARD_TRINO_URL=http://trino:8080",
             "DASHBOARD_ROUTING_URL=http://dashboard-routing:8099",
             *kg_environment,
         ]) + "\n")

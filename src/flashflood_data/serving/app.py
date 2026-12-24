@@ -60,8 +60,12 @@ def create_app(reader: TrinoReader | None = None, *, access: Access | None = Non
     @asynccontextmanager
     async def dashboard_lifespan(app: FastAPI):
         url = os.getenv("DASHBOARD_REDIS_URL")
-        redis = Redis.from_url(url, decode_responses=True, socket_timeout=2, socket_connect_timeout=2) if url else None
-        app.state.grid_redis = redis
+        session_url = os.getenv("DASHBOARD_SESSION_REDIS_URL")
+        options = {"decode_responses": True, "socket_timeout": 2, "socket_connect_timeout": 2}
+        grid_redis = Redis.from_url(url, **options) if url else None
+        session_redis = Redis.from_url(session_url, **options) if session_url and session_url != url else grid_redis
+        app.state.grid_redis = grid_redis
+        app.state.session_redis = session_redis
         kg_uri = os.getenv("DASHBOARD_NEO4J_URI")
         kg_password = os.getenv("NEO4J_PASSWORD")
         driver = GraphDatabase.driver(
@@ -72,8 +76,10 @@ def create_app(reader: TrinoReader | None = None, *, access: Access | None = Non
             async with lifespan(app):
                 yield
         finally:
-            if redis is not None:
-                await redis.aclose()
+            if session_redis is not None and session_redis is not grid_redis:
+                await session_redis.aclose()
+            if grid_redis is not None:
+                await grid_redis.aclose()
             if driver is not None:
                 driver.close()
 

@@ -115,6 +115,24 @@ test("a missing replay hour clears the previous release and the player pauses", 
   };
   const times = [target, "2025-07-26T20:00:00Z", "2025-07-26T21:00:00Z"];
   let mapRequests = 0;
+  const basin = "4120068000";
+  const baseFeature = { type: "Feature", properties: { basin_id: basin }, geometry: {
+    type: "Polygon", coordinates: [[[103.9, 21.3], [104.2, 21.3], [104.2, 21.5], [103.9, 21.3]]],
+  } };
+  await page.route("**/api/v1/map/layers/basins/base?*", route => route.fulfill({ json: {
+    type: "FeatureCollection", scope_id: historical.scope_id, basin_version: historical.basin_version,
+    features: [baseFeature],
+  } }));
+  await page.route("**/api/v1/map/rain?*", route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("target_time")).toBe(times[1]);
+    expect(query.get("historical")).toBe("true");
+    expect(query.has("release_id")).toBe(false);
+    return route.fulfill({ json: {
+      source: "era5_rain", basin_version: historical.basin_version, status: "SILVER",
+      values: { [basin]: 8 }, window_start: times[0], window_end: times[1],
+    } });
+  });
   await page.route("**/api/v1/replays?*", async (route) => route.fulfill({ json: { runs: [replay] } }));
   await page.route("**/api/v1/replays/replay-1/slots", async (route) => route.fulfill({ json: {
     run: replay,
@@ -143,7 +161,9 @@ test("a missing replay hour clears the previous release and the player pauses", 
   await page.getByRole("button", { name: "Mốc sau" }).click();
   await expect(page.getByTestId("target-time")).toContainText("03:00");
   await expect(page.getByText("Giờ này chưa có release hồi cứu.")).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "Chọn lưu vực" })).toBeDisabled();
+  await page.getByRole("button", { name: "Mưa đã qua" }).click();
+  await expect(page.locator(".map-caption")).toContainText("Mưa ERA5-Land");
+  await expect(page.locator(".map-caption")).toContainText("1/1 lưu vực có dữ liệu");
   expect(mapRequests).toBe(1);
 });
 

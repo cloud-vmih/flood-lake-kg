@@ -263,7 +263,8 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
     replayReference,
     analytical &&
       !layer &&
-      ((mode === "operational" && phase !== "loading") || Boolean(replayReference)),
+      ((mode === "operational" && phase !== "loading") || Boolean(replayReference) ||
+        Boolean(replaySlot && rainMode !== "off")),
     refresh,
     publicRead,
   );
@@ -583,8 +584,8 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
   const nativeActive = rainActive && canReadNative && Boolean(nativeSource) && Boolean(isLive || rainTarget);
   const nativeRain = useNativeRain(nativeActive, scope, nativeSource, rainTarget);
   const rain = useRainMap(geometry, version, scope, {
-    active: rainActive && Boolean(isLive || target), publicRead, forecast: forecastRain,
-    hours: rainHours, target: rainTarget, release: !isLive ? target?.release_id : undefined,
+    active: rainActive && Boolean(isLive || rainTarget), publicRead, forecast: forecastRain,
+    hours: rainHours, target: rainTarget, release: !isLive ? replayRef?.release_id ?? target?.release_id : undefined,
     historical: !isLive || Boolean(liveHistoryAt), source: mapRainSource,
   });
   const forecastOutlook = forecastRain ? rain.surface?.outlook : undefined;
@@ -1125,8 +1126,8 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                       <div className="native-rain-legend" aria-label="Thang màu lượng mưa">{nativeRain.data.thresholds.map((value, index) =>
                         <span key={value}><i style={{ background: nativeRainColors[index] }} />{value}</span>)}</div>
                       <small>Snapshot Bronze {nativeRain.data.bronze_snapshot_id} · DQ {nativeRain.data.quality_status}</small>
-                    </> : rainActive ? <><strong className="rain-caption-title">Mưa trung bình theo lưu vực</strong>{!isLive && !target
-                      ? <small>Chưa có bản hồi cứu cho giờ đang xem</small>
+                    </> : rainActive ? <><strong className="rain-caption-title">Mưa trung bình theo lưu vực</strong>{!isLive && !rainTarget
+                      ? <small>Chọn một mốc phát lại để xem mưa lịch sử</small>
                       : <ThemeCaption metric="rainfall_mm" state={rain} live={isLive && !liveHistoryAt} hours={rainHours}
                         clock={clock} localTime={localTime} now={now} />}</> : preview ? (
                       <>Nguy cơ Live thử nghiệm · {localTime(preview.target_time)} UTC+7
@@ -1275,7 +1276,9 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                 )}
                 {isLive && panel === "basin" && (
                   <>
-                    {!liveHistoryAt && <PointForecast basin={selected} onSelectBasin={select} />}
+                    {!liveHistoryAt && access.tomorrow_enabled !== false && (
+                      <PointForecast basin={selected} onSelectBasin={select} />
+                    )}
                     {!liveHistoryAt && <label className="product">
                       Sản phẩm
                       <select

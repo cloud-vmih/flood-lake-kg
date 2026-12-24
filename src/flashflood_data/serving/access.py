@@ -143,7 +143,7 @@ async def session_principal(request: Request) -> Principal | None:
     session = request.cookies.get(COOKIE, "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", session):
         return None
-    redis = getattr(request.app.state, "grid_redis", None)
+    redis = getattr(request.app.state, "session_redis", None)
     if redis is None:
         return None
     subject = await redis.get(SESSION_PREFIX + session)

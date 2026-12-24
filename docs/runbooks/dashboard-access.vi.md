@@ -111,7 +111,7 @@ docker compose --profile query up -d --wait dashboard-api dashboard-web
 
 Mở [dashboard đăng nhập local](http://localhost:18097). Nếu dùng `127.0.0.1:18097`, dịch vụ chuyển về `localhost:18097` trước khi đăng nhập để trình duyệt giữ đúng cookie. Lệnh in đường dẫn file `accounts.json` chứa mật khẩu tạm. Dùng `analyst@floodlake.test` để [đăng nhập KTTV](http://localhost:18097/api/v1/auth/login?workspace=analyst) và `operator@floodlake.test` để [đăng nhập cán bộ](http://localhost:18097/api/v1/auth/login?workspace=officer). Tài khoản `reviewer@floodlake.test` và `publisher@floodlake.test` có quyền xác minh và công bố tương ứng trong giao diện thử. Cổng người dân mở được khi chưa đăng nhập.
 
-Cổng 18097 đọc dữ liệu của lakehouse hiện có và lưu kịch bản thử trong thư mục tạm. Script lấy cấu hình kết nối Neo4j từ container `dashboard-api` của Compose để hiển thị đồ thị đúng phiên bản của bản hồi cứu. Công bố báo cáo đường cần môi trường vận hành có Airflow riêng theo hướng dẫn ở trên. Khi kết thúc, nhấn Ctrl+C ở terminal chạy lệnh để dọn phiên Dex, Redis và dashboard thử.
+Cổng 18097 đọc dữ liệu của lakehouse hiện có và lưu kịch bản thử trong thư mục tạm. Bản đồ mưa dùng Redis streaming chung qua `DASHBOARD_REDIS_URL`. Phiên đăng nhập thử dùng Redis riêng qua `DASHBOARD_SESSION_REDIS_URL`. Script lấy cấu hình kết nối Neo4j từ container `dashboard-api` của Compose để hiển thị đồ thị đúng phiên bản của bản hồi cứu. Công bố báo cáo đường cần môi trường vận hành có Airflow riêng theo hướng dẫn ở trên. Khi kết thúc, nhấn Ctrl+C ở terminal chạy lệnh để dọn phiên Dex, Redis và dashboard thử.
 
 ### Kết quả ngày 21/12/2026
 

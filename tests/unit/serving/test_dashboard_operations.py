@@ -35,8 +35,8 @@ def operator_client(tmp_path, monkeypatch):
     monkeypatch.setattr(ReleaseRepository, "basin_scope", lambda *_: {"rows": [{"basin_id": "1"}]})
     app = create_app(trino, access=access)
     with TestClient(app, base_url=access.origin, headers={"Origin": access.origin}) as client:
-        app.state.grid_redis = AsyncMock()
-        app.state.grid_redis.get.side_effect = dict(zip(
+        app.state.session_redis = AsyncMock()
+        app.state.session_redis.get.side_effect = dict(zip(
             (SESSION_PREFIX + char * 43 for char in "abcde"),
             ("analyst", "reporter", "reviewer", "publisher", "other"),
             strict=True,

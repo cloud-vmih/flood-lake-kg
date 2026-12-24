@@ -7,6 +7,7 @@ export interface DashboardIdentity {
   authenticated: boolean;
   login_available: boolean;
   local_preview: boolean;
+  tomorrow_enabled?: boolean;
   roles: Exclude<Audience, "resident">[];
   permissions: string[];
   scopes: string[];

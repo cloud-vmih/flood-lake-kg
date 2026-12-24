@@ -73,6 +73,7 @@ async def rain_map(request: Request, response: Response, repository: Repository,
     response.headers["Cache-Control"] = "no-store"
     now = datetime.now(UTC)
     common = {"scope_id": scope_id, "unit": "mm", "window_hours": int(window_hours)}
+    basin_version = None
     if release_id:
         release = await run_in_threadpool(repository.get, release_id)
         if release.scope_id != scope_id or release.run_mode != "retrospective":
@@ -81,10 +82,14 @@ async def rain_map(request: Request, response: Response, repository: Repository,
         features = await run_in_threadpool(repository.basin_map, release, end, window_hours)
         values = {feature["properties"]["basin_id"]: feature["properties"]["rainfall_mm"] for feature in features
                   if feature["properties"].get("rainfall_mm") is not None}
-        return {**common, "release_id": release_id, "basin_version": release.basin_version,
-                "window_start": (end - timedelta(hours=window_hours)).isoformat(), "window_end": end.isoformat(),
-                "source": "published_assessment", "status": "PUBLISHED", "availability": "PUBLISHED",
-                "quality": "PARTIAL" if len(values) < len(features) else "OK", "values": values, "coverage": {}}
+        if values:
+            return {**common, "release_id": release_id, "basin_version": release.basin_version,
+                    "window_start": (end - timedelta(hours=window_hours)).isoformat(), "window_end": end.isoformat(),
+                    "source": "published_assessment", "status": "PUBLISHED", "availability": "PUBLISHED",
+                    "quality": "PARTIAL" if len(values) < len(features) else "OK", "values": values, "coverage": {}}
+        # A replay release can publish fewer assessment windows than the original weather covers.
+        target_time, historical, source = end, True, "rain"
+        basin_version = release.basin_version
 
     state = request.app.state
     forecast = source == "ifs_precip"
@@ -98,7 +103,8 @@ async def rain_map(request: Request, response: Response, repository: Repository,
             for basin, sources in part.items():
                 output = readings.setdefault(basin, {})
                 for key, item in sources.items():
-                    if key in products and item["model_run_time"] is None:
+                    if (key in products and item["model_run_time"] is None
+                            and (basin_version is None or item["basin_version"] == basin_version)):
                         combined = output.setdefault(key, {**item, "windows": []})
                         combined["windows"].extend(item["windows"])
         surface = rain_surface(readings, products, target_time, window_hours, forecast=False, now=now)

@@ -48,6 +48,7 @@ async def me(request: Request):
         "authenticated": principal is not None,
         "login_available": request.app.state.oidc is not None,
         "local_preview": access.preview,
+        "tomorrow_enabled": os.getenv("DASHBOARD_TOMORROW_ENABLED", "true").lower() == "true",
         "roles": sorted(ROLE_PERMISSIONS if access.preview else principal.roles if principal else []),
         "permissions": sorted(principal.permissions) if principal else [],
         "scopes": sorted(principal.scopes) if principal else [access.public_scope],
@@ -58,7 +59,7 @@ async def me(request: Request):
 @router.get("/auth/login")
 async def login(request: Request, workspace: str = "analyst", reauthenticate: bool = False):
     state = request.app.state
-    if state.oidc is None or state.grid_redis is None:
+    if state.oidc is None or state.session_redis is None:
         raise HTTPException(503, "Đăng nhập nội bộ chưa được cấu hình.")
     request.session.clear()
     request.session["officer"] = workspace == "officer"
@@ -69,7 +70,7 @@ async def login(request: Request, workspace: str = "analyst", reauthenticate: bo
 @router.get("/auth/callback")
 async def callback(request: Request):
     state = request.app.state
-    if state.oidc is None or state.grid_redis is None:
+    if state.oidc is None or state.session_redis is None:
         raise HTTPException(503, "Đăng nhập nội bộ chưa được cấu hình.")
     from authlib.integrations.base_client.errors import OAuthError
     from httpx import HTTPError
@@ -87,10 +88,10 @@ async def callback(request: Request):
     if principal is None:
         raise HTTPException(403, "Tài khoản chưa được cấp quyền dashboard.")
     session = secrets.token_urlsafe(32)
-    await state.grid_redis.set(SESSION_PREFIX + session, subject, ex=state.access.session_seconds)
+    await state.session_redis.set(SESSION_PREFIX + session, subject, ex=state.access.session_seconds)
     previous = request.cookies.get(COOKIE, "")
     if re.fullmatch(r"[A-Za-z0-9_-]{43}", previous):
-        await state.grid_redis.delete(SESSION_PREFIX + previous)
+        await state.session_redis.delete(SESSION_PREFIX + previous)
     destination = "/dieu-phoi" if "officer" in principal.roles and (officer or "analyst" not in principal.roles) else "/"
     response = RedirectResponse(destination, status_code=303, headers={"Cache-Control": "no-store"})
     response.set_cookie(COOKIE, session, max_age=state.access.session_seconds, httponly=True,
@@ -102,8 +103,8 @@ async def callback(request: Request):
 async def logout(request: Request):
     state = request.app.state
     session = request.cookies.get(COOKIE)
-    if session and state.grid_redis is not None and request.state.principal is not None:
-        await state.grid_redis.delete(SESSION_PREFIX + session)
+    if session and state.session_redis is not None and request.state.principal is not None:
+        await state.session_redis.delete(SESSION_PREFIX + session)
     response = Response(status_code=204)
     response.delete_cookie(COOKIE, httponly=True, secure=getattr(state, "secure_cookie", False), samesite="lax")
     return response

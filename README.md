@@ -63,28 +63,28 @@ Giữ `.env` và dữ liệu lakehouse ở máy local.
 | `make lakehouse-up` | Build Airflow và MinIO rồi bật PostgreSQL, MinIO, Polaris và Airflow. |
 | `make lakehouse-smoke` | Kiểm tra các service cơ sở, bucket, catalog và Airflow. |
 | `make spark-up` | Bật stack cơ sở và Spark master, worker, submit gateway. |
+| `make stack-up` | Bật toàn bộ stack local, gồm Airflow, xử lý dữ liệu, streaming, mô phỏng và dashboard. |
 | `make lakehouse-all-up` | Bật stack cơ sở, Spark, Trino, CloudBeaver, Neo4j và worker Gold Impact. |
-| `make dashboard-up` | Bật Dashboard, Trino, Neo4j, Mô phỏng và dịch vụ Tomorrow.io theo phiên. |
+| `make dashboard-up` | Bật dashboard cùng Trino, Neo4j và Redis dùng để đọc dữ liệu Live. |
 | `make simulation-up` | Bật dashboard cùng API, worker và dispatcher mô phỏng sau khi [cấu hình mô phỏng](docs/runbooks/live_simulation.vi.md). |
 | `make lakehouse-kg-up` | Bật Neo4j cho `kg_graph_sync` và worker tính Gold Impact. [README KG](src/flashflood_data/pipelines/knowledge_graph/README.md) · [Runbook KG](docs/runbooks/kg_graph_sync.md) |
 | `make lakehouse-all-down` | Dừng stack cơ sở và các profile `query`, `query-ui`, `spark`, `kg`. Giữ image và volume. |
 
 Lần đầu dùng Spark, chạy `make spark-build` trước khi bật stack có Spark.
 
-#### Bật dashboard, streaming và mô phỏng
+#### Bật toàn bộ stack local
 
-Chạy từ thư mục gốc sau khi đã cấu hình [Tomorrow.io](docs/tomorrow_pilot_manual.vi.md)
-và [GSMaP NOW, PDIR-Now, GFS](docs/runbooks/live_grid_weather.md).
+Chạy từ thư mục gốc. Lệnh khởi tạo Polaris, bật toàn bộ dịch vụ thường trực
+và đợi các dịch vụ có health check báo sẵn sàng. Các luồng tải dữ liệu vẫn
+dùng cấu hình nguồn và lịch đã thiết lập.
 
 ```bash
-make lakehouse-all-up && \
-docker compose --profile '*' up -d --wait \
-  kafka redis live-api \
-  tomorrow-collector tomorrow-relay tomorrow-stream \
-  grid-weather-collector grid-weather-worker grid-weather-archive \
-  spark-maintenance-gateway \
-  dashboard-routing dashboard-api dashboard-web
+make stack-up
 ```
+
+`spark-submit` là lệnh chạy job theo yêu cầu. Xem cấu hình nguồn cho
+[Tomorrow.io](docs/tomorrow_pilot_manual.vi.md) và
+[GSMaP NOW, PDIR-Now, GFS](docs/runbooks/live_grid_weather.md).
 
 Để hiện thêm tab [Mô phỏng](http://localhost:8097/?mode=simulation), sau khi
 [cấu hình mô phỏng](docs/runbooks/live_simulation.vi.md), chạy thêm lệnh sau.
@@ -94,10 +94,9 @@ Sau `compose down`, có thể dùng riêng lệnh này nếu chỉ cần mô ph�
 make simulation-up
 ```
 
-Để mở Dashboard và có sẵn nút **Mô phỏng** cho tài khoản được cấp quyền,
-dùng `make dashboard-up`. Lệnh khởi động các dịch vụ theo dõi Tomorrow.io.
-API lấy dự báo khi có phiên đang hoạt động. Nếu cần chạy cả hai DAG công
-bố tác động mô phỏng, dùng `make simulation-up` với Airflow đã cấu hình.
+Để mở dashboard với các dịch vụ đọc dữ liệu, dùng `make dashboard-up`.
+Đặt `DASHBOARD_TOMORROW_ENABLED=false` trong `.env` và chạy lại lệnh này để
+ẩn mục dự báo mưa theo phút khi tạm dừng các worker Tomorrow.io.
 
 Kiểm tra trạng thái rồi mở [dashboard Live](http://localhost:8097/?mode=live).
 
@@ -406,7 +405,7 @@ vào Gold khi bật cấu hình, ghim graph cho Impact và định tuyến.
 [Cách xem mô phỏng 26–28/07/2025](docs/runbooks/live_grid_weather.md).
 
 Chế độ [Mô phỏng Live](docs/runbooks/live_simulation.vi.md) có sẵn khi mở
-dashboard bằng `make dashboard-up`. Dùng mưa tự tạo hoặc bản sao PDIR-Now
+dashboard bằng `make simulation-up` với cấu hình mô phỏng đã bật. Dùng mưa tự tạo hoặc bản sao PDIR-Now
 để thử ngưỡng giả định ngoài mùa.
 Có thể chọn giờ cần công bố Gold, xem tác động qua KG và so sánh tuyến.
 Profile `simulation` dùng Redis riêng. Hai DAG xử lý là `gold_live_assessment`
