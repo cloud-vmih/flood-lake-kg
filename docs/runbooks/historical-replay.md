@@ -118,3 +118,72 @@ Chế độ strict trả `NO_VERIFIED_ROUTE`. Ca thử dùng profile ô tô củ
 03:00. Số liệu được đo trên các phần cạnh đã đi, cùng bộ ranh giới và mức
 đánh giá. Hai phương án có thể khác chiều dài mà vẫn đi qua cùng số km được
 gắn cờ.
+
+## Chạy lại ca lũ quét Ngọc Chiến ngày 17/07/2026
+
+Hồ sơ Silver của xã Ngọc Chiến có độ chính xác theo ngày. Timeline dùng 24 mốc từ 00:00 đến 23:00 ngày 17/07 theo giờ Việt Nam. ERA5-Land có đủ mưa và runoff tại 179 lưu vực của phạm vi Replay. [Hồ sơ Ngọc Chiến](http://127.0.0.1:8097/events/c4979af220dad0fa7c662c4bcbf40ed489e4a3949303446b1a5ea6a121200d06)
+
+Các ví dụ dưới đây chạy từ thư mục gốc của dự án, với kho dữ liệu local đang hoạt động. Lệnh `airflow dags test` thực thi từng lượt DAG và công bố dữ liệu vào lakehouse đã cấu hình.
+
+```bash
+replay_compose=(docker compose --profile '*')
+"${replay_compose[@]}" up -d --wait spark-master spark-worker spark-submit-gateway neo4j gold-impact-worker
+
+run_replay_dag() {
+    local dag_id="$1"
+    shift
+    "${replay_compose[@]}" run --rm --no-deps -T airflow-scheduler \
+      airflow dags test "$dag_id" -f "/opt/airflow/dags/$dag_id.py" "$@"
+}
+```
+
+Nếu dựng lại seed, chạy `run_replay_dag kg_graph_sync`. Lấy `graph_version` từ `publish_graph` khi graph báo `READY`. Graph phải ghim snapshot chứa hồ sơ sự kiện. Chạy Assessment cho mốc 07:00 giờ Việt Nam với bộ tham chiếu Policy A hiện có.
+
+```bash
+assessment_as_of=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+run_replay_dag gold_basin_flood_assessment -c "$(cat <<JSON
+{
+  "run_mode": "retrospective",
+  "start": "2026-07-17T00:00:00Z",
+  "end": "2026-07-17T01:00:00Z",
+  "warmup_start": "2026-07-10T00:00:00Z",
+  "as_of_time": "$assessment_as_of",
+  "basin_version": "basin-0a49319fd6108824",
+  "cn_build_version": "7c9f4f15a05f8d8981cc5b4f32f72b1381b13cc951f90223b487d391b59e66ba",
+  "reference_set_id": "ref-set-4399aa2ab4c359aa0fc0adc61008faadcd6599c579b451210fd83de35482c147",
+  "weather_snapshot_id": 4658070769401908597
+}
+JSON
+)"
+```
+
+Lấy `assessment_set_id` 3 giờ từ `publish_assessment`, rồi truyền vào `gold_impact_and_publish` cùng graph đã xác minh. Ví dụ dùng các ID của lượt công bố đã kiểm tra. Khi dựng lại, thay chúng bằng ID từ kết quả mới. Lấy `release_id` từ `publish_release`.
+
+```bash
+run_replay_dag gold_impact_and_publish -c '{
+  "assessment_set_id": "assessment-set-90312c52668efbbff6c2f56333bad6939db5f72121a5a0cba03aedd0bc9cc20d",
+  "graph_version": "kg-2195f4caa64d40f74f9a2c30d4e5547b309123b65341362b0d24dcbe0e206be8",
+  "target_time": "2026-07-17T00:00:00Z"
+}'
+```
+
+Để chạy lại từ release seed đã công bố, bắt đầu ở lệnh dưới đây. `fill_missing` dùng lại hoặc tính bù các mốc. `upgrade_assessment_windows` yêu cầu đủ ba cửa sổ 1, 3 và 6 giờ trên từng release.
+
+```bash
+run_replay_dag gold_flood_replay -c '{
+  "flood_event_id": "c4979af220dad0fa7c662c4bcbf40ed489e4a3949303446b1a5ea6a121200d06",
+  "event_revision": 1,
+  "timeline_start": "2026-07-16T17:00:00Z",
+  "timeline_end": "2026-07-17T17:00:00Z",
+  "warmup_start": "2026-07-09T17:00:00Z",
+  "release_ids": ["risk-release-8d883c5aca47f674f12f0ea4b2fe856c796f64d5bcce6dba20126628ac55f3f3"],
+  "fill_missing": true,
+  "upgrade_assessment_windows": true
+}'
+```
+
+Lượt đã nghiệm thu công bố **24/24 mốc**. Mỗi release ghim riêng 1, 3 và 6 giờ, với 3 giờ là bộ đầu vào chính. Có thể tra `replay_run_id` trong kết quả `publish_replay` rồi kiểm tra lại bằng `GET /api/v1/replays/<replay_run_id>/slots`. [Mở Replay Ngọc Chiến](http://127.0.0.1:8097/?replay=replay-912cdac56d15d9f6fdee94585053399e6d1601474e776e955283fed167c66028)
+
+Nếu đã có đủ release, truyền danh sách của 24 mốc vào `release_ids` và đặt `fill_missing` cùng `upgrade_assessment_windows` thành `false`. Lượt công bố Ngọc Chiến đã dùng cách này sau khi tính Impact theo từng giờ từ các Assessment đã audit. Cấu hình đủ 24 ID của lượt local nằm ở `dataset/lakehouse/staging/replay-ngoc-chien-20260717/replay-final.json`.
+
+Nếu cần thêm đường mưa IFS, nạp cycle của đợt bằng `ifs_ingest` ở chế độ `backfill` rồi đối chiếu trong Dự phóng lịch sử.
