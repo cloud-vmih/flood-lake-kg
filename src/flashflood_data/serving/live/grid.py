@@ -4,7 +4,8 @@ import asyncio
 import json
 import logging
 import os
-from datetime import UTC, datetime
+from collections import OrderedDict
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Annotated, Literal
 
@@ -34,6 +35,52 @@ _ARCHIVE = {
     "era5_rain": ("era5_land", "reanalysis-era5-land", "precipitation"),
     "era5_runoff": ("era5_land", "reanalysis-era5-land", "surface_runoff"),
 }
+
+
+class _ReadCache:
+    """Bound successful reads and share one pending query per key."""
+
+    def __init__(self, *, size, ttl):
+        self.size = size
+        self.ttl = ttl
+        self.values = OrderedDict()
+        self.pending = {}
+
+    async def read(self, key, loader, *args):
+        entry = self.values.pop(key, None)
+        if entry is not None and monotonic() < entry[0]:
+            self.values[key] = entry
+            return entry[1]
+        task = self.pending.get(key)
+        if task is None:
+            task = asyncio.create_task(self._load(key, loader, args))
+            self.pending[key] = task
+            task.add_done_callback(self._observe)
+        return await asyncio.shield(task)
+
+    async def _load(self, key, loader, args):
+        try:
+            result = await run_in_threadpool(loader, *args)
+            self.values[key] = (monotonic() + self.ttl, result)
+            if len(self.values) > self.size:
+                self.values.popitem(last=False)
+            return result
+        finally:
+            self.pending.pop(key, None)
+
+    @staticmethod
+    def _observe(task):
+        # A disconnected caller may leave no awaiter to retrieve a failed read.
+        if not task.cancelled():
+            task.exception()
+
+
+def _cache(state, attribute, *, size, ttl):
+    cache = getattr(state, attribute, None)
+    if cache is None:
+        cache = _ReadCache(size=size, ttl=ttl)
+        setattr(state, attribute, cache)
+    return cache
 
 
 async def snapshots(redis, scope):
@@ -82,26 +129,41 @@ async def _current(state, scope):
             if not item.get("expires_at") or datetime.fromisoformat(item["expires_at"]) > now}
 
 
-def _silver(repository, scope, target=None):
-    """Load the bounded window once, keeping ranks and measurements independent per basin."""
-    context = repository.basin_scope(scope)
+def _silver(repository, scope):
+    """Load recent observations and forecasts for a verified basin scope."""
+    return _read_silver(
+        repository.trino, repository.basin_scope(scope), weather_snapshot(repository.trino),
+    )
+
+
+def _read_silver(trino, context, snapshot, target=None, hours=1, products=None, observed_only=False):
     by_basin = {row["basin_id"]: {} for row in context["rows"]}
     basin_version = context["basin_version"]
-    snapshot = weather_snapshot(repository.trino)
     if snapshot is None:
         return by_basin
     series = _ARCHIVE if target is not None else _SERIES
+    if products is not None:
+        series = {key: series[key] for key in products}
     conditions = " OR ".join("(source_id, source_product, variable) = (" + ", ".join(map(sql_text, identity)) + ")"
                              for identity in series.values())
     time_filter = """valid_time BETWEEN current_timestamp - INTERVAL '24' HOUR
         AND IF(source_id IN ('gfs_surface', 'ifs_openmeteo'), current_timestamp + INTERVAL '12' HOUR, current_timestamp)"""
+    cycle_partition = "basin_id, source_id, source_product, variable"
+    slot_limit = 12
     if target is not None:
-        stamp = f"from_iso8601_timestamp({sql_text(target.isoformat())})"
-        time_filter = f"""valid_time = {stamp} AND window_end = {stamp}
+        start = f"from_iso8601_timestamp({sql_text((target - timedelta(hours=hours)).isoformat())})"
+        end = f"from_iso8601_timestamp({sql_text(target.isoformat())})"
+        cycle_filter = "model_run_time IS NULL" if observed_only else """
+            (model_run_time IS NULL OR (model_run_time <= window_start AND available_at <= window_start))
+        """
+        time_filter = f"""valid_time > {start} AND valid_time <= {end}
+            AND valid_time = window_end
+            AND window_end = date_trunc('hour', window_end)
             AND window_start = date_add('hour', -1, window_end)
-            AND (model_run_time IS NULL OR (model_run_time <= window_start AND available_at <= window_start))"""
-    cycle_partition = "source_id, source_product, variable" if target else "basin_id, source_id, source_product, variable"
-    rows = repository.trino.query(f"""
+            AND {cycle_filter}"""
+        cycle_partition = "source_id, source_product, variable, window_end"
+        slot_limit = hours
+    rows = trino.query(f"""
         WITH candidates AS (
             SELECT *, dense_rank() OVER (
                 PARTITION BY {cycle_partition} ORDER BY model_run_time DESC NULLS LAST
@@ -124,9 +186,9 @@ def _silver(repository, scope, target=None):
         SELECT basin_id, source_id, source_product, variable, value, valid_coverage_fraction, source_slice_id,
                to_iso8601(window_start) AS window_start, to_iso8601(window_end) AS window_end,
                to_iso8601(available_at) AS available_at, to_iso8601(model_run_time) AS model_run_time
-        FROM readings WHERE slot_rank <= 12
+        FROM readings WHERE slot_rank <= {slot_limit}
         ORDER BY basin_id, source_id, window_end
-    """, max_rows=12 * len(series) * len(by_basin))
+    """, max_rows=slot_limit * len(series) * len(by_basin))
     source_keys = {identity: key for key, identity in series.items()}
     for row in rows:
         if row["basin_id"] not in by_basin:
@@ -148,36 +210,37 @@ def _silver(repository, scope, target=None):
 
 
 async def _silver_readings(state, scope):
-    # Only one refresh per API process. Concurrent readers share the same audited snapshot.
-    if not hasattr(state, "grid_silver_lock"):
-        state.grid_silver_lock = asyncio.Lock()
-    async with state.grid_silver_lock:
-        cached = getattr(state, "grid_silver_cache", None)
-        if cached and cached[0] == scope and monotonic() < cached[1]:
-            return cached[2]
-        readings = await run_in_threadpool(_silver, state.repository, scope)
-        state.grid_silver_cache = (scope, monotonic() + 30, readings)
-        return readings
+    return await _cache(state, "grid_silver_reads", size=8, ttl=30).read(
+        scope, _silver, state.repository, scope,
+    )
 
 
-async def _historical_readings(state, scope, target):
+async def _historical_interval(
+    repository, state, scope, target, *, hours=1, release=None, products=None, observed_only=False,
+):
+    """Resolve one Silver snapshot for all slots and keep release geometry in scope."""
     target = target.astimezone(UTC)
     if target > datetime.now(UTC) or any((target.minute, target.second, target.microsecond)):
         raise HTTPException(status_code=422, detail="Chọn giờ tròn đã qua.")
-    key = scope, target
-    if not hasattr(state, "grid_history_lock"):
-        state.grid_history_lock = asyncio.Lock()
-        state.grid_history_cache = {}
-    async with state.grid_history_lock:
-        cache = state.grid_history_cache
-        cached = cache.get(key)
-        if cached and monotonic() < cached[0]:
-            return cached[1]
-        readings = await run_in_threadpool(_silver, state.repository, scope, target)
-        if len(cache) >= 12:
-            cache.pop(next(iter(cache)))
-        cache[key] = monotonic() + 60, readings
-        return readings
+    if hours not in {1, 3, 6}:
+        raise ValueError("Historical weather interval must span 1, 3 or 6 hours")
+
+    def load_context():
+        context = repository.basin_scope(scope, release) if release else repository.basin_scope(scope)
+        return context, weather_snapshot(repository.trino)
+
+    key = (scope, release.snapshot("silver.dim_basin") if release else None)
+    context, snapshot = await _cache(state, "grid_history_contexts", size=12, ttl=5).read(key, load_context)
+    key = (scope, context["basin_version"], snapshot, target, hours, products, observed_only)
+    readings = await _cache(state, "grid_history_reads", size=12, ttl=60).read(
+        key, _read_silver, repository.trino, context, snapshot, target, hours, products, observed_only,
+    )
+    return readings, snapshot
+
+
+async def _historical_readings(state, scope, target):
+    readings, _ = await _historical_interval(state.repository, state, scope, target)
+    return readings
 
 
 @router.get("/history")
@@ -223,6 +286,13 @@ def _sse(name, payload):
     return f"event: {name}\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n"
 
 
+async def _latest_operational_release(state, scope):
+    key = (scope, "operational", "CURRENT")
+    return await _cache(state, "grid_release_reads", size=16, ttl=5).read(
+        key, state.repository.latest, *key,
+    )
+
+
 async def _watch(request, scope):
     seen = None
     trial_revision = None
@@ -256,7 +326,7 @@ async def _watch(request, scope):
         if now - checked_release >= 5:
             checked_release = now
             try:
-                release = await run_in_threadpool(request.app.state.repository.latest, scope, "operational", "CURRENT")
+                release = await _latest_operational_release(request.app.state, scope)
             except (ServingUnavailable, ValueError):
                 release = None
             if release and release.release_id != release_id:

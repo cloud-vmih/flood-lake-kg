@@ -6,8 +6,6 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
-import pandas as pd
-
 from flashflood_data.catalog.models import AssetKind, AssetRecord, AssetStatus, RunRecord
 from flashflood_data.core.paths import ProjectPaths
 
@@ -74,6 +72,8 @@ class AssetCatalog:
 
     @staticmethod
     def _read_rows(path: Path) -> list[dict[str, object]]:
+        import pandas as pd
+
         return pd.read_parquet(path, engine="pyarrow").to_dict(orient="records")
 
     def _rebase_record(self, record: AssetRecord) -> AssetRecord:
@@ -95,6 +95,8 @@ class AssetCatalog:
 
     @staticmethod
     def _write_rows(path: Path, rows: list[dict[str, object]], columns: Sequence[str]) -> None:
+        import pandas as pd
+
         # Storage loads Iceberg contracts that use the catalog models.
         from flashflood_data.storage.atomic import atomic_target
 

@@ -4,8 +4,9 @@
 
 [Phóng to sơ đồ](assets/flood-news-flow.svg) · [Bản PNG để chèn vào báo cáo](assets/flood-news-flow.png)
 
-**Mỗi lần duyệt áp dụng cho một đoạn trích.** Ví dụ, ba báo cùng đưa tin về một trận lũ
-có thể tạo ba bằng chứng cho cùng một hồ sơ. Bấm duyệt sẽ lưu quyết định.
+Hàng đợi gộp các đoạn trùng nguyên văn trong cùng phiên bản bài. Mỗi mục lưu một quyết
+định gắn với đoạn bằng chứng đại diện. Ba báo cùng đưa tin về một trận lũ có thể tạo
+ba bằng chứng cho cùng một hồ sơ.
 Sau khi duyệt xong một nhóm, bấm **Công bố các quyết định đã duyệt** để yêu cầu Airflow cập nhật Silver.
 KG và Replay có lịch kiểm tra riêng, xem [mục 4](#4-kg-và-historical-replay).
 
@@ -29,6 +30,12 @@ docker compose up airflow-init
 docker compose --profile query build dashboard-api dashboard-web
 docker compose --profile query up -d --wait dashboard-api dashboard-web
 ```
+
+`make event-publish-up` chuẩn bị kho dữ liệu, Trino, Spark, Airflow API và DAG processor
+cho công bố sự kiện. `make event-publish-status` hiển thị các dịch vụ và heartbeat
+của Scheduler. Scheduler dùng chung với các pipeline khác. Nếu Scheduler đang tắt,
+khởi động bằng `make core-up` khi đến lúc cho các DAG đã bật chạy lại. Lượt công bố
+đã xếp hàng được Scheduler tự nhận theo mã lượt chạy đã gửi.
 
 ## 2. Thu thập và nạp
 
@@ -71,9 +78,23 @@ Số bài không đại diện cho số trận lũ. Khoảng trống tin báo l�
 
 ## 3. Duyệt từng đoạn trích
 
+Hàng đợi gom các đoạn theo phiên bản bài và mở ở bộ lọc **Dễ duyệt · xử lý trước**.
+
+- **Dễ duyệt** gồm các bài có ít nhất một đoạn mô tả lũ đã xảy ra, có xã theo địa giới 2025, ngày và loại lũ rõ, với số liệu không vướng cảnh báo cần xử lý. Bài có thể còn đoạn khác thiếu dữ kiện.
+- **Cần đối chiếu** gồm các bài chưa có đoạn dễ duyệt nhưng có ít nhất một đoạn đã xác định được hai trong ba trường xã, ngày và loại lũ.
+- **Thiếu nhiều dữ kiện** gồm các bài mà mỗi đoạn chờ đều thiếu ít nhất hai trong ba trường xã, ngày và loại lũ. Gợi ý từ các câu khác vẫn cần xác nhận.
+- **Tất cả** hiện ba nhóm theo thứ tự trên. Một bài nhiều đoạn có thể tiếp tục sang trang sau.
+
+Đối chiếu đoạn trích và các dữ kiện rồi đánh dấu những mục có ô chọn.
+Bấm **Duyệt … đoạn đã chọn** để xác nhận cả nhóm một lần. Ô chọn chỉ
+có khi xã, thời gian và dữ kiện đủ điều kiện duyệt nhanh. Muốn sửa dữ kiện,
+mở mục tương ứng và lưu riêng. Nếu chỉ lưu được một phần, làm mới hàng đợi
+để kiểm tra các mục còn lại rồi thử tiếp.
+
 1. Mở liên kết gốc và kiểm tra nội dung xung quanh đoạn trích. Một bài có thể nói đến nhiều nơi hoặc nhiều thời điểm.
 2. Kiểm tra loại lũ, xã và thời điểm xảy ra theo giờ Việt Nam. Ngày đăng bài có thể khác ngày xảy ra lũ.
    - Hệ thống đối chiếu địa danh với danh mục xã, phường Sơn La 2025. Khi nhận ra một xã duy nhất, biểu mẫu sẽ điền sẵn và ghi rõ gợi ý lấy từ đoạn trích hay toàn bài. Nếu có nhiều xã, hãy kiểm tra địa bàn của từng bằng chứng trước khi chọn. Với sự kiện trước 01/07/2025, đối chiếu lại địa giới hiện nay.
+   - Nếu đoạn tin chưa có ngày, mở **Ngày gợi ý từ bài báo** để đọc các câu nguồn và dùng mốc phù hợp. Biểu mẫu chỉ điền sẵn khi có một mốc duy nhất cùng xã và đoạn đang duyệt không nêu mốc riêng. Ngày, khoảng ngày và số liệu vẫn có thể sửa trước khi xác nhận.
    - **Chỉ biết ngày** → chọn một ngày. Hệ thống lưu khoảng từ 00:00 ngày đó đến trước 00:00 hôm sau, với độ chính xác `day`. Đây là phạm vi của thông tin trong nguồn, không khẳng định lũ kéo dài 24 giờ.
    - **Biết giờ bắt đầu** → nhập mốc bắt đầu và để trống giờ kết thúc nếu chưa biết. Silver lưu `end_time = null` và chỉ dùng mốc đã biết để ghép bằng chứng. Ví dụ mốc 02:00 khớp khoảng 02:00–04:00, còn mốc 04:00 nằm ngoài khoảng. Replay tự động chờ hồ sơ có đủ hai mốc.
 3. Chỉ nhập tọa độ khi có căn cứ. Tọa độ phải thuộc xã đã chọn. Xã hoặc điểm chỉ dùng đối chiếu vị trí. Chưa xác minh được diện tích ngập thì giữ trống. Ghi thiệt hại bằng VND và để trống các số liệu chưa biết.
@@ -82,10 +103,13 @@ Số bài không đại diện cho số trận lũ. Khoảng trống tin báo l�
 6. Bấm **Công bố các quyết định đã duyệt** một lần. Dashboard gửi cả quyết định duyệt và loại vào một lượt `flood_news_collection` với `review_only=true`. Nếu chưa cần cập nhật ngay, có thể đợi lịch 07:00.
 7. Khi Silver xử lý xong, bấm **← Sự kiện lịch sử** để tải lại danh mục. Việc hợp nhất có thể bổ sung bằng chứng cho hồ sơ cũ hoặc tạo hồ sơ mới.
 
-Trong lúc chờ hoặc chạy, giao diện kiểm tra trạng thái mỗi 15 giây. Nếu mất kết nối,
-bấm **Kiểm tra lại**. Nếu DAG đang pause, bật lại DAG trong Airflow.
-Nếu lượt công bố báo lỗi, xem log rồi chọn **Thử công bố lại**.
-Gửi lại cùng nhóm qua dashboard sẽ dùng lại lượt đã tạo trừ khi bạn chủ động thử lại sau lỗi.
+Trước khi gửi, kiểm tra DAG `flood_news_collection`, heartbeat Scheduler và Spark trên Dashboard.
+DAG tạm dừng thì bật lại trong Airflow. Khi Scheduler tắt, lô có thể xếp hàng và giữ nguyên
+mã lượt chạy. Nếu Scheduler đang hoạt động và Spark báo chưa sẵn sàng, chạy `make event-publish-up`
+rồi bấm **Kiểm tra lại**. Trong lúc chờ hoặc chạy, giao diện đọc lại trạng thái mỗi 15 giây.
+Mã lượt chạy, thời điểm vào hàng đợi, thời gian chờ và bước đang chạy, chờ thử lại hoặc lỗi
+giúp tra đúng log trên Airflow. Nếu lượt thất bại, xem log rồi chọn **Thử công bố lại** cho lô đó.
+Gửi lại cùng lô sẽ dùng lại lượt hiện có. Một lần thử lại sau lỗi mới tạo mã lượt tiếp theo.
 
 API lưu một JSON cho mỗi quyết định tại
 `${LAKEHOUSE_DATA_ROOT:-./dataset/lakehouse}/staging/flood-reviews/`.
@@ -101,6 +125,9 @@ Bản mới của tin cần duyệt lại. Quyết định đã áp dụng nằm
 `silver.flood_event_mention.raw_facts_json.review`. Các đoạn bị loại vẫn giữ
 dấu vết, chỉ đoạn được chấp nhận mới đi vào bước hợp nhất. Hồ sơ cũ đã công bố
 không tự bị thu hồi khi một bài mới không còn nhắc đến sự kiện.
+**Quyết định gần đây** hiển thị từng đoạn cùng xã, thời gian và người duyệt.
+Mục đã duyệt hiện **Đã công bố** khi chính quyết định đó có liên kết bằng chứng
+đến hồ sơ trong snapshot Silver đã audit. Liên kết hồ sơ xuất hiện cùng phiên bản.
 
 ## 4. KG và Historical Replay
 

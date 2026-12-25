@@ -2,7 +2,7 @@ import { PriorityTrend, usePriorityTrend } from "./features/replay/PriorityTrend
 import { LiveTrialSummary } from "./features/basins/LiveThresholdTrial";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
-import { get, type RunMode } from "./api/client";
+import { get, type BasinGeometry, type RunMode } from "./api/client";
 import { BasinPanel, useBasinDetail } from "./features/basins/BasinPanel";
 import { ImpactExplorer, ImpactMapControl, ImpactMapSummary, useExplanation } from "./features/basins/ImpactExplorer";
 import { useImpactMap } from "./features/basins/impactNetwork";
@@ -20,19 +20,23 @@ import { OperationsPanel } from "./features/routing/OperationsPanel";
 import { RoutingPanel } from "./features/routing/RoutingPanel";
 import { useRouting } from "./features/routing/useRouting";
 import { useCandidatePoints } from "./features/routing/candidatePoints";
+import { DataOps } from "./features/dataops/DataOps";
 import { PointForecast } from "./features/tomorrow/PointForecast";
 import { usePublishedView } from "./state/context";
-import { useIdentity, type Audience, type DashboardIdentity } from "./state/identity";
+import { useIdentity, type DashboardIdentity } from "./state/identity";
 import { readDashboardTheme, saveDashboardTheme, type DashboardTheme } from "./state/theme";
+import { useDashboardNavigation } from "./state/useDashboardNavigation";
 
 import {
   Activity,
   ArrowLeft,
   BookOpen,
   CalendarClock,
+  ChartNoAxesCombined,
   CircleAlert,
   CircleHelp,
   CloudRain,
+  Database,
   Expand,
   History,
   FlaskConical,
@@ -53,9 +57,9 @@ import {
   Waves,
   X,
 } from "lucide-react";
-import { MapThemes, ThemeLegend, ThemeCaption, AssetFilters, themes } from "./features/basins/MapThemes";
+import { MapThemes, ThemeLegend, ThemeCaption, AssetFilters, RainScale, themes } from "./features/basins/MapThemes";
 import { sourceNames, useFacilities, useRainMap, useThematicMap, useTrialMap, valueLabel } from "./features/basins/mapData";
-import { nativeRainColors, nativeRainSources, nativeValueKinds, useNativeRain } from "./features/basins/nativeRain";
+import { nativeRainSources, nativeValueKinds, useNativeRain } from "./features/basins/nativeRain";
 import { RainControls, type RainMode } from "./features/basins/RainControls";
 import { MapTools } from "./features/basins/MapTools";
 import { LivePanel } from "./features/basins/LivePanel";
@@ -69,8 +73,9 @@ import { OfficerPanel } from "./features/basins/OfficerPanel";
 import { accessibilityMap, useOfficerRelease } from "./features/basins/useOfficerRelease";
 import { SonLa } from "./features/basins/SonLa";
 import { usePlaces, within, type ReferenceKey, type Focus } from "./features/basins/geography";
+import { filterBasinGeometry, useCommuneGroups } from "./features/basins/useCommuneGroups";
+import { MapDataOverlays, useOverlaySurfaces, type MapDataLayers } from "./features/basins/MapDataOverlays";
 
-const params = new URLSearchParams(window.location.search);
 const SimulationPanel = lazy(() => import("./features/basins/SimulationPanel"));
 const BasinMap = lazy(() => import("./features/basins/BasinMap"));
 const residentLayers = [
@@ -85,10 +90,6 @@ const audiences = [
 ] as const;
 
 const defaultScope = import.meta.env.VITE_DASHBOARD_SCOPE_ID || "basins-2c75c47118ca1bb22cf92dbd";
-const [page, recordId] = window.location.pathname.split("/").filter(Boolean);
-const initialMode: RunMode = params.get("mode") === "live" ||
-  ((page === "tra-cuu" || page === "dieu-phoi") && !params.has("mode") && !params.has("replay") && !params.has("release"))
-  ? "operational" : "retrospective";
 const timestamp = new Intl.DateTimeFormat("vi-VN", {
   timeZone: "Asia/Ho_Chi_Minh",
   year: "numeric",
@@ -130,13 +131,16 @@ export default function App() {
 }
 
 function Dashboard({ access }: { access: DashboardIdentity }) {
-  const requested: Audience = page === "tra-cuu" ? "resident"
-    : page === "dieu-phoi" || page === "routing" && params.get("workspace") === "officer" ? "officer" : "analyst";
-  const authorized = requested === "resident" || access.roles.includes(requested);
-  const firstAudience = authorized ? requested : "resident";
+  const {
+    page, params, requested, authorized, audience, setAudience, mode, changeRunMode,
+    panel, setPanel, workspace, setWorkspace, pinnedRelease, setPinnedRelease,
+    slot, setSlot, historyAt, setHistoryAt, selected, select, replayId, selectReplay,
+    eventId, setEventId, slotIndex, setSlotIndex,
+  } = useDashboardNavigation(access);
   const now = useCurrentMinute();
   const [capabilities, setCapabilities] = useState<{ enabled: boolean; gold_enabled: boolean }>();
   const canSimulate = access.local_preview || access.permissions.includes("simulation.run");
+  const canReadDataOps = access.local_preview || access.permissions.includes("dataops.read");
   const [simulate, setSimulate] = useState(canSimulate && params.get("mode") === "simulation");
   useEffect(() => {
     if (!canSimulate) return;
@@ -162,23 +166,11 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
     };
   }, [canSimulate]);
   const simulation = simulate && capabilities?.enabled === true;
-  const [mode, setMode] = useState<RunMode>(!authorized && !params.has("release") && !params.has("replay") ? "operational" : initialMode);
   const savedScenarioContext = page === "routing" && mode === "retrospective" && params.has("scenario")
     && authorized && requested !== "resident" && access.permissions.includes("scenario.write");
-  const [pinnedRelease, setPinnedRelease] = useState(params.get("release") || "");
-  const [slot, setSlot] = useState(params.get("target") || "");
-  const [selected, select] = useState(page === "basins" && /^\d+$/.test(recordId ?? "") ? recordId : "");
   const [selectedHours, setHours] = useState(3);
   const [trialOn, setTrialOn] = useState(params.get("threshold_demo") === "2025-07");
   const [trialHour, setTrialHour] = useState(20);
-  const [panel, setPanel] = useState<"basin" | "routing" | "impact" | "briefing" | "weather">(
-    page === "routing" ? "routing" : page === "impact" ? "impact" : page === "dieu-phoi" ? "briefing" : "basin",
-  );
-  const [workspace, setWorkspace] = useState<"overview" | "map" | "events" | "sonla" | "methods" | "resident">(
-    firstAudience === "resident" ? page === "events" || page === "sonla" ? page : "resident"
-      : page === "events" || page === "sonla" || page === "methods" ? page : page ? "map" : "overview",
-  );
-  const [audience, setAudience] = useState<Audience>(firstAudience);
   const deniedMessage = access.authenticated
     ? "Tài khoản của bạn chưa được cấp quyền cho góc nhìn này."
     : "Góc nhìn này cần tài khoản đã được cấp quyền.";
@@ -200,6 +192,7 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
   const [locationNotice, setLocationNotice] = useState("");
   const [selectedArea, setSelectedArea] = useState<{ basin: string; name: string }>();
   const [accessGroup, setAccessGroup] = useState("");
+  const [communeSelection, setCommuneSelection] = useState("");
   const resident = audience === "resident";
   const officer = audience === "officer";
   const residentRisk = resident && residentTab === "risk";
@@ -211,22 +204,16 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
   const hours = resident || officer || impactScreen ? 3 : selectedHours;
   const analytical = !simulate && (workspace === "map" || workspace === "overview" || workspace === "resident");
   const [metric, setMetric] = useState<Metric>("priority");
-  const [filter, setFilter] = useState<PriorityFilter>(page === "dieu-phoi" ? "PRIORITY_REVIEW" : "ALL");
+  const [filter, setFilter] = useState<PriorityFilter>("ALL");
   const [overlays, setOverlays] = useState<string[]>(["river", "facility", "road"]);
+  const [dataLayers, setDataLayers] = useState<MapDataLayers>({});
   const [product, setProduct] = useState<"CURRENT" | "PROJECTED">("CURRENT");
   const [horizon, setHorizon] = useState(1);
-  const [historyAt, setHistoryAt] = useState(() => {
-    const time = Date.parse(params.get("history") || "");
-    return Number.isFinite(time) && time <= Date.now()
-      ? new Date(Math.floor(time / 3600000) * 3600000).toISOString() : "";
-  });
   const liveHistoryAt = mode === "operational" ? historyAt : "";
 
   const [refresh, setRefresh] = useState(0);
-  const [replayId, setReplayId] = useState(page === "replay" ? (recordId ?? "") : params.get("replay") || "");
-  const [eventId, setEventId] = useState(page === "events" ? (recordId ?? "") : "");
-  const [slotIndex, setSlotIndex] = useState<number | null>(null);
   const [playReset, setPlayReset] = useState(0);
+  const [forecastOpen, setForecastOpen] = useState(false);
   const replay = useReplay(
     scope,
     replayId,
@@ -264,7 +251,7 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
     analytical &&
       !layer &&
       ((mode === "operational" && phase !== "loading") || Boolean(replayReference) ||
-        Boolean(replaySlot && rainMode !== "off")),
+        Boolean(replaySlot && rainMode !== "off") || Boolean(selected && !showRelease && !replay.loading)),
     refresh,
     publicRead,
   );
@@ -272,6 +259,8 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
     setRefresh((value) => value + 1), liveHistoryAt, publicRead,
   );
   const geometry = layer ?? base;
+  const version = view?.release.basin_version ?? base?.basin_version;
+  const referenceId = layer?.release_id ?? (mode === "retrospective" ? replayReference : "");
   const stale = view?.status === "STALE";
   const residentAssessmentReady = Boolean(layer) && phase === "ready" && !stale;
   const audienceGeometry = useMemo(() => {
@@ -284,7 +273,22 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
       })),
     };
   }, [geometry, residentAssessmentReady, resident, officer]);
-  const basinOptions = geometry?.features.map(({ properties }) => properties.basin_id) ?? live?.basin_ids ?? [];
+  const basinOptions = useMemo(() =>
+    geometry?.features.map(({ properties }) => properties.basin_id) ?? live?.basin_ids ?? [],
+  [geometry, live?.basin_ids]);
+  const communes = useCommuneGroups(scope, analytical ? version : undefined, referenceId, publicRead);
+  const unmapped = useMemo(() => {
+    if (!communes.data) return [];
+    const linked = new Set(communes.data.rows.flatMap(row => row.basin_ids));
+    return basinOptions.filter(id => !linked.has(id));
+  }, [basinOptions, communes.data]);
+  const communeIds = useMemo(() => {
+    if (!communes.data || !communeSelection) return undefined;
+    if (communeSelection === "unmapped") return new Set(unmapped);
+    const row = communes.data.rows.find(group => group.admin_id === communeSelection);
+    return row ? new Set(row.basin_ids) : undefined;
+  }, [communeSelection, communes.data, unmapped]);
+  const filteredBasinOptions = communeIds ? basinOptions.filter(id => communeIds.has(id)) : basinOptions;
   const basin = basinOptions.includes(selected) || (!geometry && timeline) ? selected : "";
   const basinProperties = geometry?.features.find((feature) => feature.properties.basin_id === basin)?.properties;
   const target = layer && { release_id: layer.release_id, target_time: layer.target_time,
@@ -333,36 +337,28 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
   const [showKg, setShowKg] = useState(true);
   const { map: kgNetwork, setKind: setKgKind } = useImpactMap(impactGeometry ?? geometry, explanation.network);
   const clock = liveHistoryAt || replaySlot?.slot_time || impactTarget?.target_time;
-  const counts = useMemo(() => {
-    const totals = { PRIORITY_REVIEW: 0, MONITOR: 0, NOT_FLAGGED: 0, UNKNOWN: 0 };
-    for (const feature of (impactGeometry ?? layer)?.features ?? []) totals[basinPriority(feature.properties)]++;
-    return totals;
-  }, [impactGeometry, layer]);
   function openReplay(id: string) {
-    setReplayId(id);
-    setMode("retrospective");
-    setSlotIndex(null);
+    selectReplay(id);
+    changeRunMode("retrospective");
     setWorkspace(resident ? "resident" : officer ? "map" : "overview");
     setResidentTab("risk");
     select("");
     setFocus({});
     setFilter("ALL");
+    setCommuneSelection("");
     setPanel(officer ? "briefing" : "basin");
   }
 
   function changeMode(next: RunMode) {
     setSimulate(false);
     if (next === mode) return;
+    setForecastOpen(false);
     setRainMode(current => current === "forecast" ? "observed" : current);
     setRainStep(0);
     setMapRainSource("rain");
     setCompareSource("");
-    if (mode === "retrospective" && view && !timeline) {
-      setPinnedRelease(view.release.release_id);
-      setSlot(view.layer.target_time);
-    }
-    if (next === "operational") { setSlotIndex(null); setHistoryAt(""); }
-    setMode(next);
+    changeRunMode(next, mode === "retrospective" && view && !timeline
+      ? { release_id: view.release.release_id, target_time: view.layer.target_time } : undefined);
   }
 
   function retry() {
@@ -444,14 +440,16 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
     ["impact", "Tác động", "Phơi nhiễm và KG", Network],
     ["routing", "Định tuyến", "So sánh tuyến", Route],
     ["events", "Sự kiện", "Sự kiện lịch sử", CalendarClock],
+    ["dataops", "DataOps", "DataOps", Database],
     ["sonla", "Sơn La", "Thông tin Sơn La", Layers],
     ["methods", "Phương pháp", "Phương pháp tính", BookOpen],
   ] as const;
   function navigate(key: (typeof nav)[number][0]) {
     if (key === "weather") { showWeather(); return; }
-    setWorkspace(key === "events" || key === "overview" || key === "sonla" || key === "methods" ? key : "map");
+    setWorkspace(key === "events" || key === "overview" || key === "sonla" || key === "methods" || key === "dataops" ? key : "map");
     setPanel(key === "routing" || key === "impact" ? key : "basin");
     fullScreen(false);
+    if (key !== "basin" && key !== "overview") setForecastOpen(false);
     if (key === "overview") {
       setFilter("ALL");
       setFocus({});
@@ -471,17 +469,21 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
     setPanel(next === "officer" ? "briefing" : "basin");
     setResidentTab("risk");
     setRainMode("off");
-    setFilter(next === "officer" ? "PRIORITY_REVIEW" : "ALL");
+    setFilter("ALL");
+    setForecastOpen(false);
+    setCommuneSelection("");
     fullScreen(false);
   }
   function showOfficer(next: "briefing" | "impact" | "routing") {
     setWorkspace("map");
     setPanel(next);
     setRainMode("off");
-    setFilter(next === "briefing" ? "PRIORITY_REVIEW" : "ALL");
+    setFilter("ALL");
+    setForecastOpen(false);
   }
   function choose(id: string, area?: string) {
     select(id);
+    if (id && communeIds && !communeIds.has(id)) setCommuneSelection("");
     if (resident) setSelectedArea(id && area ? { basin: id, name: area } : undefined);
     if (
       !resident && filter !== "ALL" &&
@@ -490,6 +492,13 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
     )
       setFilter("ALL");
     if (id && screen === "overview" && !full) navigate("basin");
+  }
+  function chooseCommune(id: string) {
+    setCommuneSelection(id);
+    const ids = id === "unmapped" ? unmapped : communes.data?.rows.find(row => row.admin_id === id)?.basin_ids;
+    if (ids && basin && !ids.includes(basin)) select("");
+    setFocus(ids ? { basinGroup: ids } : {});
+    setFilter("ALL");
   }
   function locateResident() {
     if (!navigator.geolocation || !geometry) {
@@ -519,6 +528,11 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
     ? new Date(Date.UTC(2025, 6, 25, 17 + trialHour)).toISOString() : "";
   const showTrial = analytical && !resident && !officer && isLive && !liveHistoryAt
     && panel === "basin" && trialOn && shownMetric === "priority";
+  const canOverlayData = analytical && !resident && !impactScreen && !routePanelOpen && !weatherScreen;
+  const activeDataLayers = canOverlayData && shownMetric === "priority" && !showTrial && Object.keys(dataLayers).length
+    ? dataLayers : undefined;
+  const overlaySurfaces = useOverlaySurfaces(activeDataLayers, officer ? audienceGeometry : geometry,
+    stale ? null : layer, scope, version, clock, rainHours, isLive, Boolean(!isLive || liveHistoryAt));
   const basinDetail = useBasinDetail(target, basin, analytical && ((screen === "basin" && !showTrial) || screen === "briefing" && !stale));
   const weatherLocation = useMemo(() => {
     if (!weatherScreen) return undefined;
@@ -537,12 +551,10 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
   const [facilitySearch, requestFacilitySearch] = useState(false);
   const [hidden, hide] = useState<string[]>([]);
   const [exactForecast, setExact] = useState(false);
-  const version = view?.release.basin_version ?? base?.basin_version;
   const trialMap = useTrialMap(geometry, version, scope, showTrial && analytical,
                               live?.assessmentRevision ?? "", demoTarget);
   const displayGeometry = showTrial ? trialMap.mapped : geometry;
   const trialSignals = trialMap.result?.signals?.[basin];
-  const referenceId = layer?.release_id ?? (!isLive ? replayReference : "");
   const inventory = useFacilities(
     scope,
     referenceId,
@@ -581,6 +593,10 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
   const rainTarget = !isLive ? clock : liveHistoryAt || (rainStep ? new Date(
     forecastEnd(now, forecastRain ? rainStep : -rainStep)).toISOString() : undefined);
   const canReadNative = !officer && !resident && (access.local_preview || access.permissions.includes("analysis.read"));
+  const forecastEntry = !isLive && !resident &&
+    (access.permissions.includes("analysis.read") || access.local_preview && !officer) &&
+    (screen === "overview" || screen === "basin" || screen === "briefing");
+  const forecastShown = forecastEntry && forecastOpen;
   const nativeActive = rainActive && canReadNative && Boolean(nativeSource) && Boolean(isLive || rainTarget);
   const nativeRain = useNativeRain(nativeActive, scope, nativeSource, rainTarget);
   const rain = useRainMap(geometry, version, scope, {
@@ -605,12 +621,24 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
   const mapFilter = !rainActive && !resident && !impactScreen && (showTrial || layer && (!officer || residentAssessmentReady))
     ? filter : "ALL";
   const activeFilter = officer ? priorities.find((level) => level === mapFilter) : undefined;
+  const mapGeometry = useMemo(() => filterBasinGeometry<BasinGeometry>(
+    impactGeometry ?? (activeDataLayers ? overlaySurfaces.mapGeometry : rainActive ? rain.mapped : resident || officer ? audienceGeometry
+      : showTrial ? trialMap.mapped : thematic.mapped), communeIds,
+  ), [impactGeometry, activeDataLayers, overlaySurfaces.mapGeometry, rainActive, rain.mapped,
+    resident, officer, audienceGeometry, showTrial, trialMap.mapped, thematic.mapped, communeIds]);
+  const counts = useMemo(() => {
+    const totals = { PRIORITY_REVIEW: 0, MONITOR: 0, NOT_FLAGGED: 0, UNKNOWN: 0 };
+    for (const feature of mapGeometry?.features ?? []) totals[basinPriority(feature.properties)]++;
+    return totals;
+  }, [mapGeometry]);
+  const mapTotal = mapGeometry?.features.length ?? 0;
   function chooseHorizon(n: number) {
     setExact(n !== 0);
     if (n) setHorizon(n);
   }
   function chooseMetric(key: Metric) {
     setMetric(key);
+    if (key !== "priority") setDataLayers({});
     setFilter("ALL");
   }
 
@@ -804,7 +832,7 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
         }}>
           <button className="collapse" aria-label={wide ? "Thu gọn menu" : "Mở rộng menu"}
             onClick={() => setWide(!wide)}><PanelLeft /></button>
-          {nav.map(([id, short, name, Icon]) => (
+          {nav.filter(([id]) => id !== "dataops" || canReadDataOps).map(([id, short, name, Icon]) => (
             <button
               key={id}
               title={name}
@@ -861,12 +889,24 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
             <p>Chọn địa danh hoặc lưu vực trên bản đồ để xem thời tiết và dự báo theo giờ.</p>
           </>}
         </div>}
-        {workspace === "events" ? (
+        {workspace === "dataops" && canReadDataOps && !resident && !officer ? (
+          <DataOps scope={scope} />
+        ) : workspace === "events" ? (
           <Events
             scope={scope}
             initial={eventId}
             localTime={localTime}
             onReplay={openReplay}
+            onBasin={id => {
+              if (resident) { setWorkspace("resident"); setResidentTab("risk"); }
+              else if (officer) showOfficer("briefing");
+              else navigate("basin");
+              setCommuneSelection("");
+              setRainMode("off");
+              chooseMetric("priority");
+              choose(id);
+              setFocus({ basin: id });
+            }}
             onChoose={setEventId}
             publicView={resident}
             publicRead={publicRead}
@@ -904,6 +944,8 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
               onFilter={(value) => {
                 if (!officer) navigate("overview");
                 else { setPanel("briefing"); setFocus({}); }
+                setRainMode("off");
+                setMetric("priority");
                 setFilter(value);
               }}
               published={showTrial ? Boolean(displayGeometry) : !!layer && (!officer || !stale)}
@@ -924,6 +966,7 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                   </label>}
                   {!impactScreen && !routePanelOpen && <RainControls mode={rainMode} setMode={(next) => {
                     setRainMode(next); setRainStep(0); setFilter("ALL");
+                    if (next !== "off") setDataLayers({});
                     if (next === "off") { chooseMetric("priority"); setTrialOn(false); }
                   }} showRisk={shownMetric === "priority"} live={isLive} history={!!liveHistoryAt} hours={rainHours} setHours={setRainHours}
                     step={rainStep} setStep={setRainStep} source={mapRainSource} setSource={setMapRainSource}
@@ -959,6 +1002,17 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                       </label>
                     </div>
                   </details>}
+                  {canOverlayData && <MapDataOverlays settings={dataLayers} state={overlaySurfaces}
+                    clock={clock} basin={basin} hours={hours} rainHours={rainHours} setRainHours={setRainHours} localTime={localTime}
+                    update={(key, strength) => {
+                      setRainMode("off"); setMetric("priority"); setTrialOn(false);
+                      setDataLayers(current => {
+                        const next = { ...current };
+                        if (strength !== undefined) next[key] = strength;
+                        else delete next[key];
+                        return next;
+                      });
+                    }} />}
                 </div>
                 {rainActive && canReadNative &&
                   <div className="basemap-controls native-rain-controls">
@@ -1031,7 +1085,13 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                   places={places}
                   geometry={geometry}
                   focus={setFocus}
-                  options={basinOptions}
+                  options={filteredBasinOptions}
+                  searchOptions={basinOptions}
+                  communes={version && !routePanelOpen && !impactScreen ? {
+                    groups: communes.data?.rows, value: communeIds ? communeSelection : "",
+                    select: chooseCommune, loading: communes.loading, snapshot: communes.data?.admin_snapshot_id,
+                    pinned: communes.data?.admin_is_release_pinned, unmapped: unmapped.length > 0,
+                  } : undefined}
                   selected={basin}
                   select={choose}
                   metric={shownMetric}
@@ -1066,9 +1126,11 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                 <div className="map-stage">
                   <Suspense fallback={<div className="map-canvas" />}>
                     <BasinMap
-                      layer={impactGeometry ?? (rainActive ? rain.mapped : resident || officer ? audienceGeometry : showTrial ? trialMap.mapped : thematic.mapped)}
+                      layer={mapGeometry}
                       facilities={visibleAssets}
                       nativeRain={nativeRain?.data}
+                      rainHours={rainHours}
+                      dataLayers={activeDataLayers}
                       version={version}
                       selected={basin}
                       onSelect={choose}
@@ -1123,8 +1185,7 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                       <small>{localTime(nativeRain.data.window_start)} – {localTime(nativeRain.data.window_end)}
                         {" · "}{nativeRain.data.cells_valid}/{nativeRain.data.cells_total} ô có dữ liệu
                         {" · "}{nativeValueKinds[nativeRain.data.value_kind] ?? nativeRain.data.value_kind} ({nativeRain.data.unit})</small>
-                      <div className="native-rain-legend" aria-label="Thang màu lượng mưa">{nativeRain.data.thresholds.map((value, index) =>
-                        <span key={value}><i style={{ background: nativeRainColors[index] }} />{value}</span>)}</div>
+                      <RainScale stops={nativeRain.data.thresholds} unit={nativeRain.data.unit} missingColor={null} />
                       <small>Snapshot Bronze {nativeRain.data.bronze_snapshot_id} · DQ {nativeRain.data.quality_status}</small>
                     </> : rainActive ? <><strong className="rain-caption-title">Mưa trung bình theo lưu vực</strong>{!isLive && !rainTarget
                       ? <small>Chọn một mốc phát lại để xem mưa lịch sử</small>
@@ -1152,8 +1213,10 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                         localTime={localTime}
                         now={now}
                       />
+                    ) : layer?.assessment_window_status === "MISSING" ? (
+                      <>Chưa có đánh giá {hours} giờ trong bản công bố này</>
                     ) : layer ? (
-                      layer.features.length +
+                      mapTotal +
                       " lưu vực · " +
                       (view?.release.product_view === "PROJECTED" ? "Dự báo" : "Đánh giá") +
                       " " + hours + " giờ"
@@ -1162,8 +1225,9 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                     ) : (
                       "Phạm vi Sơn La"
                     )}
-                    {officer && activeFilter && <small>
-                      Đang hiển thị {counts[activeFilter]}/{layer?.features.length} lưu vực · {levels[activeFilter].label}
+                    {officer && layer && <small>
+                      Đang hiển thị {activeFilter ? counts[activeFilter] : mapTotal}/{mapTotal} lưu vực
+                      {activeFilter && " · " + levels[activeFilter].label}
                     </small>}
                   </div>
                   {showTrial && trialMap.message && (
@@ -1228,7 +1292,7 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                     })
                   ) : shownMetric !== "priority" ? (
                     <>
-                      <ThemeLegend state={mapState} metric={shownMetric} selected={basin} />
+                      {!nativeRain?.data && <ThemeLegend state={mapState} metric={shownMetric} selected={basin} rainHours={rainHours} />}
                       {shownMetric === "elevation" && terrainPriority && layer && (
                         (["PRIORITY_REVIEW", "MONITOR"] as const).map(level =>
                           <span key={level}><i style={{ background: levels[level].color }} />{levels[level].label}</span>)
@@ -1236,8 +1300,10 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                     </>
                   ) : impactGeometry || layer && (!(resident || officer) || residentAssessmentReady) ? (
                     <>
-                      {officer && activeFilter && <span className="legend-scope">Thống kê toàn tỉnh</span>}
-                      {priorities.map((level) => (
+                      {officer && activeFilter && <span className="legend-scope">
+                        {communeIds ? "Thống kê theo xã/phường" : "Thống kê toàn tỉnh"}
+                      </span>}
+                      {priorities.filter(level => !officer || !activeFilter || activeFilter === level).map((level) => (
                         <span key={level}>
                           <i style={{ background: levels[level].color }} />
                           {resident ? residentPriorityLabels[level] : levels[level].label} <b>{counts[level]}</b>
@@ -1256,7 +1322,8 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                   )}
                 </div>
               </section>
-              {!residentRisk && <div className="workspace-sidebar" key={screen === "briefing" ? screen : screen + basin}>
+              {!residentRisk && <div className="workspace-sidebar"
+                key={forecastShown ? "replay-forecast" : screen === "briefing" ? screen : screen + basin}>
                 {weatherScreen ? <ResidentWeather
                   point={weatherLocation?.point} name={weatherLocation?.name}
                   assessment={residentAssessmentReady ? basinProperties : undefined}
@@ -1267,6 +1334,22 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                 ) : (routePanelOpen || panel === "impact") && isLive && trialOn && target && (
                   <p className="workspace-reference">Bản công bố Gold · {localTime(target.target_time)} UTC+7</p>
                 )}
+                {forecastEntry && <div className="replay-forecast-entry">
+                  <button type="button" aria-expanded={forecastShown} onClick={() => setForecastOpen(open => !open)}>
+                    <ChartNoAxesCombined size={17} />{forecastShown ? "Ẩn dự phóng lịch sử" : "Mở dự phóng lịch sử"}
+                  </button>
+                  {forecastShown && !timeline && <p role="status">
+                    {replay.loading ? "Đang tải phiên hồi cứu…" : "Chọn một phiên hồi cứu có timeline để xem dự phóng."}
+                  </p>}
+                  {forecastShown && timeline && !basin && <p role="status">
+                    Chọn lưu vực trong danh sách hoặc trên bản đồ để xem dự phóng.
+                  </p>}
+                </div>}
+                {forecastShown && timeline && basin && <ReplaySeries
+                  runId={timeline.run.replay_run_id} basin={basin} hours={hours} selected={index} localTime={localTime}
+                  canForecast initialForecast onGraph={() => officer ? showOfficer("impact") : navigate("impact")}
+                  onSelect={(next) => { setSlotIndex(next); setPlayReset((value) => value + 1); }}
+                />}
                 {timeline && screen === "overview" && (
                   <details className="overview-panel">
                     <summary>Biến động mức ưu tiên</summary>
@@ -1309,7 +1392,9 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                   scope={scope} openEvent={id => { setEventId(id); setWorkspace("events"); }}
                   layer={phase === "ready" && !stale ? layer ?? undefined : undefined} places={places}
                   basin={basin} impact={basinDetail.detail?.impact} loadingImpact={basinDetail.loading}
-                  impactError={basinDetail.error} localTime={localTime} filter={filter} onFilter={setFilter}
+                  impactError={basinDetail.error} localTime={localTime} filter={filter}
+                  onFilter={value => { setRainMode("off"); setMetric("priority"); setFilter(value); }}
+                  communeBasins={communeIds}
                   report={officerReport} canExport={access.local_preview || access.permissions.includes("briefing.export")}
                   accessGroup={accessGroup} setAccessGroup={group => { setAccessGroup(group); setRainMode("off"); }}
                   previousLevels={trends?.slots?.[index]?.previous_levels}
@@ -1317,7 +1402,7 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                   openImpact={() => { setShowKg(true); showOfficer("impact"); }} route={() => showOfficer("routing")}
                 /> : (screen === "overview" || (screen === "basin" && !basin)) && displayGeometry && (showTrial || layer) ? (
                   <Overview
-                    geometry={displayGeometry}
+                    geometry={filterBasinGeometry(displayGeometry, communeIds)}
                     places={places}
                     filter={filter}
                     hours={showTrial ? 3 : hours}
@@ -1406,13 +1491,15 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                       properties={basinProperties}
                       details={basinDetail}
                     />}
-                    {timeline && basin && (
+                    {timeline && basin && !forecastShown && !resident && (
                       <ReplaySeries
                         runId={timeline.run.replay_run_id}
                         basin={basin}
                         hours={hours}
                         selected={index}
                         localTime={localTime}
+                        canForecast={forecastEntry}
+                        onGraph={() => navigate("impact")}
                         onSelect={(next) => {
                           setSlotIndex(next);
                           setPlayReset((v) => v + 1);
@@ -1431,16 +1518,13 @@ function Dashboard({ access }: { access: DashboardIdentity }) {
                 runs={replay.runs}
                 index={index}
                 onIndex={setSlotIndex}
-                onRun={(id) => {
-                  setReplayId(id);
-                  setSlotIndex(null);
-                }}
+                onRun={selectReplay}
                 loading={phase === "loading" || basinDetail.loading}
                 localTime={localTime}
                 playReset={playReset}
               />
             )}
-            {residentRisk && !full && basinOptions.length > 0 && <BasinList ids={basinOptions}
+            {residentRisk && !full && basinOptions.length > 0 && <BasinList ids={filteredBasinOptions}
               layer={publicLayer} selected={basin} choose={id => {
                 choose(id);
                 setFocus({ basin: id });

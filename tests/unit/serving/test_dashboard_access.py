@@ -42,6 +42,7 @@ def test_server_checks_role_area_and_revocation_even_for_direct_calls(tmp_path, 
         assert client.get("/api/v1/me").json()["roles"] == ["officer"]
         assert client.post("/api/v1/routing/release-compare").status_code == 403
         assert client.get("/api/v1/replays/run/basins/1").status_code == 403
+        assert client.get("/api/v1/replays/run/basins/1/forecast").status_code == 403
         assert client.get("/api/v1/flood-reviews").status_code == 403
         grants.pop("command")
         grant_path.write_text(json.dumps(grants))
@@ -128,24 +129,25 @@ def test_replay_uses_silver_for_an_unpublished_window_but_preserves_gold_zero(mo
                               target=lambda _: end)
     repository = Mock()
     repository.get.return_value = release
-    row = {"basin_id": "a", "rainfall_mm": None}
-    repository.basin_map.return_value = [{"properties": row}]
+    repository.basin_rainfall.return_value = []
     request = SimpleNamespace(app=SimpleNamespace(state=object()))
     series = {"status": "SILVER", "basin_version": "v", "model_run_time": None,
               "windows": [{"window_start": start.isoformat(), "window_end": end.isoformat(),
                            "value_mm": 8, "coverage": 1}]}
-    readings = AsyncMock(return_value={
-        "a": {"era5_rain": series},
-        "b": {"gsmap_standard": {**series, "basin_version": "wrong"}},
-    })
-    monkeypatch.setattr("flashflood_data.serving.rain._historical_readings", readings)
+    readings = AsyncMock(return_value=({"a": {"era5_rain": series}, "b": {}}, 51))
+    monkeypatch.setattr("flashflood_data.serving.rain._historical_interval", readings, raising=False)
 
     args = (request, Response(), repository, SCOPE)
     result = asyncio.run(rain_map(*args, target_time=end, window_hours=1, release_id="history"))
     assert result["source"] == "era5_rain" and result["values"] == {"a": 8}
-    readings.assert_awaited_once_with(request.app.state, SCOPE, end)
+    assert result["silver_snapshot_id"] == "51"
+    assert result["quality"] == "PARTIAL"
+    readings.assert_awaited_once_with(
+        repository, request.app.state, SCOPE, end, hours=1, release=release,
+        products=("gsmap_standard", "era5_rain"), observed_only=True,
+    )
 
-    row["rainfall_mm"] = 0
+    repository.basin_rainfall.return_value = [{"basin_id": "a", "rainfall_mm": 0}]
     result = asyncio.run(rain_map(*args, target_time=end, window_hours=1, release_id="history"))
     assert result["source"] == "published_assessment" and result["values"] == {"a": 0}
     readings.assert_awaited_once()

@@ -2,20 +2,31 @@
 
 import argparse
 import json
+import subprocess
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 from pyarrow import fs
 
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.live.grid_cache import SOURCES, latest_key
+from flashflood_data.live.grid_receipts import SOURCES as GRID_PRODUCTS
 from flashflood_data.live.grid_receipts import TOPIC
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
-from flashflood_data.serving.trino import TrinoReader
+from flashflood_data.serving.trino import TrinoReader, TrinoTableMissing, sql_text
 from flashflood_data.storage.object_store import PyArrowS3ObjectStore
+from tools.smoke.stack_operations import (
+    airflow_import_status,
+    component,
+    compose_report,
+    graph_readiness,
+    record_history,
+    write_conflict_status,
+)
 
 
 def timestamp(value):
@@ -216,6 +227,133 @@ def inspect_grid_cache(cache, scope_id, now):
     return rows
 
 
+def _probe(function, failure_code):
+    try:
+        return function()
+    except TrinoTableMissing:
+        return component("NO_DATA", "table_not_published")
+    except (OSError, ValueError, RuntimeError, httpx.HTTPError, subprocess.SubprocessError):
+        return component("UNKNOWN", failure_code)
+
+
+def _progress(reader, sources, now):
+    products = [GRID_PRODUCTS[source] for source in sources if source in GRID_PRODUCTS]
+    if not products:
+        return component("DISABLED", "grid_sources_disabled")
+    requested = ", ".join(
+        "(" + sql_text(source) + ", " + sql_text(product) + ")" for source, product in products
+    )
+    cutoff = int((now - timedelta(hours=48)).timestamp())
+    target = int(now.timestamp())
+    rows = reader.query(f"""
+        SELECT source_id, source_product,
+               max(to_unixtime(window_end)) latest_valid_time_epoch,
+               max(to_unixtime(available_at)) latest_available_at_epoch
+        FROM lakehouse.silver.basin_weather_value
+        WHERE (source_id, source_product) IN ({requested})
+          AND valid_time >= from_unixtime({cutoff}) AND available_at <= from_unixtime({target})
+          AND value IS NOT NULL AND is_finite(value)
+        GROUP BY 1, 2
+    """, max_rows=len(products))
+    latest = {(row["source_id"], row["source_product"]): row for row in rows}
+    statuses = []
+    for source, product in products:
+        row = latest.get((source, product))
+        statuses.append({
+            "source_id": source, "product": product,
+            **(component("NO_DATA", "valid_silver_values_missing") if row is None else component(
+                "OK", "silver_values_present",
+                latest_valid_time_epoch=row["latest_valid_time_epoch"],
+                data_availability_age_seconds=round(target - row["latest_available_at_epoch"]),
+            )),
+        })
+    missing = len(products) - len(latest)
+    status = "NO_DATA" if not latest else "DEGRADED" if missing else "OK"
+    return component(status, "source_progress_measured", sources=statuses)
+
+
+def _latest_successes(reader):
+    rows = reader.query("""
+        SELECT job_name, max(to_unixtime(finished_at)) AS latest_success_epoch
+        FROM lakehouse.meta.pipeline_runs
+        WHERE status IN ('succeeded', 'succeeded_with_warning')
+          AND finished_at >= current_timestamp - INTERVAL '7' DAY
+        GROUP BY 1 ORDER BY 1 LIMIT 256
+    """, max_rows=256)
+    return component("OK", "runs_measured", jobs=rows)
+
+
+def _operational_gold(reader, enabled, now):
+    if not enabled:
+        return component("DISABLED", "live_gold_disabled")
+    reference = json.loads(
+        Path("config/pipelines/gold/live_pdir_gfs_trial.json").read_text(encoding="utf-8")
+    )
+    if now.astimezone(ZoneInfo("Asia/Ho_Chi_Minh")).month not in reference["months"]:
+        return component("OUT_OF_SEASON", "no_threshold_for_month")
+    rows = reader.query("""
+        SELECT to_unixtime(max(freshness_deadline)) AS fresh_until_epoch
+        FROM lakehouse.meta.risk_release_manifest
+        WHERE status='PUBLISHED' AND run_mode='operational' AND product_view='CURRENT'
+          AND simulation_id IS NULL
+    """, max_rows=1)
+    expiry = rows[0]["fresh_until_epoch"] if rows else None
+    if expiry is None:
+        return component("NO_DATA", "operational_release_missing")
+    return component(
+        "OK" if expiry > now.timestamp() else "DEGRADED",
+        "operational_release_current" if expiry > now.timestamp() else "operational_release_stale",
+        fresh_until_epoch=expiry,
+    )
+
+
+def operations_report(args, now):
+    try:
+        states, sources, live_gold = compose_report()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        states = {"docker_compose": component("UNKNOWN", "compose_unavailable")}
+        sources, live_gold = (), None
+    report = {"checked_at": now.isoformat(), "components": states}
+
+    def running(service):
+        info = states.get(service, {})
+        return info.get("reason_code") in {"container_running", "container_unhealthy", "container_starting"}
+
+    if running("airflow-dag-processor"):
+        states["dag_imports"] = _probe(airflow_import_status, "import_status_unavailable")
+    if running("neo4j") and running("dashboard-api"):
+        states["knowledge_graph"] = _probe(graph_readiness, "graph_check_unavailable")
+    writers = [name for name in ("airflow-scheduler", "grid-weather-archive", "gold-impact-worker") if running(name)]
+    states["iceberg_writes"] = _probe(lambda: write_conflict_status(writers), "write_logs_unavailable")
+    with httpx.Client(base_url=args.trino_url, headers={"X-Trino-User": "pipeline-health-review"}) as client:
+        reader = TrinoReader(client, query_timeout=8)
+        if running("trino"):
+            states["weather_silver"] = _probe(lambda: _progress(reader, sources, now), "silver_read_unavailable")
+            states["meta_pipeline_runs"] = _probe(lambda: _latest_successes(reader), "meta_read_unavailable")
+        states["gold_operational"] = (
+            _probe(lambda: _operational_gold(reader, live_gold, now), "gold_read_unavailable")
+            if running("trino") or live_gold is False else component("UNKNOWN", "trino_unavailable")
+        )
+    if args.kafka_bootstrap and running("kafka") and sources:
+        from kafka.errors import KafkaError
+
+        try:
+            report["kafka"] = inspect_kafka(
+                args.kafka_bootstrap, args.kafka_topic,
+                args.kafka_group or ("live-grid-basin-v1", "live-grid-archive-v1"),
+            )
+        except (KafkaError, OSError, ValueError):
+            states["kafka_lag"] = component("UNKNOWN", "consumer_offsets_unavailable")
+        else:
+            bad = any(row["status"] != "measured" for row in report["kafka"])
+            states["kafka_lag"] = component(
+                "DEGRADED" if bad else "OK", "offsets_incomplete" if bad else "offsets_measured",
+            )
+    if args.history is not None:
+        report["alerts"] = record_history(report, args.history)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trino-url", default="http://127.0.0.1:8083")
@@ -226,10 +364,15 @@ def main():
     parser.add_argument("--kafka-group", action="append", help="Repeat to inspect several consumer groups")
     parser.add_argument("--redis-url", help="Read grid cache age and TTL without refreshing it")
     parser.add_argument("--scope-id", help="Dashboard basin scope for the Redis measurement")
+    parser.add_argument("--operations", action="store_true", help="Read current Compose, Airflow and lakehouse status")
+    parser.add_argument("--history", type=Path, help="Keep the latest 20 operations reports and flag sustained faults")
     args = parser.parse_args()
     if args.redis_url and not args.scope_id:
         parser.error("--scope-id is required with --redis-url")
     now = args.at or datetime.now(UTC)
+    if args.operations:
+        print(json.dumps(operations_report(args, now), indent=2, sort_keys=True))
+        return
     with httpx.Client(base_url=args.trino_url, headers={"X-Trino-User": "pipeline-health-review"}) as client:
         report = inspect(TrinoReader(client, query_timeout=55), now)
     profiles = []

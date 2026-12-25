@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -107,9 +108,12 @@ def test_native_raster_enforces_role_and_serves_transparent_missing_cells(operat
     trino.query.side_effect = [
         [{"bronze_pin": 10, "grid_pin": 20}],
         [{"slice_id": "rain-1", "source_id": "pdir_now", "source_product": "pdir_now_hourly",
-          "source_grid_version": "grid-v1", "unit": "mm", "cell_indices": [1, 2], "values": [5, None]}],
+          "source_grid_version": "grid-v1", "unit": "m", "cell_indices": [1, 2, 3, 4],
+          "values": [0.00015, None, 0, 0.024]}],
         [{"cell_index": 1, "bbox_wgs84": [103, 21, 104, 22]},
-         {"cell_index": 2, "bbox_wgs84": [104, 21, 105, 22]}],
+         {"cell_index": 2, "bbox_wgs84": [104, 21, 105, 22]},
+         {"cell_index": 3, "bbox_wgs84": [105, 21, 106, 22]},
+         {"cell_index": 4, "bbox_wgs84": [106, 21, 107, 22]}],
     ]
     url = "/api/v1/analysis/raster/frame"
     params = {"scope_id": SCOPE, "source": "pdir_now", "window_end": "2025-07-26T20:00:00Z"}
@@ -118,7 +122,11 @@ def test_native_raster_enforces_role_and_serves_transparent_missing_cells(operat
     assert client.get(url, params=params).status_code == 403
     client.cookies.set(COOKIE, "a" * 43)
     frame = client.get(url, params=params).json()
-    assert (frame["cells_valid"], frame["cells_total"]) == (1, 2)
+    assert (frame["cells_valid"], frame["cells_total"], frame["unit"]) == (3, 4, "mm")
+    assert frame["thresholds"][2:5] == [0.1, 0.5, 1]
+    for lon, value in [(103.5, 0.15), (104.5, None), (105.5, 0), (106.5, 24)]:
+        sample = client.get(frame["sample_url"], params={"lon": lon, "lat": 21.5}).json()
+        assert sample == {"value": value, "unit": "mm"}
     tile_path = frame["tile_url"].format(z=0, x=0, y=0)
     tile = client.get(tile_path)
     assert tile.headers["content-type"] == "image/png"
@@ -127,6 +135,39 @@ def test_native_raster_enforces_role_and_serves_transparent_missing_cells(operat
     assert image.size == (256, 256) and alpha.getextrema() == (0, 220)
     client.cookies.clear()
     assert client.get(tile_path).status_code == 401
+    assert client.get(frame["sample_url"], params={"lon": 103.5, "lat": 21.5}).status_code == 401
+
+
+def test_commune_membership_uses_release_geometry_and_exposes_only_public_fields(operator_client, monkeypatch):
+    client, trino = operator_client
+    release = SimpleNamespace(scope_id=SCOPE, run_mode="retrospective", input_snapshot_refs=[
+        SimpleNamespace(table_name="bronze.admin_boundary_raw", iceberg_snapshot_id=80),
+    ])
+    verify = Mock(return_value={"basin_version": "version-1", "snapshot_id": 100})
+    monkeypatch.setattr(ReleaseRepository, "get", lambda _, _key: release)
+    monkeypatch.setattr(ReleaseRepository, "basin_scope", verify)
+    rows = [{"admin_id": "1", "name": "Chiềng Sơ", "basin_ids": ["42"]},
+            {"admin_id": "2", "name": "Bó Sinh", "basin_ids": ["42", "43"]}]
+    trino.query.return_value = rows
+    private = "/api/v1/map/layers/basins/communes"
+    public = "/api/v1/public/basins/communes"
+    params = {"scope_id": SCOPE, "reference_release_id": "replay-1"}
+    assert client.get(private, params=params).status_code == 401
+    client.cookies.set(COOKIE, "b" * 43)
+    data = client.get(private, params=params).json()
+    assert data["basin_snapshot_id"] == "100"
+    assert data["admin_snapshot_id"] == "80" and data["admin_is_release_pinned"]
+    sql = trino.query.call_args.args[0]
+    assert "admin_boundary_raw FOR VERSION AS OF 80" in sql
+    assert "dim_basin FOR VERSION AS OF 100" in sql and "basin_version = 'version-1'" in sql
+    assert "ST_Area(ST_Intersection(admin.geom, basins.geom)) > 0" in sql
+    verify.assert_called_once_with(SCOPE, release)
+    client.cookies.clear()
+    assert client.get(public, params=params).json() == {
+        "status": "OK", "scope_id": SCOPE, "basin_version": "version-1", "rows": rows,
+    }
+    assert client.get(public, params={**params, "scope_id": "another"}).status_code == 403
+    trino.query.assert_called_once()
 
 
 def test_dispatch_reuses_airflow_run_and_only_exports_verified_csv(tmp_path, monkeypatch):

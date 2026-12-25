@@ -60,6 +60,8 @@ export interface BasinLayer extends BasinGeometry {
   target_time: string;
   status: ReleaseStatus;
   window_hours?: number;
+  available_assessment_windows?: number[];
+  assessment_window_status?: "PUBLISHED" | "MISSING";
 }
 
 export interface Assessment {
@@ -237,6 +239,39 @@ export interface ReplayBasinSeries {
   }>;
 }
 
+export type ForecastAvailability = "recorded" | "estimated";
+
+export interface ReplayForecastReading {
+  value_mm: number;
+  threshold_mm: number | null;
+  exceeds: boolean | null;
+  status: string;
+  reference_version: string | null;
+  model_run_time: string;
+  available_at: string;
+  recorded_available_at: string;
+  availability_basis: ForecastAvailability;
+  lead_hours: number;
+  coverage: number;
+}
+
+export interface ReplayBasinForecast {
+  replay_run_id: string;
+  basin_id: string;
+  weather_snapshot_id: string | null;
+  window_hours: number;
+  lead_hours: number;
+  availability: ForecastAvailability;
+  kg: { status: string; graph_version: string; facilities?: number; road_edges?: number };
+  slots: {
+    slot_index: number;
+    slot_time: string;
+    cutoff: string;
+    ifs: ReplayForecastReading | null;
+    gfs: ReplayForecastReading | null;
+  }[];
+}
+
 export interface HistoricalEvent {
   flood_event_id: string;
   event_revision: number;
@@ -245,6 +280,7 @@ export interface HistoricalEvent {
   end_time: string | null;
   time_precision: string;
   admin_id: string | null;
+  admin_name?: string | null;
   footprint_verified: boolean;
   basins: number;
   replay_runs?: string[];
@@ -252,6 +288,7 @@ export interface HistoricalEvent {
 
 export interface EventDetail {
   event: HistoricalEvent;
+  event_snapshot_id?: string;
   evidence: {
     evidence_role: string;
     place_text: string | null;
@@ -367,6 +404,23 @@ export async function loadReplayBasin(replayId: string, basin: string, signal: A
   );
   if (result.replay_run_id !== replayId || result.basin_id !== basin) {
     throw new Error("Lakehouse trả chuỗi dữ liệu khác phiên hồi cứu hoặc lưu vực.");
+  }
+  return result;
+}
+
+export async function loadReplayForecast(
+  replayId: string, basin: string, hours: number, lead: number, availability: ForecastAvailability,
+  snapshot: string | null, signal: AbortSignal,
+) {
+  const result = await get<ReplayBasinForecast>(
+    "replays/" + encodeURIComponent(replayId) + "/basins/" + encodeURIComponent(basin) + "/forecast",
+    { window_hours: String(hours), lead_hours: String(lead), availability, ...(snapshot ? { snapshot_id: snapshot } : {}) },
+    signal,
+  );
+  if (result.replay_run_id !== replayId || result.basin_id !== basin || result.window_hours !== hours
+    || result.lead_hours !== lead || result.availability !== availability
+    || (snapshot && result.weather_snapshot_id !== snapshot)) {
+    throw new Error("Lakehouse trả dự phóng khác phiên, lưu vực hoặc mốc đang xem.");
   }
   return result;
 }

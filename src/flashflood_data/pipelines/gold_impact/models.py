@@ -8,6 +8,7 @@ import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import SimulationAssessmentRequest
+from flashflood_data.shared.assessment_windows import AssessmentWindowRef, validate_window_refs
 from flashflood_data.shared.routing_policy import (
     EXPERIMENTAL_BASIN_EXCLUSION,
     STRICT_BASIN_EXCLUSION,
@@ -73,6 +74,7 @@ class ImpactConfig(BaseModel):
     freshness_minutes: int = Field(default=120, ge=15, le=1440)
     reconcile_minutes: Literal[5, 10, 15, 20, 30] = 15
     enable_operational_schedule: bool = False
+    publish_assessment_windows: bool = True
     vehicle_profile_ids: tuple[str, ...] = ("car",)
     destination_groups: tuple[Literal["healthcare", "shelter", "evacuation_verified"], ...] = (
         "healthcare", "shelter", "evacuation_verified",
@@ -101,7 +103,7 @@ class ImpactConfig(BaseModel):
 
     def fact_config(self):
         return self.model_dump(mode="json", exclude={
-            "enable_operational_schedule", "reconcile_minutes", "kg_batch_size",
+            "enable_operational_schedule", "reconcile_minutes", "kg_batch_size", "publish_assessment_windows",
         })
 
 
@@ -127,6 +129,7 @@ class ReleaseInputs(BaseModel):
     road_status_time: AwareDatetime
     freshness_deadline: AwareDatetime
     assessment_set_ids: tuple[str, ...] = Field(min_length=1)
+    assessment_window_refs: tuple[AssessmentWindowRef, ...] | None = None
     basin_version: str
     graph_version: str
     road_version: str
@@ -140,6 +143,7 @@ class ReleaseInputs(BaseModel):
     @model_validator(mode="after")
     def require_consistent_scope(self):
         check_mode(self.run_mode, self.simulation_id)
+        validate_window_refs(self.assessment_window_refs, self.target_times, self.assessment_set_ids, self.run_mode)
         if self.simulation_id:
             if len(self.target_times) != 1 or len(self.assessment_set_ids) != 1:
                 raise ValueError("Simulation release requires one frame and assessment set")

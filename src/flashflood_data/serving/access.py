@@ -22,12 +22,13 @@ ROLE_PERMISSIONS = {
 }
 ADDITIONAL = frozenset({
     "event.review", "event.publish", "simulation.run", "pilot.control", "scenario.write",
-    "road_status.report", "road_status.verify", "road_status.publish",
+    "road_status.report", "road_status.verify", "road_status.publish", "dataops.read",
 })
 PUBLIC = frozenset({
     "/health", "/ready", "/api/v1/me", "/api/v1/auth/login", "/api/v1/auth/callback",
     "/api/v1/public/releases/latest", "/api/v1/public/releases/{release_id}",
     "/api/v1/public/history/release", "/api/v1/public/basins", "/api/v1/public/basins/base",
+    "/api/v1/public/basins/communes",
     "/api/v1/public/weather", "/api/v1/public/weather/history", "/api/v1/public/rain",
     "/api/v1/public/events", "/api/v1/public/events/{event_id}",
     "/api/v1/public/replays", "/api/v1/public/replays/{replay_run_id}/slots",
@@ -36,11 +37,17 @@ PUBLIC = frozenset({
 })
 RULES = {
     "/api/v1/auth/logout": "session",
+    "/api/v1/dataops": "dataops.read",
+    "/api/v1/dataops/runs": "dataops.read",
+    "/api/v1/dataops/run": "dataops.read",
+    "/api/v1/dataops/quality": "dataops.read",
+    "/api/v1/dataops/lineage": "dataops.read",
     "/api/v1/impact/releases/latest": "workspace.read",
     "/api/v1/impact/releases/{release_id}": "workspace.read",
     "/api/v1/live/history/release": "workspace.read",
     "/api/v1/map/layers/basins": "workspace.read",
     "/api/v1/map/layers/basins/base": "workspace.read",
+    "/api/v1/map/layers/basins/communes": "workspace.read",
     "/api/v1/map/layers/facilities": "impact.read",
     "/api/v1/map/layers/moisture": "workspace.read",
     "/api/v1/map/rain": "workspace.read",
@@ -66,6 +73,7 @@ RULES = {
     "/api/v1/replays": "workspace.read",
     "/api/v1/replays/{replay_run_id}/slots": "workspace.read",
     "/api/v1/replays/{replay_run_id}/basins/{basin_id}": "analysis.read",
+    "/api/v1/replays/{replay_run_id}/basins/{basin_id}/forecast": "analysis.read",
     "/api/v1/replays/{replay_run_id}/priority-trend": "workspace.read",
     "/api/v1/flood-reviews": "event.review",
     "/api/v1/flood-reviews/publication": "event.review",
@@ -75,6 +83,7 @@ RULES = {
     "/api/v1/analysis/basin-evidence": "analysis.read",
     "/api/v1/analysis/raster/frame": "analysis.read",
     "/api/v1/analysis/raster/tiles/{token}/{z}/{x}/{y}.png": "analysis.read",
+    "/api/v1/analysis/raster/frames/{token}/sample": "analysis.read",
     "/api/v1/operations/scenarios": "scenario.write",
     "/api/v1/operations/scenarios/{key}": "scenario.write",
     "/api/v1/operations/road-reports": "road_status.read",

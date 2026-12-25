@@ -11,7 +11,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pyarrow as pa
-from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
+from pyiceberg.exceptions import (
+    CommitFailedException,
+    CommitStateUnknownException,
+    NoSuchTableError,
+)
 from pyiceberg.expressions import And, EqualTo, IsNull
 
 from flashflood_data.pipelines.gold_impact.coverage import (
@@ -42,7 +46,7 @@ JOB = "gold_impact_and_publish"
 POLICY_PATH = Path("config/quality/gold_impact.yaml")
 _TIMES = ("as_of_time", "road_status_time", "freshness_deadline", "published_at")
 _JSON_FIELDS = {
-    "coverage_summary", "evidence_refs", "input_snapshot_refs", "output_snapshot_refs",
+    "assessment_window_refs", "coverage_summary", "evidence_refs", "input_snapshot_refs", "output_snapshot_refs",
 }
 _CONTEXT = ("scope_id", "run_mode", "product_view")
 _RUN_SUCCESS = {"succeeded", "succeeded_with_warning"}
@@ -112,7 +116,10 @@ def _manifest_document(row):
     if result.get("simulation_id") is None:
         result.pop("simulation_id", None)
     for field in _JSON_FIELDS & result.keys():
-        result[field] = json.loads(result[field])
+        if result[field] is not None:
+            result[field] = json.loads(result[field])
+    if result.get("assessment_window_refs") is None:
+        result.pop("assessment_window_refs", None)
     for field in _TIMES:
         result[field] = result[field].isoformat()
     result["target_times"] = [value.isoformat() for value in result["target_times"]]
@@ -347,6 +354,8 @@ class ImpactPublisher:
             started_at=datetime.now(UTC),
             build_metadata={
                 "release_id": release, "graph_version": inputs["graph_version"],
+                **({"assessment_window_refs": inputs["assessment_window_refs"]}
+                   if inputs.get("assessment_window_refs") else {}),
                 **({key: inputs[key] for key in ("simulation_id", "sequence", "revision", "run_mode",
                                                   "assessment_set_ids", "target_times", "as_of_time")}
                    if inputs.get("simulation_id") else {}),
@@ -512,6 +521,9 @@ class ImpactPublisher:
             }:
                 raise ValueError("Gold Impact receipt differs from the audited output snapshots")
             return self._append_manifest(inputs, receipt)
+        except CommitStateUnknownException:
+            # The release may already be visible. Preserve its successful audit for reconciliation.
+            raise
         except Exception as error:
             self._fail_unpublished(request, error)
             raise
@@ -545,5 +557,15 @@ class ImpactPublisher:
                 table.append(pa.Table.from_pylist([manifest], schema=table_schema(RELEASE)))
             except CommitFailedException:
                 continue
+            except CommitStateUnknownException as error:
+                table.refresh()
+                stored = self._find_release(inputs["release_id"], table)
+                if stored is None:
+                    raise
+                self._check_existing(inputs, stored)
+                fields = ("output_snapshot_refs", "coverage_ref", "coverage_sha256", "assessment_window_refs")
+                if any(stored.get(key) != manifest.get(key) for key in fields):
+                    raise CommitStateUnknownException("Stored Gold manifest differs from the pending commit") from error
+                return _manifest_document(stored)
             return _manifest_document(manifest)
         raise CommitFailedException("Gold Impact release generation conflict")

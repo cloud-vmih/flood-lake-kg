@@ -1,5 +1,7 @@
+import json
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 
 pytest.importorskip("fastapi")
@@ -15,6 +17,7 @@ from flashflood_data.serving.impact.api import (
     router,
 )
 from flashflood_data.serving.impact.repository import ReleaseRepository, UnknownRelease
+from flashflood_data.serving.trino import ServingUnavailable, TrinoReader
 
 RELEASE = {
     "release_id": "risk-release-a",
@@ -104,6 +107,65 @@ def test_missing_live_release_and_target_are_explicit():
     assert latest_release(repository, "basins-sonla") == {"status": "NO_DATA", "release": None}
     with pytest.raises(UnknownRelease):
         basin_map(repository, "risk-release-a", datetime(2025, 7, 26, 18, tzinfo=UTC))
+
+
+def test_map_selects_one_pinned_set_and_reports_legacy_missing_windows():
+    class WindowReader(Reader):
+        def __init__(self, sets):
+            self.sets = sets
+            self.map_sql = ""
+
+        def query(self, sql, *, max_rows):
+            if "risk_release_manifest" in sql:
+                return [{**RELEASE, "assessment_window_refs": self.sets}]
+            self.map_sql = sql
+            return super().query(sql, max_rows=max_rows)
+
+    reader = WindowReader(json.dumps([
+        {"target_time": RELEASE["target_times"][0], "window_hours": hours, "assessment_set_id": set_id}
+        for hours, set_id in ((1, "one"), (3, "assessment-a"), (6, "six"))
+    ]))
+    repository = ReleaseRepository(reader)
+    layer = basin_map(repository, RELEASE["release_id"], window_hours=6)
+    assert layer["available_assessment_windows"] == [1, 3, 6]
+    assert layer["assessment_window_status"] == "PUBLISHED"
+    assert "a.assessment_set_id IN ('six')" in reader.map_sql
+    assert "a.window_hours = 6" in reader.map_sql
+
+    reader.sets = None
+    layer = basin_map(repository, RELEASE["release_id"], window_hours=6)
+    assert layer["features"][0]["id"] == "123"
+    assert layer["available_assessment_windows"] == [3]
+    assert layer["assessment_window_status"] == "MISSING"
+    assert "AND FALSE" in reader.map_sql
+
+
+@pytest.mark.parametrize("missing", ["assessment_window_refs", "basin_version"])
+def test_manifest_falls_back_only_for_the_column_added_by_the_migration(missing):
+    queries = []
+
+    def respond(request):
+        queries.append(request.content.decode())
+        if len(queries) == 1:
+            return httpx.Response(200, json={"error": {
+                "errorName": "COLUMN_NOT_FOUND", "message": f"line 5:1: Column '{missing}' cannot be resolved",
+            }})
+        return httpx.Response(
+            200, json={"columns": [{"name": key} for key in RELEASE], "data": [list(RELEASE.values())]},
+        )
+
+    with httpx.Client(base_url="http://trino", transport=httpx.MockTransport(respond)) as client:
+        repository = ReleaseRepository(TrinoReader(client))
+        if missing == "basin_version":
+            with pytest.raises(ServingUnavailable):
+                repository.replay_releases({RELEASE["release_id"]}, 101)
+            assert len(queries) == 1
+        else:
+            result = repository.replay_releases({RELEASE["release_id"]}, 101)
+            assert result[RELEASE["release_id"]].assessment_window_refs is None
+            assert len(queries) == 2
+            assert all("FOR VERSION AS OF 101" in sql for sql in queries)
+            assert "assessment_window_refs" not in queries[1]
 
 
 def test_basin_map_binds_supported_window_from_http_query():

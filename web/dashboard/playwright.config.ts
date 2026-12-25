@@ -5,6 +5,7 @@ export default defineConfig({
   testDir: "./tests",
   use: {
     baseURL,
+    trace: process.env.DASHBOARD_DATA_SMOKE === "1" ? "off" : "retain-on-failure",
     launchOptions: {
       executablePath: process.env.DASHBOARD_CHROME,
       args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],

@@ -14,7 +14,6 @@ from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.weather_ingest.changes import BRONZE_ASSET_URI
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
 from flashflood_data.pipelines.weather_ingest.fetch_audit import finalize_fetch_attempt_batch
-from flashflood_data.pipelines.weather_ingest.grids import GridRegistration
 from flashflood_data.pipelines.weather_ingest.live import half_hour_floor, log_archive_deferred
 from flashflood_data.pipelines.weather_ingest.models import (
     FetchAttemptRecord,
@@ -26,15 +25,17 @@ from flashflood_data.pipelines.weather_ingest.planner import (
     batch_documents,
     verify_weather_outcomes,
 )
-from flashflood_data.pipelines.weather_ingest.providers.gsmap import ARCHIVE_TRANSPORT_ERRORS
-from flashflood_data.pipelines.weather_ingest.providers.pdir_now import PdirNowNotPublished
-from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaignActive
-from flashflood_data.pipelines.weather_ingest.runtime import build_weather_runtime
 from flashflood_data.shared.batching import batch_object_refs
-from flashflood_data.shared.quality import DataQualityBlock
 
 WEATHER_BRONZE_ASSET = Asset(name="weather_bronze_updated", uri=BRONZE_ASSET_URI)
 _LOG = logging.getLogger(__name__)
+
+
+def build_weather_runtime(config_path: Path, *, read_only: bool = False):
+    """Keep geospatial, provider and Iceberg imports out of DAG discovery."""
+    from flashflood_data.pipelines.weather_ingest import runtime
+
+    return runtime.build_weather_runtime(config_path, read_only=read_only)
 
 
 class RepairCampaignTriggerOperator(TriggerDagRunOperator):
@@ -117,6 +118,8 @@ def build_weather_dag(dag_id: str, config_path: Path):
 
     @task(retries=2)
     def load_cursor(grid_document: dict[str, object]) -> dict[str, object]:
+        from flashflood_data.pipelines.weather_ingest.grids import GridRegistration
+
         grid = GridRegistration.from_document(grid_document)
         return build_weather_runtime(config_path).cursor_document(grid.scope_id)
 
@@ -164,6 +167,9 @@ def build_weather_dag(dag_id: str, config_path: Path):
         recheck_revisions: object = False,
         grid_receipt_uri: str = "",
     ) -> dict[str, object]:
+        from flashflood_data.pipelines.weather_ingest.grids import GridRegistration
+        from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaignActive
+
         grid = GridRegistration.from_document(grid_document)
         runtime = build_weather_runtime(config_path)
         if mode == "ingest_manifest":
@@ -245,6 +251,12 @@ def build_weather_dag(dag_id: str, config_path: Path):
         weather_run_id: str,
         grid_document: dict[str, object],
     ) -> list[dict[str, object]]:
+        from flashflood_data.pipelines.weather_ingest.grids import GridRegistration
+        from flashflood_data.pipelines.weather_ingest.providers.gsmap import (
+            ARCHIVE_TRANSPORT_ERRORS,
+        )
+        from flashflood_data.pipelines.weather_ingest.providers.pdir_now import PdirNowNotPublished
+
         context = get_current_context()
         task_instance = context["ti"]
         attempt_no = int(task_instance.try_number)
@@ -360,6 +372,9 @@ def build_weather_dag(dag_id: str, config_path: Path):
         grid_document: dict[str, object],
         weather_run_id: str,
     ) -> list[dict[str, object]]:
+        from flashflood_data.pipelines.weather_ingest.grids import GridRegistration
+        from flashflood_data.shared.quality import DataQualityBlock
+
         runtime = build_weather_runtime(config_path)
         grid = GridRegistration.from_document(grid_document)
         results = []
@@ -474,6 +489,8 @@ def build_weather_dag(dag_id: str, config_path: Path):
 
     @task(retries=2, pool="weather_bronze_writer", priority_weight=live_priority)
     def parse_bronze(batch_ref: dict[str, object], weather_run_id: str) -> dict[str, object]:
+        from flashflood_data.shared.quality import DataQualityBlock
+
         try:
             return (
                 build_weather_runtime(config_path)

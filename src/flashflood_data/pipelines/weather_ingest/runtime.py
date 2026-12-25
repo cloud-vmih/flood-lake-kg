@@ -24,6 +24,13 @@ from flashflood_data.pipelines.weather_ingest.changes import (
     make_bronze_changes,
 )
 from flashflood_data.pipelines.weather_ingest.config import load_weather_config
+from flashflood_data.pipelines.weather_ingest.coverage_reads import (
+    discover_coverage_inventory,
+    read_coverage_slice_evidence,
+)
+from flashflood_data.pipelines.weather_ingest.coverage_reads import (
+    utc_timestamp as _datetime,
+)
 from flashflood_data.pipelines.weather_ingest.coverage_repair import (
     complete_slice_evidence,
     plan_coverage_repairs,
@@ -95,16 +102,6 @@ from flashflood_data.storage.iceberg import (
 )
 from flashflood_data.storage.iceberg_tables import IcebergTableStore
 from flashflood_data.storage.object_store import ObjectPublisher, PyArrowS3ObjectStore
-
-
-def _datetime(value: object) -> datetime:
-    if isinstance(value, datetime):
-        parsed = value
-    else:
-        parsed = datetime.fromisoformat(str(value))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def _repair_logical_key(source_id, source_version, product, selection):
@@ -329,60 +326,17 @@ class WeatherRuntime:
         *, discover_inventory: bool = True,
     ):
         """Pin each evidence table separately and discover inventory once per audit."""
-        from pyiceberg.exceptions import NoSuchTableError
-
         active = getattr(self, "_repair_discovery", None)
         if active is not None:
             if snapshot_refs is not None and snapshot_refs != active["snapshots"]:
                 raise ValueError("cannot change snapshots inside repair discovery session")
             yield dict(active["snapshots"])
             return
-        names = (
-            "meta.source_objects", "bronze.weather_raster_slice",
-            "meta.lineage_edges", "meta.pipeline_runs",
+        refs, index = discover_coverage_inventory(
+            self.table_store.catalog, self.inventory, self.config.source_id, snapshot_refs,
+            discover_inventory=discover_inventory,
         )
-        if snapshot_refs is not None and set(snapshot_refs) != set(names):
-            raise ValueError("repair discovery requires the complete input snapshot mapping")
-        refs = {} if snapshot_refs is None else dict(snapshot_refs)
-        tables = {}
-        for name in names:
-            try:
-                table = (
-                    self.inventory.table if name == "meta.source_objects"
-                    else self.table_store.catalog.load_table(tuple(name.split(".")))
-                )
-                table.refresh()
-            except NoSuchTableError as error:
-                if refs.get(name) is not None:
-                    raise ValueError(f"repair discovery snapshot unavailable: {name}") from error
-                refs[name] = None
-                continue
-            tables[name] = table
-            if snapshot_refs is None:
-                snapshot = table.current_snapshot()
-                refs[name] = None if snapshot is None else int(snapshot.snapshot_id)
-            if refs[name] is not None:
-                if type(refs[name]) is not int:
-                    raise ValueError(f"invalid repair discovery snapshot: {name}")
-                require_snapshot(table, refs[name], name)
-        discover = getattr(self.inventory, "iter_available_objects", self.inventory.available_objects)
-        rows = (
-            () if not discover_inventory or refs["meta.source_objects"] is None else discover(
-                self.config.source_id, snapshot_id=refs["meta.source_objects"]
-            )
-        )
-        index = defaultdict(list)
-        for row in rows:
-            try:
-                selection = json.loads(row.selection_json)
-                identity = (
-                    str(selection["stream_id"]), _datetime(selection["window_start"]).isoformat(),
-                    _datetime(selection["window_end"]).isoformat(),
-                )
-            except (ValueError, TypeError, KeyError):
-                continue
-            index[identity].append(row)
-        self._repair_discovery = {"snapshots": refs, "tables": tables, "index": index}
+        self._repair_discovery = {"snapshots": refs, "index": index}
         try:
             yield dict(refs)
         finally:
@@ -396,78 +350,10 @@ class WeatherRuntime:
         return (row for rows in session["index"].values() for row in rows)
 
     def _coverage_evidence(self, object_ids: tuple[str, ...]):
-        """Batch indexed metadata reads; never read weather value arrays."""
-        if not object_ids:
-            return [], {"bronze.weather_raster_slice": None}
         session = getattr(self, "_repair_discovery", None)
-        helper = getattr(self.table_store, "coverage_slice_evidence", None)
-        if callable(helper) and session is None:
-            return helper(object_ids)
-        from pyiceberg.exceptions import NoSuchTableError
-        from pyiceberg.expressions import In
-
-        name = "bronze.weather_raster_slice"
-        if session is not None and session["snapshots"][name] is None:
-            return [], {name: None}
-        catalog = self.table_store.catalog
-        try:
-            table = catalog.load_table(("bronze", "weather_raster_slice"))
-        except NoSuchTableError as error:
-            if session is not None:
-                raise ValueError(f"repair discovery snapshot unavailable: {name}") from error
-            return [], {"bronze.weather_raster_slice": None}
-        table.refresh()
-        snapshot = (
-            table.current_snapshot() if session is None
-            else SimpleNamespace(snapshot_id=session["snapshots"][name])
+        return read_coverage_slice_evidence(
+            self.table_store, object_ids, snapshot_refs=session["snapshots"] if session else None,
         )
-        if snapshot is None:
-            return [], {"bronze.weather_raster_slice": None}
-        if session is not None:
-            require_snapshot(table, snapshot.snapshot_id, name)
-        rows = []
-        # ERA5 repeats the same cell selection for every variable/hour. Do not
-        # retain millions of independent Python integer lists during an audit.
-        selections = {}
-        scalars = {}
-        for offset in range(0, len(object_ids), 500):
-            scan = table.scan(
-                snapshot_id=snapshot.snapshot_id,
-                row_filter=In("object_id", object_ids[offset : offset + 500]),
-                selected_fields=(
-                    "object_id",
-                    "slice_id",
-                    "variable",
-                    "valid_time",
-                    "spatial_scope_id",
-                    "source_grid_version",
-                    "cell_indices",
-                    "window_start",
-                    "window_end",
-                    "source_revision",
-                ),
-            )
-            for batch in scan.to_arrow_batch_reader():
-                # Arrow batches can be large; bound Python decoding separately.
-                for start in range(0, batch.num_rows, 512):
-                    for row in batch.slice(start, 512).to_pylist():
-                        indices = row.get("cell_indices")
-                        if isinstance(indices, (list, tuple)) and all(
-                            type(index) is int for index in indices
-                        ):
-                            key = tuple(indices)
-                            row["cell_indices"] = selections.setdefault(key, key)
-                        for field in (
-                            "object_id",
-                            "variable",
-                            "spatial_scope_id",
-                            "source_grid_version",
-                        ):
-                            value = row.get(field)
-                            if isinstance(value, str):
-                                row[field] = scalars.setdefault(value, value)
-                        rows.append(row)
-        return rows, {"bronze.weather_raster_slice": int(snapshot.snapshot_id)}
 
     def _published_coverage_objects(self, object_ids: tuple[str, ...]) -> set[str]:
         if not object_ids:

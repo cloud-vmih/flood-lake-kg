@@ -11,6 +11,7 @@ import {
 } from "./mapData";
 import rasters from "./rasters.json";
 import { levels } from "./priority";
+import { rainBandLabel, rainColors, rainMissing, rainStops } from "./rainPalette";
 import "./mapLayers.css";
 
 export const themes = [
@@ -153,7 +154,21 @@ export function ThemeCaption({
   );
 }
 
-export function ThemeLegend({ metric, state, selected }: { metric: Metric; state: MapState; selected: string }) {
+export function RainScale({ stops, unit, missingColor = rainMissing }: {
+  stops: number[]; unit: string; missingColor?: string | null;
+}) {
+  return <div className="native-rain-legend" role="group" aria-label="Thang màu lượng mưa">
+    <strong>{unit}</strong>
+    {stops.map((_, index) => <span key={index}>
+      <i style={{ background: rainColors[index] }} />{rainBandLabel(index, stops, valueLabel)}
+    </span>)}
+    <span><i className={missingColor ? "" : "transparent-swatch"} style={{ backgroundColor: missingColor ?? undefined }} />Thiếu dữ liệu</span>
+  </div>;
+}
+
+export function ThemeLegend({ metric, state, selected, rainHours = 1 }: {
+  metric: Metric; state: MapState; selected: string; rainHours?: number;
+}) {
   if (isRaster(metric))
     return (
       <>
@@ -169,6 +184,10 @@ export function ThemeLegend({ metric, state, selected }: { metric: Metric; state
   if (metric === "priority") return null;
   const { colors, high } = colorScale(metric, state.max);
   const value = state.mapped?.features.find((f) => f.properties.basin_id === selected)?.properties[metric];
+  if (metric === "rainfall_mm") return <>
+    <RainScale stops={rainStops(rainHours)} unit="mm" />
+    {selected && <span>{selected} <b>{value == null ? "Thiếu dữ liệu" : valueLabel(value) + " mm"}</b></span>}
+  </>;
   const zeroOnly = state.max === 0 && !metric.startsWith("soil_moisture");
   return (
     <>
@@ -184,7 +203,7 @@ export function ThemeLegend({ metric, state, selected }: { metric: Metric; state
                 style={{ background: "linear-gradient(to right," + colors.join(",") + ")" }}
               />
               {valueLabel(high)}
-              {metric.startsWith("soil_moisture") || metric === "rainfall_mm" ? "+" : ""}
+              {metric.startsWith("soil_moisture") ? "+" : ""}
             </>
           )}
           {mapMetrics[metric].unit}

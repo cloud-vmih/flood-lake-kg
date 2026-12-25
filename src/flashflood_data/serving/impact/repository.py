@@ -4,10 +4,16 @@ import json
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, Json
+from pydantic import AwareDatetime, BaseModel, Field, Json, model_validator
 
 from flashflood_data.serving.simulation_scope import matches
-from flashflood_data.serving.trino import ServingUnavailable, TrinoReader, sql_text
+from flashflood_data.serving.trino import (
+    ServingUnavailable,
+    TrinoLegacyReleaseSchema,
+    TrinoReader,
+    sql_text,
+)
+from flashflood_data.shared.assessment_windows import AssessmentWindowRef, validate_window_refs
 from flashflood_data.shared.basin_scope import assessment_scope_id
 
 _MANIFEST = "lakehouse.meta.risk_release_manifest"
@@ -49,6 +55,7 @@ class Release(BaseModel):
     published_at: AwareDatetime
     freshness_deadline: AwareDatetime
     assessment_set_ids: tuple[str, ...] = Field(min_length=1)
+    assessment_window_refs: Json[tuple[AssessmentWindowRef, ...]] | None = None
     basin_version: str
     graph_version: str
     road_version: str
@@ -59,6 +66,24 @@ class Release(BaseModel):
     input_snapshot_refs: Json[tuple[SnapshotRef, ...]]
     output_snapshot_refs: Json[tuple[SnapshotRef, ...]]
     coverage_summary: Json[dict]
+
+    @model_validator(mode="after")
+    def check_assessment_windows(self):
+        validate_window_refs(self.assessment_window_refs, self.target_times, self.assessment_set_ids, self.run_mode)
+        return self
+
+    def available_assessment_windows(self, target: datetime) -> list[int]:
+        if self.assessment_window_refs is None:
+            return [3]
+        return sorted(ref.window_hours for ref in self.assessment_window_refs if ref.target_time == target)
+
+    def assessment_sets(self, target: datetime, window_hours: int | None = None) -> tuple[str, ...]:
+        if self.assessment_window_refs is None:
+            return self.assessment_set_ids if window_hours in (None, 3) else ()
+        return tuple(
+            ref.assessment_set_id for ref in self.assessment_window_refs
+            if ref.target_time == target and (window_hours is None or ref.window_hours == window_hours)
+        )
 
     def snapshot(self, table: str, *, output: bool = False) -> int:
         refs = self.output_snapshot_refs if output else self.input_snapshot_refs
@@ -90,12 +115,22 @@ class ReleaseRepository:
     def ready(self) -> None:
         self.trino.query(f"SELECT release_id FROM {_MANIFEST} LIMIT 1", max_rows=1)
 
+    def _manifest_rows(self, where: str, *, max_rows: int, version: int | None = None,
+                       include_simulation: bool = False) -> list[dict]:
+        source = _MANIFEST if version is None else f"{_MANIFEST} FOR VERSION AS OF {version}"
+        projection = _PROJECTION + (", simulation_id" if include_simulation else "")
+        try:
+            return self.trino.query(
+                f"SELECT {projection}, assessment_window_refs FROM {source} {where}", max_rows=max_rows,
+            )
+        except TrinoLegacyReleaseSchema:
+            return self.trino.query(f"SELECT {projection} FROM {source} {where}", max_rows=max_rows)
+
     def latest(self, scope_id: str, run_mode: str, product_view: str) -> Release | None:
         self.authorize_scope(scope_id)
         if self.simulation_id is not None or run_mode not in ("operational", "retrospective"):
             raise UnknownRelease("Unavailable release mode")
-        rows = self.trino.query(f"""
-            SELECT {_PROJECTION} FROM {_MANIFEST}
+        rows = self._manifest_rows(f"""
             WHERE status = 'PUBLISHED' AND scope_id = {sql_text(scope_id)}
               AND run_mode = {sql_text(run_mode)} AND product_view = {sql_text(product_view)}
             ORDER BY array_max(target_times) DESC, generation DESC, published_at DESC, release_id
@@ -115,16 +150,13 @@ class ReleaseRepository:
         return self._pinned(release_id, simulation_id)
 
     def _pinned(self, release_id, sid):
-        projection = _PROJECTION
         scope = "run_mode IN ('operational', 'retrospective')"
         if sid is not None:
-            projection += ", simulation_id"
             scope = f"run_mode = 'simulation' AND simulation_id = {sql_text(sid)}"
-        rows = self.trino.query(f"""
-            SELECT {projection} FROM {_MANIFEST}
+        rows = self._manifest_rows(f"""
             WHERE status = 'PUBLISHED' AND release_id = {sql_text(release_id)} AND {scope}
             LIMIT 2
-        """, max_rows=2)
+        """, max_rows=2, include_simulation=sid is not None)
         if not rows or not matches(rows[0]["run_mode"], rows[0].get("simulation_id"), sid):
             raise UnknownRelease("Release ID is unavailable")
         if len(rows) > 1:
@@ -139,8 +171,7 @@ class ReleaseRepository:
         self.authorize_scope(scope_id)
         if self.simulation_id is not None:
             raise UnknownRelease("Select a simulation frame explicitly")
-        rows = self.trino.query(f"""
-            SELECT {_PROJECTION} FROM {_MANIFEST}
+        rows = self._manifest_rows(f"""
             WHERE status = 'PUBLISHED' AND scope_id = {sql_text(scope_id)}
               AND run_mode IN ('operational', 'retrospective') AND product_view = 'CURRENT'
               AND contains(target_times, from_iso8601_timestamp({sql_text(target.isoformat())}))
@@ -153,10 +184,9 @@ class ReleaseRepository:
 
     def replay_releases(self, release_ids: set[str], snapshot: int) -> dict[str, Release]:
         values = ", ".join(map(sql_text, sorted(release_ids)))
-        rows = self.trino.query(f"""
-            SELECT {_PROJECTION} FROM {_MANIFEST} FOR VERSION AS OF {snapshot}
+        rows = self._manifest_rows(f"""
             WHERE status = 'PUBLISHED' AND run_mode = 'retrospective' AND release_id IN ({values}) LIMIT 73
-        """, max_rows=73)
+        """, max_rows=73, version=snapshot)
         releases = {row["release_id"]: Release.model_validate(row) for row in rows}
         if (len(releases) != len(rows) or releases.keys() != release_ids
                 or any(row.run_mode != "retrospective" for row in releases.values())):
@@ -222,7 +252,11 @@ class ReleaseRepository:
         return features
 
     def basin_map(self, release: Release, target: datetime, window_hours: int = 3) -> list[dict]:
-        sets = ", ".join(map(sql_text, release.assessment_set_ids))
+        set_ids = release.assessment_sets(target, window_hours)
+        predicate = "FALSE"
+        if set_ids:
+            sets = ", ".join(map(sql_text, set_ids))
+            predicate = f"a.assessment_set_id IN ({sets})"
         rows = self.trino.query(f"""
             SELECT i.basin_id, b.crs, b.basin_area_km2, b.upstream_area_km2, b.next_down_id,
                    i.impact_status, a.priority_level, a.data_status,
@@ -238,13 +272,35 @@ class ReleaseRepository:
             LEFT JOIN lakehouse.{_ASSESSMENT} FOR VERSION AS OF {release.snapshot(_ASSESSMENT)} a
                 ON i.basin_id = a.basin_id AND i.basin_version = a.basin_version
                 AND a.target_time = i.target_time AND a.window_hours = {int(window_hours)}
-                AND a.assessment_set_id IN ({sets})
+                AND {predicate}
             WHERE {self._impact_filter(release, target)}
             ORDER BY i.basin_id
         """, max_rows=5000)
         if not rows or len({row["basin_id"] for row in rows}) != len(rows):
             raise ServingUnavailable("Unable to verify basin coverage for this release")
         return self.basin_features(rows)
+
+    def basin_rainfall(self, release: Release, target: datetime, window_hours: int) -> list[dict]:
+        """Read published rainfall without materializing basin geometry."""
+        self.authorize_scope(release.scope_id)
+        set_ids = release.assessment_sets(target, window_hours)
+        if not set_ids:
+            return []
+        sets = ", ".join(map(sql_text, set_ids))
+        rows = self.trino.query(f"""
+            SELECT i.basin_id, a.rainfall_mm, a.assessment_id
+            FROM lakehouse.{_IMPACT} FOR VERSION AS OF {release.snapshot(_IMPACT, output=True)} i
+            LEFT JOIN lakehouse.{_ASSESSMENT} FOR VERSION AS OF {release.snapshot(_ASSESSMENT)} a
+                ON i.basin_id = a.basin_id AND i.basin_version = a.basin_version
+                AND a.target_time = i.target_time AND a.window_hours = {int(window_hours)}
+                AND a.assessment_set_id IN ({sets})
+            WHERE {self._impact_filter(release, target)}
+            ORDER BY i.basin_id
+        """, max_rows=5000)
+        if (not rows or len({row["basin_id"] for row in rows}) != len(rows)
+                or any(row["assessment_id"] is None for row in rows)):
+            raise ServingUnavailable("Unable to verify rainfall coverage for this release")
+        return rows
 
     def basin_detail(self, release: Release, target: datetime, basin_id: str) -> dict:
         impact_rows = self.trino.query(f"""
@@ -260,7 +316,7 @@ class ReleaseRepository:
         if len(impact_rows) > 1:
             raise ServingUnavailable("Duplicate basin impacts in the published snapshot")
         impact = impact_rows[0]
-        sets = ", ".join(map(sql_text, release.assessment_set_ids))
+        sets = ", ".join(map(sql_text, release.assessment_sets(target)))
         windows = self.trino.query(f"""
             SELECT assessment_id, assessment_set_id, window_hours, cn_base, cn_selected, arc_class, cn_fallback,
                    soil_moisture_at_event_start, rainfall_mm, excess_rainfall_mm, runoff_mm,
@@ -276,7 +332,7 @@ class ReleaseRepository:
             ORDER BY window_hours
         """, max_rows=9)
         if impact["assessment_id"] and not any(
-            row["assessment_id"] == impact["assessment_id"] for row in windows
+            row["assessment_id"] == impact["assessment_id"] and row["window_hours"] == 3 for row in windows
         ):
             raise ServingUnavailable("Pinned Gold assessment is missing")
         for key in ("coverage_summary", "evidence_refs"):

@@ -8,6 +8,31 @@ Khi bật `fill_missing`, cần ít nhất một release hồi cứu trong timel
 
 Giờ được tính tiếp Impact khi có ít nhất một basin có đủ mưa, mưa dư và runoff theo kiểm tra của Assessment CURRENT 3 giờ. Khi bộ ngưỡng chưa áp dụng được cho nguồn mưa, release vẫn giữ các số liệu đã tính và đánh dấu mức ưu tiên chưa xác định. Các basin thiếu dữ liệu giữ cờ riêng. Nếu toàn bộ basin chưa đủ ba tín hiệu, slot nhận `NO_DATA` với lý do `INSUFFICIENT_ASSESSMENT_INPUT`. Lỗi Spark, Iceberg hay KG được báo ở task tương ứng để retry.
 
+Release có thể ghim thêm cửa sổ 1/6 giờ khi chúng thuộc cùng nhóm đã audit với bộ 3 giờ và cùng tồn tại trong snapshot Gold của release. Impact, Routing và thống kê ưu tiên dùng bộ 3 giờ. Timeline hiện có tiếp tục đọc manifest theo snapshot đã ghim.
+
+Để bổ sung cửa sổ cho timeline cũ, dùng cấu hình của timeline đó, truyền các `release_ids` hiện có cùng `"fill_missing": true` và `"upgrade_assessment_windows": true` vào DAG `gold_flood_replay`. DAG tìm release cùng ngữ cảnh đã có đủ 1/3/6 giờ, tính lại Assessment cho mốc còn thiếu rồi chạy Impact trên bộ 3 giờ mới. Timeline hoàn tất yêu cầu mọi release được ghim có đủ ba tham chiếu cửa sổ. Một mốc thiếu dữ liệu vẫn có trạng thái riêng. Timeline cũ tiếp tục mở theo ID cũ.
+
+Policy A của ca Sơn La có ngưỡng mưa dư và runoff cho cửa sổ 3 giờ. Các cửa sổ 1 và 6 giờ công bố tín hiệu đã tính với ngưỡng để trống khi chưa có bộ tham chiếu tương ứng.
+
+## Phát lại dự phóng theo lưu vực
+
+Trong góc nhìn Khí tượng thủy văn, mở một Historical Replay, chọn lưu vực rồi chọn **Dự phóng** trong biểu đồ. Mỗi giờ đối chiếu giá trị hồi cứu với mưa IFS hoặc runoff GFS. Phản hồi ghim snapshot Silver đã audit và trả cycle, giờ bản tin khả dụng, giờ chốt, giờ hiệu lực và độ phủ. Khi đổi tín hiệu hay thời hạn dự báo trong cùng biểu đồ, các lượt đọc tiếp tục dùng snapshot đó.
+
+**Đã ghi nhận** chọn bản tin khả dụng trước giờ chốt. **Cho phép ước tính** bổ sung các cycle tải bù theo giả định phát hành sau khởi tạo 7 giờ với IFS và 4 giờ với GFS. Form ghi cả giờ ước tính và giờ tải về thực tế. Mỗi cửa sổ 1/3/6 giờ cần đủ các lát thuộc cùng cycle, lưới và revision. Mốc thiếu để trống. ERA5-Land là dữ liệu tái phân tích dùng cho đường hồi cứu. [ERA5-Land](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-land?tab=overview), [IFS Single Runs](https://open-meteo.com/en/docs/single-runs-api)
+
+Mưa IFS được so với ngưỡng tham chiếu PDIR-Now. Runoff GFS có ngưỡng tham chiếu ở cửa sổ 3 giờ khi lưới và phiên bản lưu vực khớp. Chỉ số thử nghiệm cho biết giờ vượt ngưỡng. KG dùng đúng phiên bản replay để đếm công trình và cạnh đường liên quan cần rà soát ở mốc vượt ngưỡng. Các kết quả được lưu trong release đã công bố tiếp tục làm căn cứ cho Impact và Routing.
+
+Với ca Sơn La 26–27/07/2025, chọn lưu vực `4121025390`, cửa sổ 3 giờ, hạn 3 giờ và **Cho phép ước tính** để xem **Mưa IFS** hoặc **Runoff GFS** đã tải bù. Với IFS, đã đối chiếu được 12/12 mốc ở chế độ ước tính và 0/12 mốc ở chế độ ghi nhận. Để nạp lại khoảng IFS này, trigger DAG `ifs_ingest` với cấu hình dưới đây, đợi Silver ghi audit rồi mở lại biểu đồ. Giới hạn bốn cycle và khoảng chạy bù này giữ nguyên lịch ingest thường lệ.
+
+```json
+{
+  "mode": "backfill",
+  "start": "2025-07-26T00:00:00Z",
+  "end": "2025-07-27T00:00:00Z",
+  "object_limit": 4
+}
+```
+
 ## Mẫu Sơn La 26–27/07/2025
 
 Trong Airflow, bỏ pause DAG `gold_flood_replay` rồi trigger với cấu hình dưới đây. Chế độ tự tính bù dùng Spark và service `gold-impact-worker` cùng Neo4j. `timeline_end` là cận loại trừ. `warmup_start` là mốc đọc lùi để khởi tạo trạng thái đợt mưa.
@@ -48,6 +73,8 @@ slot là một chỉ số riêng.
 Lượt này đã công bố **12/12 mốc**, dùng lại 4 release và tính bù 8 release.
 Snapshot bảng slot là `5714127477979783284`.
 [Mở timeline 12 giờ trên dashboard](http://127.0.0.1:8097/?replay=replay-0d82cdeae035dbc438c81695d1b797f42e5bc1b6f3c819bd2c98ed6c710d9c99).
+
+Lượt nâng cấp cửa sổ của cùng ca công bố đủ **12/12 mốc**, mỗi mốc ghim ba bộ đánh giá 1, 3 và 6 giờ. Chiềng Sơ có giá trị mưa dư ở cả ba cửa sổ tại đủ 12 mốc. Ngưỡng của Policy A có ở cửa sổ 3 giờ. [Mở timeline đủ ba cửa sổ](http://127.0.0.1:8097/?replay=replay-c49b75ca9a609a29539c3a1e23b64691564160fe4d91f2e612fd9d04cd4adec1).
 
 ```bash
 .venv/bin/python tools/replay_demo/export_replay_evidence.py \

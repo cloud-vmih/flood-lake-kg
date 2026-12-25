@@ -99,7 +99,7 @@ test("GIS workspace fits laptop, keeps timeline accessible and opens a basin fro
   const officer = page.getByRole("region", { name: "Tổng hợp nguy cơ và tác động" });
   await expect(officer).toBeVisible();
   await officer.getByRole("button", { name: "Lưu vực", exact: true }).click();
-  await officer.getByLabel("Mức ưu tiên").selectOption("MONITOR");
+  await officer.getByRole("combobox", { name: /Mức ưu tiên/ }).selectOption("MONITOR");
   await expect(officer).toContainText("1/1 lưu vực phù hợp");
   await expect(page.locator(".map-caption")).toContainText("Đang hiển thị 1/1 lưu vực");
   await expect(page.getByLabel("Chú giải bản đồ")).toContainText("Thống kê toàn tỉnh");
@@ -442,7 +442,10 @@ test("Live map separates missing values, zero, reference terrain and facility gr
   const tab = (name: string) => page.locator(".theme-tabs").getByRole("button", { name, exact: true }).click();
   await page.getByRole("button", { name: "Mưa đã qua" }).click();
   await expect(page.locator(".map-caption")).toContainText("1/1 lưu vực");
-  await expect(page.locator(".legend")).toContainText(/0\s*mm/);
+  const rainfallScale = page.getByLabel("Thang màu lượng mưa");
+  await expect(rainfallScale.getByText("mm", { exact: true })).toBeVisible();
+  await expect(rainfallScale.getByText("0", { exact: true })).toBeVisible();
+  await expect(rainfallScale.getByText("Thiếu dữ liệu", { exact: true })).toBeVisible();
   await tab("Dòng chảy mặt");
   await expect(page.locator(".map-caption")).toContainText("Không có số liệu");
   await tab("Lớp phủ");

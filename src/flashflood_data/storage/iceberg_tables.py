@@ -1,6 +1,7 @@
 """Keyed Iceberg writes shared by raw-Meta and Bronze pipelines."""
 
 import json
+import logging
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import chain
 from random import uniform
@@ -9,7 +10,12 @@ from typing import Any
 
 import pyarrow as pa
 from pyiceberg.catalog import Catalog
-from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
+from pyiceberg.exceptions import (
+    CommitFailedException,
+    CommitStateUnknownException,
+    NoSuchTableError,
+    RESTError,
+)
 from pyiceberg.expressions import And, EqualTo, In, Or
 from pyiceberg.types import BooleanType, DoubleType, ListType, LongType, StringType, TimestamptzType
 
@@ -19,6 +25,10 @@ from flashflood_data.shared.iceberg_maintenance import (
     WEATHER_MANIFEST_TABLES,
 )
 from flashflood_data.storage.iceberg_schemas import BRONZE_KEYS, table_schema
+
+_LOG = logging.getLogger(__name__)
+_SHARED_META_TABLES = {"pipeline_runs", "lineage_edges", "object_lifecycle"}
+_SUCCESS_STATUSES = {"succeeded", "succeeded_with_warning"}
 
 
 def _filter(key: Mapping[str, Any]) -> EqualTo | And:
@@ -86,7 +96,10 @@ class IcebergTableStore:
         elif identifier == ("gold", "basin_flood_assessment"):
             self._ensure_assessment_reference_columns(table)
         elif identifier == ("meta", "risk_release_manifest"):
-            self._ensure_nullable_columns(table, {"simulation_id": StringType()})
+            self._ensure_nullable_columns(table, {
+                "simulation_id": StringType(),
+                "assessment_window_refs": StringType(),
+            })
         elif identifier == ("gold", "basin_scs_cn_reference"):
             self._ensure_seasonal_reference_columns(table)
         return table
@@ -568,8 +581,9 @@ class IcebergTableStore:
         last_error: CommitFailedException | None = None
         # Independent Airflow writers share these Meta tables even when their
         # data commits are serialized by different pools.
-        shared_audit = identifier in {("meta", "pipeline_runs"), ("meta", "lineage_edges")}
-        max_attempts = 6 if shared_audit else 3
+        shared_meta = identifier[0] == "meta" and identifier[1] in _SHARED_META_TABLES
+        max_attempts = 6 if shared_meta else 3
+        table_name = ".".join(identifier)
         for attempt in range(max_attempts):
             table.refresh()
             existing = table.scan(row_filter=expression).to_arrow().to_pylist()
@@ -593,6 +607,25 @@ class IcebergTableStore:
                         # Fetch and Raw publication can report the same successful
                         # attempt. Its first audit row is already durable.
                         payload_by_key[key] = stored
+            elif identifier == ("meta", "pipeline_runs"):
+                for key, row in payload_by_key.items():
+                    stored = existing_by_key.get(key)
+                    if (
+                        stored and stored["published_at"] is not None
+                        and stored["status"] in _SUCCESS_STATUSES
+                        and row["status"] not in _SUCCESS_STATUSES
+                    ):
+                        payload_by_key[key] = stored
+            elif identifier == ("meta", "object_lifecycle"):
+                for key, row in payload_by_key.items():
+                    stored = existing_by_key.get(key)
+                    if stored is None:
+                        continue
+                    if any(stored[field] != row[field] for field in ("retention_class", "expires_at")):
+                        raise ValueError("conflicting lifecycle policy for object")
+                    # A stale writer cannot revive Raw bytes already deleted by another worker.
+                    if stored["storage_status"] == "expired" or stored["last_checked_at"] > row["last_checked_at"]:
+                        payload_by_key[key] = stored
             changed = any(
                 key in existing_by_key and existing_by_key[key] != row
                 for key, row in payload_by_key.items()
@@ -613,10 +646,46 @@ class IcebergTableStore:
                     table.append(pa.Table.from_pylist(missing, schema=schema))
             except CommitFailedException as error:
                 last_error = error
-                if shared_audit and attempt < max_attempts - 1:
-                    sleep(uniform(0.1, 0.25) * 2**attempt)
+                delay = (
+                    uniform(0.1, 0.25) * 2**attempt
+                    if shared_meta and attempt < max_attempts - 1 else 0.0
+                )
+                _LOG.warning(
+                    "iceberg_write outcome=conflict table=%s attempt=%d max_attempts=%d delay_s=%.3f",
+                    table_name, attempt + 1, max_attempts, delay,
+                )
+                if delay:
+                    sleep(delay)
                 continue
+            except CommitStateUnknownException:
+                if self._matches_after_unknown_commit(table, expression, key_fields, payload_by_key):
+                    _LOG.info("iceberg_write outcome=reconciled table=%s", table_name)
+                    # Use the refresh that was verified by the scan.
+                    return int(table.current_snapshot().snapshot_id)
+                _LOG.warning("iceberg_write outcome=unknown table=%s", table_name)
+                raise
             return _snapshot_id(table)
+        _LOG.error("iceberg_write outcome=exhausted table=%s max_attempts=%d", table_name, max_attempts)
         raise CommitFailedException(
             f"keyed upsert conflict after {max_attempts} attempts: {identifier[1]}"
         ) from last_error
+
+    @staticmethod
+    def _matches_after_unknown_commit(table, expression, key_fields, expected) -> bool:
+        try:
+            table.refresh()
+            if table.current_snapshot() is None:
+                return False
+            rows = table.scan(row_filter=expression).to_arrow().to_pylist()
+        except (RESTError, NoSuchTableError, OSError, RuntimeError, TypeError, ValueError):
+            # Preserve the original commit exception when the catalog cannot verify its result.
+            return False
+        matched = set()
+        for row in rows:
+            key = tuple(row[field] for field in key_fields)
+            if key not in expected:
+                continue
+            if key in matched or row != expected[key]:
+                return False
+            matched.add(key)
+        return matched == expected.keys()

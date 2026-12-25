@@ -18,6 +18,7 @@ streams:
   - stream_id: hres_single_runs
     product: ecmwf_ifs
     start_at: 2026-01-01T00:00:00Z
+    archive_start_at: 2024-03-01T00:00:00Z
     step_minutes: 360
     chunk_minutes: 360
     availability_lag_minutes: 420

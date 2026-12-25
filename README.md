@@ -63,14 +63,20 @@ Giữ `.env` và dữ liệu lakehouse ở máy local.
 | `make lakehouse-up` | Build Airflow và MinIO rồi bật PostgreSQL, MinIO, Polaris và Airflow. |
 | `make lakehouse-smoke` | Kiểm tra các service cơ sở, bucket, catalog và Airflow. |
 | `make spark-up` | Bật stack cơ sở và Spark master, worker, submit gateway. |
-| `make stack-up` | Bật toàn bộ stack local, gồm Airflow, xử lý dữ liệu, streaming, mô phỏng và dashboard. |
+| `make stack-up` | Bật stack local và các nhóm tùy theo cấu hình Live, Tomorrow.io và mô phỏng. |
+| `make core-up` | Bật dịch vụ lưu trữ, catalog và Airflow. |
 | `make lakehouse-all-up` | Bật stack cơ sở, Spark, Trino, CloudBeaver, Neo4j và worker Gold Impact. |
 | `make dashboard-up` | Bật dashboard cùng Trino, Neo4j và Redis dùng để đọc dữ liệu Live. |
+| `make live-up` | Bật Kafka, Redis và các worker thời tiết đã cấu hình. |
 | `make simulation-up` | Bật dashboard cùng API, worker và dispatcher mô phỏng sau khi [cấu hình mô phỏng](docs/runbooks/live_simulation.vi.md). |
+| `make ops-status` | Xem trạng thái nhóm dịch vụ, độ mới, audit pipeline và Kafka. |
+| `make stack-down` | Dừng toàn bộ service của dự án, giữ container và volume. |
 | `make lakehouse-kg-up` | Bật Neo4j cho `kg_graph_sync` và worker tính Gold Impact. [README KG](src/flashflood_data/pipelines/knowledge_graph/README.md) · [Runbook KG](docs/runbooks/kg_graph_sync.md) |
 | `make lakehouse-all-down` | Dừng stack cơ sở và các profile `query`, `query-ui`, `spark`, `kg`. Giữ image và volume. |
 
 Lần đầu dùng Spark, chạy `make spark-build` trước khi bật stack có Spark.
+
+Xem lệnh dừng từng nhóm và cách chẩn đoán phụ thuộc trong [runbook vận hành](docs/runbooks/stack-operations.vi.md).
 
 #### Bật toàn bộ stack local
 
@@ -539,6 +545,8 @@ make test
 make lint
 docker compose config --quiet
 ```
+
+GitHub Actions chạy kiểm tra Python, web và Compose khi mở PR. Job tích hợp Airflow, Spark và Iceberg dùng stack tạm trên runner, bật bằng tùy chọn `lakehouse_smoke` khi chạy workflow thủ công. [Định nghĩa workflow](.github/workflows/ci.yml).
 
 Để chạy một nhóm test, truyền đường dẫn cho `.venv/bin/python -m pytest -q`.
 Dùng `make spark-smoke` để kiểm tra Spark/Sedona và Iceberg trên bảng tạm.

@@ -211,6 +211,21 @@ def _forecast_only(text):
     return bool(_FORECAST.search(text))
 
 
+def news_spans(text):
+    return re.finditer(r".+?(?:(?<=[.!?])(?=\s|$)|[;\n]+|$)", text, re.DOTALL)
+
+
+def is_observed_news_excerpt(text):
+    from flashflood_data.news.screening import hypothetical
+
+    return bool(
+        _FLOOD.search(text)
+        and _OBSERVED.search(text)
+        and not _forecast_only(text)
+        and not hypothetical(text)
+    )
+
+
 class RuleMentionExtractor:
     name = "rules"
 
@@ -239,20 +254,17 @@ class RuleMentionExtractor:
         # Preserve it in the evidence span, but never infer observations/facts
         # from arbitrary metadata, column names, footer text or reviewer notes.
         historical_prose = text.rpartition("\n")[0].strip() if historical else None
-        spans = list(
-            re.finditer(
-                r"[\s\S]+" if historical else r".+?(?:(?<=[.!?])(?=\s|$)|[;\n]+|$)", text, re.DOTALL
-            )
-        )
+        spans = re.finditer(r"[\s\S]+", text) if historical else news_spans(text)
         mentions = []
         for span in spans:
             evidence = span.group().strip()
             observation = historical_prose if historical else evidence
             flood = _FLOOD.search(observation) or _FLOOD.search(source_event_type)
-            if not flood or _forecast_only(observation) or _forecast_only(source_event_type):
+            if not flood:
                 continue
-            from flashflood_data.news.screening import hypothetical
-            if not historical and (not _OBSERVED.search(evidence) or hypothetical(evidence)):
+            if historical and (_forecast_only(observation) or _forecast_only(source_event_type)):
+                continue
+            if not historical and not is_observed_news_excerpt(evidence):
                 continue
             start = span.start() + len(span.group()) - len(span.group().lstrip())
             end = start + len(evidence)

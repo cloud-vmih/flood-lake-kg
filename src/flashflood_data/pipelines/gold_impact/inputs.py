@@ -51,11 +51,13 @@ class ImpactInputs:
             row_filter=row_filter, selected_fields=selected_fields,
         ).to_arrow().to_pylist()
 
-    def _runs(self, job, as_of, *, run_id=None):
+    def _runs(self, job, as_of, *, run_id=None, run_ids=()):
         clauses = [EqualTo("job_name", job), In("status", _SUCCESS),
                    LessThanOrEqual("published_at", as_of)]
         if run_id is not None:
             clauses.append(EqualTo("pipeline_run_id", run_id))
+        if run_ids:
+            clauses.append(In("pipeline_run_id", run_ids))
         try:
             rows = table(self.catalog, "meta.pipeline_runs").scan(
                 row_filter=And(*clauses),
@@ -138,7 +140,65 @@ class ImpactInputs:
             basin_version = versions.pop()
             if assessment_scope_id(basin_version, basin_ids) != meta["scope_id"]:
                 continue
-            yield target, set_id, pin, meta, basin_version, basin_ids
+            if meta.get("assessment_group") and any(
+                row["configuration_id"] != meta.get("configuration_id")
+                or row["as_of_time"] != rows[0]["as_of_time"] for row in rows
+            ):
+                continue
+            yield target, set_id, pin, meta, basin_version, basin_ids, rows[0]["as_of_time"]
+
+    def _assessment_windows(self, assessment, as_of):
+        target, primary, pin, metadata, basin_version, basin_ids, cutoff = assessment
+        group = metadata.get("assessment_group")
+        if metadata["run_mode"] == "simulation" or not isinstance(group, dict) or not group.get("id"):
+            return []
+        sets = group.get("sets", {})
+        if (not isinstance(sets, dict) or sets.get("3") != primary
+                or any(key not in {"1", "3", "6"} or not isinstance(value, str) or not value
+                       for key, value in sets.items())
+                or len(sets) != len(set(sets.values()))):
+            return []
+        extra_set_ids = set(sets.values()) - {primary}
+        if not extra_set_ids:
+            return []
+
+        verified = {3: primary}
+        for run in self._runs(_ASSESSMENT_JOB, as_of, run_ids=sorted(extra_set_ids)):
+            metrics = json.loads(run["metrics_json"] or "{}")
+            sibling = metrics.get("build_metadata", {})
+            set_id = run["pipeline_run_id"]
+            hours = sibling.get("window_hours")
+            if (hours not in (1, 6) or sets.get(str(hours)) != set_id
+                    or sibling.get("assessment_set_id") != set_id
+                    or sibling.get("assessment_group") != group
+                    or sibling.get("is_full_scope") is not True
+                    or sibling.get("simulation_id") is not None
+                    or any(sibling.get(field) != metadata.get(field) for field in (
+                        "configuration_id", "scope_id", "run_mode",
+                    ))
+                    or not sibling.get("target_time") or _utc(sibling["target_time"]) != target
+                    or self._output(run, metrics, ASSESSMENT) != pin):
+                continue
+            rows = self.read(
+                {"pins": {ASSESSMENT: pin}}, ASSESSMENT,
+                row_filter=EqualTo("assessment_set_id", set_id),
+                selected_fields=("basin_id", "basin_version", "spatial_scope_id", "window_hours",
+                                 "target_time", "as_of_time", "configuration_id",
+                                 "run_mode", "assessment_type", "simulation_id"),
+            )
+            if (len(rows) == len(basin_ids) and {row["basin_id"] for row in rows} == basin_ids
+                    and all(row["basin_version"] == basin_version
+                            and row["spatial_scope_id"] == metadata["scope_id"]
+                            and row["configuration_id"] == metadata["configuration_id"]
+                            and row["window_hours"] == hours and row["target_time"] == target
+                            and row["as_of_time"] == cutoff and row["run_mode"] == metadata["run_mode"]
+                            and row["assessment_type"] == "CURRENT" and row["simulation_id"] is None
+                            for row in rows)):
+                verified[hours] = set_id
+        return [
+            {"target_time": target.isoformat(), "window_hours": hours, "assessment_set_id": set_id}
+            for hours, set_id in sorted(verified.items())
+        ] if len(verified) > 1 else []
 
     def _graphs(self, as_of, graph_version):
         for row in self._runs(_GRAPH_JOB, as_of, run_id=graph_version):
@@ -224,7 +284,7 @@ class ImpactInputs:
         return None, None, [], []
 
     def _assemble(self, assessment, graph, pins, as_of, road_status_time):
-        target, set_id, assessment_pin, meta, basin_version, basin_ids = assessment
+        target, set_id, assessment_pin, meta, basin_version, basin_ids, _ = assessment
         status_time = road_status_time or (target if meta["run_mode"] == "retrospective" else as_of)
         if status_time > as_of:
             raise ValueError("Impact road_status_time must not exceed as_of_time")
@@ -249,6 +309,8 @@ class ImpactInputs:
         if meta["run_mode"] == "simulation":
             identity.update({key: meta[key] for key in ("simulation_id", "sequence", "revision")})
             identity["as_of_time"] = as_of.isoformat()
+        if self.config.publish_assessment_windows and (windows := self._assessment_windows(assessment, as_of)):
+            identity["assessment_window_refs"] = windows
         fact_digest = digest(identity)
         deadline = target + timedelta(minutes=self.config.freshness_minutes)
         if meta["run_mode"] == "operational" and transitions:
@@ -284,7 +346,7 @@ class ImpactInputs:
         simulation = request if isinstance(request, SimulationImpactRequest) else None
         for assessment in self._assessments(as_of, request.assessment_set_id, target, simulation):
             audited_assessment = True
-            _, _, _, meta, basin_version, basin_ids = assessment
+            _, _, _, meta, basin_version, basin_ids, _ = assessment
             # Older assessment scopes may reuse the same READY versions without more KG queries.
             graphs, candidates = tee(graphs)
             for graph, pins in candidates:

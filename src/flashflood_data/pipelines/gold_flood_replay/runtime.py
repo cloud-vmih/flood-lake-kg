@@ -35,6 +35,7 @@ _SIGNATURE = "gold-flood-replay-pinned-v2"
 _CONTEXT = ("scope_id", "basin_version", "graph_version", "road_version", "routing_policy_id",
             "routing_profile_version", "access_build_version")
 _TIMES = ("timeline_start", "timeline_end", "warmup_start")
+_EXECUTION_OPTIONS = {"fill_missing", "upgrade_assessment_windows"}
 
 
 def check_rainfall_sources(refs, *, rainfall_available):
@@ -44,6 +45,12 @@ def check_rainfall_sources(refs, *, rainfall_available):
     for sample in (*rain, *refs.get("storm_warmup", ())):
         if (sample.get("source_id"), sample.get("source_product")) not in REPLAY_RAINFALL_SOURCES:
             raise ValueError("Replay rainfall must come from GSMaP Standard or ERA5-Land")
+
+
+def _has_all_windows(release, target):
+    refs = json.loads(release.get("assessment_window_refs") or "[]")
+    windows = {row["window_hours"] for row in refs if datetime.fromisoformat(row["target_time"]) == target}
+    return windows == {1, 3, 6}
 
 
 class ReplayRuntime:
@@ -113,10 +120,12 @@ class ReplayRuntime:
             EqualTo("product_view", "CURRENT"), LessThanOrEqual("published_at", cutoff),
             *(EqualTo(field, seed["exposure_context"][field]) for field in _CONTEXT),
         )).to_arrow().to_pylist()
-        remaining = set(request.targets) - set(seed["targets"])
+        existing_targets = seed["complete_window_targets"] if request.upgrade_assessment_windows else seed["targets"]
+        remaining = set(request.targets) - set(existing_targets)
         candidates = [
             row for row in candidates if len(row["target_times"]) == 1
             and row["target_times"][0] in remaining
+            and (not request.upgrade_assessment_windows or _has_all_windows(row, row["target_times"][0]))
         ]
         if not candidates:
             return {}
@@ -141,7 +150,8 @@ class ReplayRuntime:
             selected[target] = row["release_id"]
         return selected
 
-    def plan(self, request: ReplayRequest, *, assessed_gaps=(), weather_snapshot_id=None) -> dict:
+    def plan(self, request: ReplayRequest, *, assessed_gaps=(), weather_snapshot_id=None,
+             require_all_windows=False) -> dict:
         manifest, manifest_snapshot = self._snapshot(RELEASE)
         releases = manifest.scan(snapshot_id=manifest_snapshot, row_filter=And(
             EqualTo("status", "PUBLISHED"), In("release_id", request.release_ids),
@@ -167,6 +177,8 @@ class ReplayRuntime:
             [target] = row["target_times"]
             if target in by_target:
                 raise ValueError("Replay accepts one release per target")
+            if require_all_windows and not _has_all_windows(row, target):
+                raise ValueError(f"Replay release for {target.isoformat()} lacks audited 1/3/6-hour windows")
             references = _references(row)
             self._require_retained(references - pins)
             pins.update(references)
@@ -203,7 +215,7 @@ class ReplayRuntime:
         stable_refs = [
             {"table_name": name, "iceberg_snapshot_id": snapshot} for name, snapshot in sorted(pins)
         ]
-        identity = [_SIGNATURE, request.model_dump(mode="json", exclude={"fill_missing"}), stable_refs]
+        identity = [_SIGNATURE, request.model_dump(mode="json", exclude=_EXECUTION_OPTIONS), stable_refs]
         if assessed_gaps:
             identity.append(sorted(stamp.isoformat() for stamp in assessed_gaps))
         replay_id = "replay-" + digest(identity)
@@ -212,7 +224,7 @@ class ReplayRuntime:
         }]
         return {
             "run": {
-                **request.model_dump(mode="json", exclude={"release_ids", "fill_missing"}),
+                **request.model_dump(mode="json", exclude={"release_ids", *_EXECUTION_OPTIONS}),
                 "replay_run_id": replay_id, "pipeline_run_id": replay_id,
                 "spatial_scope_id": first["scope_id"], "configuration_id": configuration,
                 "input_snapshot_refs": canonical(inputs),
@@ -234,9 +246,12 @@ class ReplayRuntime:
         }
 
     def seed(self, request, plan):
-        [release] = self.catalog.load_table(RELEASE).scan(
-            row_filter=EqualTo("release_id", request.release_ids[0]),
-        ).to_arrow().to_pylist()
+        releases = {
+            row["release_id"]: row for row in self.catalog.load_table(RELEASE).scan(
+                row_filter=In("release_id", request.release_ids),
+            ).to_arrow().to_pylist()
+        }
+        release = releases[request.release_ids[0]]
         [target] = release["target_times"]
         [set_id] = release["assessment_set_ids"]
         audit = self._audited([set_id], "gold_basin_flood_assessment")[set_id]
@@ -244,6 +259,10 @@ class ReplayRuntime:
         return {
             "targets": [datetime.fromisoformat(slot["slot_time"]) for slot in plan["slots"]
                         if json.loads(slot["release_refs"])],
+            "complete_window_targets": [
+                stamp for row in releases.values() for stamp in row["target_times"]
+                if _has_all_windows(row, stamp)
+            ] if request.upgrade_assessment_windows else [],
             "assessment_context": self._assessment_context(release, target, _references(release)),
             "exposure_context": json.loads(plan["run"]["exposure_context"]),
             "impact_policy_id": plan["run"]["impact_policy_id"],

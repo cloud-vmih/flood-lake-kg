@@ -7,7 +7,7 @@ import re
 import secrets
 import signal
 import subprocess
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from html import unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -96,6 +96,23 @@ def login(origin, issuer, account, password):
     except BaseException:
         client.close()
         raise
+
+
+def export_browser_session(client, origin, path):
+    session, = (cookie for cookie in client.cookies.jar if cookie.name == "floodlake_session")
+    write(path, json.dumps({
+        "cookies": [{
+            "name": session.name,
+            "value": session.value,
+            "domain": urlsplit(origin).hostname,
+            "path": session.path,
+            "expires": session.expires or -1,
+            "httpOnly": True,
+            "secure": session.secure,
+            "sameSite": "Lax",
+        }],
+        "origins": [],
+    }) + "\n")
 
 
 def check_roles(stack, origin, issuer, passwords, grants, grants_path):
@@ -266,12 +283,15 @@ def main():
             accounts = root / "accounts.json"
             write(accounts, json.dumps({account + "@floodlake.test": password
                                        for account, password in passwords.items()}, indent=2) + "\n")
-            for account in ("analyst", "operator"):
-                with ExitStack() as verification:
-                    client = login(origin, issuer, account, passwords[account])
-                    verification.callback(client.close)
-                    assert client.post("/api/v1/auth/logout", headers={"Origin": origin}).status_code == 204
-            print(json.dumps({"dashboard": origin, "accounts_file": str(accounts), "pid": os.getpid()}), flush=True)
+            states = {}
+            for role, account in (("analyst", "analyst"), ("officer", "operator")):
+                state_path = root / f"{role}-state.json"
+                with closing(login(origin, issuer, account, passwords[account])) as client:
+                    export_browser_session(client, origin, state_path)
+                states[f"{role}_state"] = str(state_path)
+            print(json.dumps({
+                "dashboard": origin, "accounts_file": str(accounts), "pid": os.getpid(), **states,
+            }), flush=True)
             while True:
                 signal.pause()
         check_roles(stack, origin, issuer, passwords, grants, grants_path)

@@ -1,5 +1,5 @@
 import { Pause, Play, SkipBack, SkipForward, CalendarDays } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { ReplayRun, ReplayTimeline } from "../../api/client";
 
@@ -24,9 +24,28 @@ export function ReplayControls({
 }) {
   const [playing, setPlaying] = useState(false);
   const [delay, setDelay] = useState(2000);
+  const scroll = useRef<HTMLDivElement>(null);
   const last = timeline.slots.length - 1;
 
   useEffect(() => setPlaying(false), [playReset]);
+
+  useEffect(() => {
+    const container = scroll.current;
+    if (!container) return;
+    function reveal() {
+      const track = container?.firstElementChild;
+      const current = track?.querySelector('[aria-pressed="true"]');
+      if (!container || !current) return;
+      const button = current.getBoundingClientRect();
+      const area = container.getBoundingClientRect();
+      if (button.left < area.left || button.right > area.right)
+        container.scrollLeft += (button.left + button.right - area.left - area.right) / 2;
+    }
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [index]);
 
   useEffect(() => {
     if (!playing || loading || index >= last) return;
@@ -89,7 +108,7 @@ export function ReplayControls({
           <SkipForward />
         </button>
       </div>
-      <div className="timeline-scroll"><div className={"timeline-track" + (step === 1 && last > 7 ? " all-hours" : "")}>
+      <div className="timeline-scroll" ref={scroll}><div className={"timeline-track" + (step === 1 && last > 7 ? " all-hours" : "")}>
         <input
           type="range"
           aria-label="Tua timeline"

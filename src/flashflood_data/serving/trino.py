@@ -1,5 +1,6 @@
 """Bounded, read-only queries to the internal Trino coordinator."""
 
+import re
 from time import monotonic
 
 import httpx
@@ -11,6 +12,10 @@ class ServingUnavailable(RuntimeError):
 
 class TrinoTableMissing(ServingUnavailable):
     """Trino reports a table absent from the catalog."""
+
+
+class TrinoLegacyReleaseSchema(ServingUnavailable):
+    """A pre-migration manifest schema does not contain assessment_window_refs."""
 
 
 def sql_text(value: str) -> str:
@@ -42,8 +47,14 @@ class TrinoReader:
             response = self.client.post("/v1/statement", content=sql, timeout=self.query_timeout)
             while True:
                 page = response.raise_for_status().json()
-                if page.get("error", {}).get("errorName") == "TABLE_NOT_FOUND":
+                error = page.get("error", {})
+                if error.get("errorName") == "TABLE_NOT_FOUND":
                     raise TrinoTableMissing("Trino table is unavailable")
+                if error.get("errorName") == "COLUMN_NOT_FOUND" and re.search(
+                    r"""Column ['"]assessment_window_refs['"] cannot be resolved""",
+                    error.get("message", ""), re.IGNORECASE,
+                ):
+                    raise TrinoLegacyReleaseSchema("Manifest lacks assessment window references")
                 if "error" in page:
                     raise ServingUnavailable("Trino could not read the requested data")
                 pending = self._page_url(page["nextUri"]) if page.get("nextUri") else None

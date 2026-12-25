@@ -2,6 +2,8 @@ import { ChartNoAxesCombined, Maximize2, X } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import { loadReplayBasin, type ReplayBasinSeries } from "../../api/client";
+import { ReplayForecast, useReplayForecast } from "./ReplayForecast";
+import { ReplaySlotStrip } from "./ReplaySlotStrip";
 import "./series.css";
 
 const ReplayChart = lazy(() => import("./ReplayChart"));
@@ -54,34 +56,34 @@ const views: { label: string; unit: string; signals: Signal[] }[] = [
   },
 ];
 const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 3 });
-const hour = new Intl.DateTimeFormat("vi-VN", {
-  timeZone: "Asia/Ho_Chi_Minh",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
 export function ReplaySeries({
   runId,
   basin,
   hours,
   selected,
   onSelect,
+  onGraph,
   localTime,
+  canForecast = false,
+  initialForecast = false,
 }: {
   runId: string;
   basin: string;
   hours: number;
   selected: number;
   onSelect: (index: number) => void;
+  onGraph?: () => void;
   localTime: (stamp: string) => string;
+  canForecast?: boolean;
+  initialForecast?: boolean;
 }) {
   const key = runId + "/" + basin;
   const [state, setState] = useState<{ key: string; data?: ReplayBasinSeries; error?: string } | null>(null);
-  const [mode, setMode] = useState(0);
+  const [mode, setMode] = useState(initialForecast ? views.length : 0);
   const dialog = useRef<HTMLDialogElement>(null);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
+    if (!runId || !basin) return;
     const controller = new AbortController();
     loadReplayBasin(runId, basin, controller.signal)
       .then((data) => {
@@ -96,7 +98,9 @@ export function ReplaySeries({
   }, [key, basin, runId]);
 
   const current = state?.key === key ? state : null;
-  const view = views[mode];
+  const forecast = canForecast && mode === views.length;
+  const forecastData = useReplayForecast(runId, basin, hours, forecast && !!current?.data);
+  const view = views[mode] ?? views[0];
   const samples = useMemo(
     () =>
       current?.data?.slots.map((slot) => ({
@@ -116,19 +120,15 @@ export function ReplaySeries({
   );
   const index = samples.findIndex(({ slot }) => slot.slot_index === selected);
   const focus = samples[index];
-  const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (expanded) dialog.current?.showModal();
-    const row = strip.current;
-    const button = row?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
-    if (row && button) row.scrollLeft = button.offsetLeft - (row.clientWidth - button.offsetWidth) / 2;
-  }, [expanded, index, samples]);
+  }, [expanded]);
 
   const content = (
     <>
       <div className="plot-header">
         <ChartNoAxesCombined size={18} aria-hidden />
-        <h2>{expanded ? "Diễn biến tại lưu vực " + basin : "Diễn biến hồi cứu"}</h2>
+        <h2>{forecast ? "Phát lại dự phóng" : expanded ? "Diễn biến tại lưu vực " + basin : "Diễn biến hồi cứu"}</h2>
         <button
           type="button"
           aria-label={expanded ? "Đóng biểu đồ" : "Phóng to biểu đồ"}
@@ -137,7 +137,7 @@ export function ReplaySeries({
           {expanded ? <X size={17} /> : <Maximize2 size={16} />}
         </button>
       </div>
-      <p className="muted">Gold · Cửa sổ {hours} giờ · Giờ Việt Nam</p>
+      <p className="muted">{forecast ? "Hồi cứu và dự phóng" : "Gold"} · Cửa sổ {hours} giờ · Giờ Việt Nam</p>
       <div className="plot-switch" role="group" aria-label="Chỉ số biểu đồ">
         {views.map(({ label }, i) => (
           <button
@@ -150,7 +150,23 @@ export function ReplaySeries({
             {!expanded && i === 2 ? "CN" : label}
           </button>
         ))}
+        {canForecast && (
+          <button type="button" aria-pressed={forecast} onClick={() => setMode(views.length)}>
+            Dự phóng
+          </button>
+        )}
       </div>
+      {forecast && current?.data ? (
+        <ReplayForecast
+          series={current.data}
+          hours={hours}
+          selected={selected}
+          onSelect={onSelect}
+          onGraph={focus?.slot.release_id ? onGraph : undefined}
+          localTime={localTime}
+          forecast={forecastData}
+        />
+      ) : <>
       <Suspense fallback={<p role="status">Đang tải biểu đồ…</p>}>
         <ReplayChart
           times={times}
@@ -160,22 +176,14 @@ export function ReplaySeries({
           readings={readings}
         />
       </Suspense>
-      <div className="plot-slots" ref={strip}>
-        {samples.map(({ slot, metric }) => (
-          <button
-            key={slot.slot_index}
-            type="button"
-            aria-pressed={slot.slot_index === selected}
-            title={localTime(slot.slot_time)}
-            aria-label={localTime(slot.slot_time) + (metric ? "" : " · Thiếu đánh giá " + hours + " giờ")}
-            onClick={() => onSelect(slot.slot_index)}
-          >
-            {hour.format(new Date(slot.slot_time))}
-            {!metric && " · —"}
-          </button>
-        ))}
-      </div>
+      <ReplaySlotStrip selected={selected} onSelect={onSelect} localTime={localTime} label="Các mốc hồi cứu"
+        slots={samples.map(({ slot, metric }) => ({
+          index: slot.slot_index, time: slot.slot_time, missing: metric ? undefined : "Thiếu đánh giá " + hours + " giờ",
+        }))} />
       {focus && <strong className="plot-time">{localTime(focus.slot.slot_time)}</strong>}
+      {mode === 0 && hours !== 3 && focus?.metric &&
+        (focus.metric.thresholds_mm?.excess_rainfall_mm == null || focus.metric.thresholds_mm?.runoff_mm == null) &&
+        <p className="muted">Chưa có ngưỡng tham chiếu mưa dư/runoff cho cửa sổ này.</p>}
       {focus?.metric ? (
         <div className="plot-values">
           {readings.map(({ name, color, values, dashed }) => (
@@ -197,6 +205,7 @@ export function ReplaySeries({
             : "Mốc này chưa có release hồi cứu."}
         </p>
       )}
+      </>}
     </>
   );
   return (

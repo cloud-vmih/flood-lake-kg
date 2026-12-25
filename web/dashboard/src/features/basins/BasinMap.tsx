@@ -7,6 +7,7 @@ import {
   NavigationControl,
   Popup,
   ScaleControl,
+  type ExpressionSpecification,
   type GeoJSONSource,
 } from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
@@ -18,7 +19,10 @@ import { basinPriority, levels, mapPriority, mapPriorityLabel, residentPriorityL
 import { mapMetrics, type Metric, type PriorityFilter } from "./Overview";
 import { categories, colorScale, isRaster, rasterSampler, valueLabel, type Facilities } from "./mapData";
 import { addLabels, addReferenceLayers } from "./contextLayers";
-import { useDistrictPlaces, type Place, type Focus, type ReferenceKey } from "./geography";
+import { basinReferencePoint, useDistrictPlaces, type Place, type Focus, type ReferenceKey } from "./geography";
+import { basinLayerUpdate } from "./basinSource";
+import type { MapDataLayers } from "./MapDataOverlays";
+import { rainColors, rainMissing, rainStops } from "./rainPalette";
 
 const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };
 const BASINS = "basins";
@@ -26,6 +30,23 @@ const ROUTES = "release-routes";
 const OVERLAY = "release-context";
 const KG = "kg-network";
 const ACCESSIBILITY = "accessibility";
+const SOIL_POINTS = "basin-data-soil";
+
+function bandColor(metric: "runoff_mm" | "soil_moisture", high: number): ExpressionSpecification {
+  const { colors } = colorScale(metric, high);
+  return ["interpolate", ["linear"], ["to-number", ["get", metric]],
+    ...colors.flatMap((color, index) => [index * high / (colors.length - 1), color]),
+  ] as ExpressionSpecification;
+}
+
+function rainFill(hours: number, missing: string): ExpressionSpecification {
+  const value: ExpressionSpecification = ["to-number", ["get", "rainfall_mm"]];
+  const stops = rainStops(hours);
+  return ["case", ["==", ["get", "rainfall_mm"], ["literal", null]], missing,
+    ["<=", value, 0], rainColors[0],
+    ["step", value, rainColors[1], ...stops.slice(2).flatMap((stop, i) => [stop, rainColors[i + 2]])],
+  ];
+}
 
 export default function BasinMap({
   layer,
@@ -57,6 +78,8 @@ export default function BasinMap({
   followHighlight = true,
   published,
   nativeRain,
+  rainHours = 1,
+  dataLayers,
   emphasizeContext = false,
   publicLabels = false,
 }: {
@@ -74,6 +97,8 @@ export default function BasinMap({
   followHighlight?: boolean;
   published: boolean;
   nativeRain?: NativeRainFrame;
+  rainHours?: number;
+  dataLayers?: MapDataLayers;
   emphasizeContext?: boolean;
   publicLabels?: boolean;
   layer: BasinGeometry | null;
@@ -98,6 +123,7 @@ export default function BasinMap({
   const localLoaded = useRef(false);
   const lastFit = useRef("");
   const autoFrame = useRef<{ bounds: LngLatBounds; padding: number; maxZoom: number } | null>(null);
+  const displayed = useRef<BasinGeometry["features"]>([]);
   const select = useRef(onSelect);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
@@ -107,12 +133,18 @@ export default function BasinMap({
   useEffect(() => {
     sampler.current = isRaster(metric) ? rasterSampler(metric) : null;
   }, [metric]);
-  const interaction = useRef({ metric, onPick, pickPoints, published, terrainPriority, selectGraphNode, publicLabels });
-  interaction.current = { metric, onPick, pickPoints, published, terrainPriority, selectGraphNode, publicLabels };
+  const interaction = useRef({ metric, onPick, pickPoints, published, terrainPriority, selectGraphNode, publicLabels, nativeRain, dataLayers });
+  interaction.current = { metric, onPick, pickPoints, published, terrainPriority, selectGraphNode, publicLabels, nativeRain, dataLayers };
 
   useEffect(() => {
     if (!host.current) return;
     let instance: MapLibreMap;
+    let sampleTimer: number | undefined;
+    let sampleRequest: AbortController | undefined;
+    function cancelSample() {
+      window.clearTimeout(sampleTimer);
+      sampleRequest?.abort();
+    }
     try {
       instance = new MapLibreMap({
         container: host.current,
@@ -157,7 +189,7 @@ export default function BasinMap({
     });
     observer.observe(host.current);
     instance.on("load", () => {
-      instance.addSource(BASINS, { type: "geojson", data: EMPTY });
+      instance.addSource(BASINS, { type: "geojson", data: EMPTY, promoteId: "basin_id" });
       instance.addLayer({
         id: "basin-fill",
         type: "fill",
@@ -183,6 +215,16 @@ export default function BasinMap({
         source: BASINS,
         paint: { "line-color": "#173744", "line-width": 1, "line-opacity": 0.85 },
       });
+      instance.addLayer({
+        id: "basin-data-rain", type: "fill", source: BASINS, layout: { visibility: "none" },
+        filter: ["!=", ["get", "rainfall_mm"], ["literal", null]],
+        paint: { "fill-color": rainFill(1, "transparent") },
+      }, "basin-boundary");
+      instance.addLayer({
+        id: "basin-data-runoff", type: "line", source: BASINS, layout: { visibility: "none" },
+        filter: ["!=", ["get", "runoff_mm"], ["literal", null]],
+        paint: { "line-width": 6, "line-color": bandColor("runoff_mm", 50), "line-dasharray": [1.5, 1.5] },
+      }, "basin-boundary");
       instance.addLayer({
         id: "basin-forecast-rain-exceeds",
         type: "line",
@@ -210,6 +252,22 @@ export default function BasinMap({
         filter: ["==", ["get", "basin_id"], ""],
         paint: { "line-color": "#e8fafa", "line-width": 2.6 },
       });
+      instance.addSource(SOIL_POINTS, { type: "geojson", data: EMPTY });
+      instance.addLayer({
+        id: SOIL_POINTS, type: "circle", source: SOIL_POINTS, layout: { visibility: "none" },
+        paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 7, 3, 11, 6],
+          "circle-color": bandColor("soil_moisture", 0.6), "circle-stroke-color": "#193347", "circle-stroke-width": 1 },
+      }, "basin-selected");
+      instance.addLayer({
+        id: "basin-data-risk-casing", type: "line", source: BASINS, layout: { visibility: "none" },
+        paint: { "line-width": 3, "line-color": "#24323e", "line-opacity": 0.82 },
+      }, "basin-selected");
+      instance.addLayer({
+        id: "basin-data-risk", type: "line", source: BASINS, layout: { visibility: "none" },
+        paint: { "line-width": 1.7, "line-color": ["match", ["get", "display_priority"],
+          "PRIORITY_REVIEW", levels.PRIORITY_REVIEW.color, "MONITOR", levels.MONITOR.color,
+          "NOT_FLAGGED", levels.NOT_FLAGGED.color, levels.UNKNOWN.color] },
+      }, "basin-selected");
       addReferenceLayers(instance);
       instance.addSource("points", { type: "geojson", data: EMPTY });
       instance.addSource(OVERLAY, { type: "geojson", data: EMPTY });
@@ -335,6 +393,7 @@ export default function BasinMap({
         instance.setFilter("commune-focus", ["==", ["to-string", ["get", "code"]], code]);
       }
       function hide() {
+        cancelSample();
         outline("");
         tooltip.hidden = true;
         canvas.style.cursor = "";
@@ -342,7 +401,8 @@ export default function BasinMap({
       instance.on("mouseleave", hide);
       instance.on("movestart", hide);
       instance.on("mousemove", (event) => {
-        const { pickPoints, metric, published, terrainPriority } = interaction.current;
+        cancelSample();
+        const { pickPoints, metric, published, terrainPriority, nativeRain, dataLayers } = interaction.current;
         const hits = instance.queryRenderedFeatures(event.point, {
           layers: pickPoints
             ? ["pick-points"]
@@ -387,7 +447,7 @@ export default function BasinMap({
           const label = sampler.current?.(event.lngLat.lng, event.lngLat.lat);
           if (label) info.push(mapMetrics[metric].label + " · " + label);
           if (basin && published && metric === "elevation" && terrainPriority) info.push(mapPriorityLabel(basin));
-        } else if (basin && metric !== "priority") {
+        } else if (basin && metric !== "priority" && !nativeRain) {
           info.push(
             mapMetrics[metric].label +
               " · " +
@@ -403,10 +463,45 @@ export default function BasinMap({
         } else if (basin && published && !basinNamedByKg) {
           info.push(interaction.current.publicLabels ? residentPriorityLabels[basinPriority(basin)] : mapPriorityLabel(basin));
         }
+        if (basin && dataLayers && !pickPoints) {
+          for (const signal of ["rainfall_mm", "runoff_mm", "soil_moisture"] as const) {
+            if (dataLayers[signal] === undefined) continue;
+            const { label, unit } = mapMetrics[signal];
+            const value = basin[signal];
+            info.push(label + " · " + (typeof value === "number" ? valueLabel(value) + " " + unit : "Thiếu dữ liệu"));
+          }
+        }
         if (road) info.push([road.name || road.ref || "Đường OSM", road.highway].filter(Boolean).join(" · "));
         if (river) info.push("Sông suối · Bậc " + river.order);
         if (pickPoints && !other) {
           info.push(`Ghim tại ${event.lngLat.lat.toFixed(5)}, ${event.lngLat.lng.toFixed(5)}`);
+        }
+        if (!pickPoints && nativeRain?.sample_url) {
+          const { lng, lat } = event.lngLat;
+          const [west, south, east, north] = nativeRain.bounds;
+          if (lng >= west && lng < east && lat > south && lat <= north) {
+            const url = new URL(nativeRain.sample_url, location.origin);
+            url.searchParams.set("lon", String(lng));
+            url.searchParams.set("lat", String(lat));
+            if (url.origin === location.origin) {
+              info.push("Mưa theo ô nguồn");
+              sampleTimer = window.setTimeout(async () => {
+                const controller = new AbortController();
+                sampleRequest = controller;
+                try {
+                  const response = await fetch(url, { signal: controller.signal });
+                  if (!response.ok) return;
+                  const { value, unit } = await response.json() as { value: number | null; unit: string };
+                  if (!controller.signal.aborted && interaction.current.nativeRain?.sample_url === nativeRain.sample_url) {
+                    tooltip.textContent = [...info.filter(Boolean), value == null ? "Thiếu dữ liệu"
+                      : value.toLocaleString("vi-VN", { maximumSignificantDigits: 8 }) + " " + unit].join("\n");
+                  }
+                } catch {
+                  // Pointer movement cancels a sample before the next cell is read.
+                }
+              }, 170);
+            }
+          }
         }
         if (!info.some(Boolean)) {
           hide();
@@ -476,30 +571,67 @@ export default function BasinMap({
       setReady(true);
     });
     return () => {
+      cancelSample();
       observer.disconnect();
       instance.remove();
       map.current = null;
       lastFit.current = "";
+      displayed.current = [];
     };
   }, []);
 
   useEffect(() => {
     if (!ready || !map.current) return;
+    const source = map.current.getSource<GeoJSONSource>(BASINS);
+    if (!source) return;
+    const features = (layer?.features ?? [])
+      .filter(({ properties }) => filter === "ALL" || mapPriority(properties) === filter)
+      .map((feature) => ({
+        ...feature,
+        properties: { ...feature.properties, display_priority: mapPriority(feature.properties) },
+      }));
+    const diff = basinLayerUpdate(displayed.current, features);
+    if (diff) source.updateData(diff);
+    else source.setData({ type: "FeatureCollection", features });
+    displayed.current = features;
+  }, [ready, layer, filter]);
+
+  useEffect(() => {
     const instance = map.current;
-    const source = instance.getSource<GeoJSONSource>(BASINS);
-    source?.setData(
-      layer
-        ? {
-            type: "FeatureCollection",
-            features: layer.features
-              .filter(({ properties }) => filter === "ALL" || mapPriority(properties) === filter)
-              .map((feature) => ({
-                ...feature,
-                properties: { ...feature.properties, display_priority: mapPriority(feature.properties) },
-              })),
-          }
-        : EMPTY,
-    );
+    if (!ready || !instance) return;
+    const visible = dataLayers?.soil_moisture !== undefined;
+    instance.getSource<GeoJSONSource>(SOIL_POINTS)?.setData({
+      type: "FeatureCollection",
+      features: visible ? displayed.current.flatMap(feature => {
+        const value = feature.properties.soil_moisture;
+        const point = typeof value === "number" ? basinReferencePoint(feature) : undefined;
+        return point ? [{ type: "Feature", geometry: { type: "Point", coordinates: point },
+          properties: { soil_moisture: value } }] : [];
+      }) : [],
+    });
+  }, [ready, layer, filter, dataLayers?.soil_moisture !== undefined]);
+
+  useEffect(() => {
+    const instance = map.current;
+    if (!ready || !instance) return;
+    const layers = [
+      ["basin-data-rain", "fill-opacity", dataLayers?.rainfall_mm],
+      ["basin-data-runoff", "line-opacity", dataLayers?.runoff_mm],
+      [SOIL_POINTS, "circle-opacity", dataLayers?.soil_moisture],
+    ] as const;
+    for (const [id, property, opacity] of layers) {
+      instance.setLayoutProperty(id, "visibility", opacity === undefined ? "none" : "visible");
+      if (opacity !== undefined) instance.setPaintProperty(id, property, opacity);
+    }
+    instance.setPaintProperty(SOIL_POINTS, "circle-stroke-opacity", dataLayers?.soil_moisture ?? 0);
+    instance.setPaintProperty("basin-data-rain", "fill-color", rainFill(rainHours, "transparent"));
+    for (const id of ["basin-data-risk", "basin-data-risk-casing"])
+      instance.setLayoutProperty(id, "visibility", dataLayers && published ? "visible" : "none");
+  }, [ready, dataLayers, rainHours, published]);
+
+  useEffect(() => {
+    if (!ready || !map.current) return;
+    const instance = map.current;
     if (metric === "priority") {
       instance.setPaintProperty("basin-fill", "fill-color", [
         "match",
@@ -516,6 +648,8 @@ export default function BasinMap({
         trialLevels.OUT_OF_SEASON.color,
         levels.UNKNOWN.color,
       ]);
+    } else if (metric === "rainfall_mm") {
+      instance.setPaintProperty("basin-fill", "fill-color", rainFill(rainHours, rainMissing));
     } else if (!isRaster(metric)) {
       const { colors, high } = colorScale(
         metric,
@@ -553,7 +687,7 @@ export default function BasinMap({
       instance.fitBounds(bounds, { padding: 32, duration: 0, maxZoom: 11 });
       lastFit.current = version;
     }
-  }, [ready, layer, version, filter, metric]);
+  }, [ready, layer, version, metric, rainHours]);
 
   useEffect(() => {
     if (!ready) return;
@@ -767,7 +901,9 @@ export default function BasinMap({
     if (focus.point) {
       instance.easeTo({ center: focus.point as [number, number], zoom: focus.facilityName ? 14 : 11, duration: 450 });
     } else {
-      const features = layer?.features.filter((f) => !focus.basin || f.properties.basin_id === focus.basin);
+      const group = focus.basinGroup && new Set(focus.basinGroup);
+      const features = layer?.features.filter((f) => group ? group.has(f.properties.basin_id)
+        : !focus.basin || f.properties.basin_id === focus.basin);
       if (!features?.length) return;
       const bounds = new LngLatBounds();
       for (const { geometry: g } of features) {
@@ -785,10 +921,14 @@ export default function BasinMap({
 
   useEffect(() => {
     if (!ready || !map.current || !focus?.point || !focus.facilityName) return;
+    const contents = document.createElement("div");
     const name = document.createElement("strong");
     name.textContent = focus.facilityName;
-    const searchedFacility = new Popup({ closeButton: true }).setLngLat(focus.point as [number, number])
-      .setDOMContent(name).addTo(map.current);
+    contents.append(name, document.createElement("br"), focus.facilityKind ?? "Công trình");
+    const searchedFacility = new Popup({ closeButton: true, className: "asset-popup", maxWidth: "260px" })
+      .setLngLat(focus.point as [number, number]).setDOMContent(contents).addTo(map.current);
+    const close = searchedFacility.getElement().querySelector("button");
+    close?.setAttribute("aria-label", "Đóng thông tin công trình");
     return () => { searchedFacility.remove(); };
   }, [ready, focus]);
 
@@ -842,16 +982,21 @@ export default function BasinMap({
   useEffect(() => {
     if (!ready || !map.current) return;
     popup.current?.remove();
-    for (const id of ["landcover", "elevation"])
-      map.current.setLayoutProperty(id, "visibility", metric === id ? "visible" : "none");
+    for (const id of ["landcover", "elevation"] as const) {
+      const overlay = dataLayers?.[id];
+      map.current.setLayoutProperty(id, "visibility", metric === id || overlay !== undefined ? "visible" : "none");
+      map.current.setPaintProperty(id, "raster-opacity", overlay ?? 0.91);
+    }
     map.current.setLayoutProperty("basin-terrain-priority", "visibility",
       metric === "elevation" && terrainPriority && published ? "visible" : "none");
     const fillOpacity = nativeRain || isRaster(metric) ? 0
-      : Math.min(opacity, metric !== "priority" ? 0.92 : published ? 1 : 0.24);
+      : dataLayers ? Math.min(opacity, 0.19)
+        : metric === "rainfall_mm" ? Math.min(1, opacity + 0.19)
+        : Math.min(opacity, metric !== "priority" ? 0.92 : published ? 1 : 0.24);
     map.current.setPaintProperty("basin-fill", "fill-opacity", emphasizeContext
       ? ["case", ["==", ["get", "basin_id"], selected], fillOpacity * 0.75, fillOpacity * 0.35]
       : fillOpacity);
-  }, [ready, published, metric, opacity, terrainPriority, nativeRain, emphasizeContext, selected]);
+  }, [ready, published, metric, opacity, terrainPriority, nativeRain, emphasizeContext, selected, dataLayers]);
   useEffect(() => {
     if (!ready || !map.current) return;
     popup.current?.remove();

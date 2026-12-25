@@ -96,7 +96,7 @@ x-grid-live: &grid-live
   profiles: [live-grid]
   user: "${AIRFLOW_UID:?run make lakehouse-init}:0"
   entrypoint: [python, -m, flashflood_data.live.grid_services]
-  environment:
+  environment: &grid-live-environment
     <<: *airflow-environment
     LIVE_KAFKA_BOOTSTRAP: kafka:29092
     LIVE_REDIS_URL: redis://redis:6379/0
@@ -187,9 +187,9 @@ services:
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/simulations/capabilities', timeout=2).close()"]
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3).close()"]
       interval: 5s
-      timeout: 3s
+      timeout: 4s
       retries: 12
       start_period: 20s
 
@@ -199,11 +199,18 @@ services:
     environment:
       <<: *simulation-environment
       LIVE_KAFKA_BOOTSTRAP: kafka:29092
+      LIVE_WORKER_ACTIVITY_FILE: /tmp/floodlake-worker-activity.json
     depends_on:
       simulation-redis:
         condition: service_healthy
       simulation-topic-init:
         condition: service_completed_successfully
+    healthcheck: &simulation-worker-health
+      test: [CMD, python, -m, flashflood_data.live.worker_activity, --max-age, "90"]
+      interval: 15s
+      timeout: 4s
+      retries: 5
+      start_period: 20s
 
   simulation-dispatch:
     <<: *simulation
@@ -214,6 +221,16 @@ services:
       LIVE_AIRFLOW_USER: ${AIRFLOW_ADMIN_USERNAME:-admin}
       LIVE_AIRFLOW_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-}
 
+      LIVE_WORKER_ACTIVITY_FILE: /tmp/floodlake-worker-activity.json
+    depends_on:
+      simulation-redis:
+        condition: service_healthy
+      airflow-api-server:
+        condition: service_healthy
+    healthcheck:
+      <<: *simulation-worker-health
+      test: [CMD, python, -m, flashflood_data.live.worker_activity, --max-age, "240"]
+
   grid-weather-collector:
     <<: *grid-live
     command: [collect]
@@ -221,10 +238,23 @@ services:
   grid-weather-worker:
     <<: *grid-live
     command: [worker]
+    environment:
+      <<: *grid-live-environment
+      LIVE_WORKER_ACTIVITY_FILE: /tmp/floodlake-worker-activity.json
+    healthcheck:
+      <<: *simulation-worker-health
+      test: [CMD, python, -m, flashflood_data.live.worker_activity, --max-age, "300"]
 
   grid-weather-archive:
     <<: *grid-live
     command: [archive]
+    environment:
+      <<: *grid-live-environment
+      LIVE_WORKER_ACTIVITY_FILE: /tmp/floodlake-worker-activity.json
+    healthcheck:
+      <<: *simulation-worker-health
+      # The archive can wait for an Airflow run before it commits its next offset.
+      test: [CMD, python, -m, flashflood_data.live.worker_activity, --max-age, "2850"]
 
   kafka:
     image: apache/kafka:4.1.2
@@ -605,6 +635,7 @@ services:
       AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?run make lakehouse-init}
       FLOOD_REVIEW_AIRFLOW_PASSWORD: ${FLOOD_REVIEW_AIRFLOW_PASSWORD:-}
       ROAD_STATUS_AIRFLOW_PASSWORD: ${ROAD_STATUS_AIRFLOW_PASSWORD:-}
+      DASHBOARD_AIRFLOW_PASSWORD: ${DASHBOARD_AIRFLOW_PASSWORD:-}
     command:
       - bash
       - -c
@@ -622,6 +653,7 @@ services:
         fi
         sh /opt/flashflood/tools/bootstrap/init_flood_review_airflow.sh
         sh /opt/flashflood/tools/bootstrap/init_road_status_airflow.sh
+        sh /opt/flashflood/tools/bootstrap/init_dataops_airflow.sh
         airflow pools set source_landing_writer 1 "Serializes local catalog and Iceberg writers"
         airflow pools set bronze_writer 1 "Serializes Bronze Iceberg writers"
         airflow pools set weather_fetch 4 "Limits concurrent dynamic provider requests"
@@ -671,6 +703,9 @@ services:
     environment:
       <<: *airflow-environment
       AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
+      # Leave time for Airflow provider discovery on a busy local machine.
+      AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT: "90"
+      AIRFLOW__DAG_PROCESSOR__DAG_FILE_PROCESSOR_TIMEOUT: "120"
     depends_on:
       airflow-init:
         condition: service_completed_successfully
@@ -758,8 +793,12 @@ services:
       FLOOD_REVIEW_TOKEN: ${FLOOD_REVIEW_TOKEN:-}
       FLOOD_REVIEW_AIRFLOW_URL: http://airflow-api-server:8080
       FLOOD_REVIEW_AIRFLOW_PASSWORD: ${FLOOD_REVIEW_AIRFLOW_PASSWORD:-}
+      FLOOD_REVIEW_SPARK_GATEWAY_URL: http://spark-submit-gateway:8090
+      FLOOD_REVIEW_SPARK_MASTER_UI_URL: http://spark-master:8080
       ROAD_STATUS_AIRFLOW_PASSWORD: ${ROAD_STATUS_AIRFLOW_PASSWORD:-}
       DASHBOARD_TRINO_URL: http://trino:8080
+      DASHBOARD_AIRFLOW_PASSWORD: ${DASHBOARD_AIRFLOW_PASSWORD:-}
+      DASHBOARD_AIRFLOW_WEB_URL: ${DASHBOARD_AIRFLOW_WEB_URL:-http://127.0.0.1:8080}
       DASHBOARD_ROUTING_URL: http://dashboard-routing:8099
       DASHBOARD_LIVE_TRIAL_ENABLED: ${DASHBOARD_LIVE_TRIAL_ENABLED:-false}
       LIVE_PDIR_REFERENCE_SET_ID: ${LIVE_PDIR_REFERENCE_SET_ID:-}
@@ -791,9 +830,9 @@ services:
     ports:
       - "127.0.0.1:8098:8080"
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).close()"]
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=5).close()"]
       interval: 15s
-      timeout: 5s
+      timeout: 6s
       retries: 5
     restart: unless-stopped
     networks: [lakehouse]

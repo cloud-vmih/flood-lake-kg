@@ -21,6 +21,7 @@ class ReplayRequest(BaseModel):
     replay_kind: Literal["retrospective"] = "retrospective"
     release_ids: tuple[str, ...] = Field(min_length=1, max_length=MAX_SLOTS)
     fill_missing: bool = False
+    upgrade_assessment_windows: bool = False
 
     @model_validator(mode="after")
     def validate_timeline(self):
@@ -34,6 +35,8 @@ class ReplayRequest(BaseModel):
             raise ValueError("replay requires a bounded timeline and warm-up before the first slot")
         if len(set(self.release_ids)) != len(self.release_ids):
             raise ValueError("replay release IDs must be unique")
+        if self.upgrade_assessment_windows and not self.fill_missing:
+            raise ValueError("assessment window upgrades require automatic replay fill")
         if self.fill_missing and not 3 <= (self.timeline_start - self.warmup_start) // timedelta(hours=1) <= 168:
             raise ValueError("automatic replay requires 3 to 168 hours of warm-up")
         object.__setattr__(self, "release_ids", tuple(sorted(self.release_ids)))

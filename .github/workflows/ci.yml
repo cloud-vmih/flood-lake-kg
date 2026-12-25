@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      lakehouse_smoke:
+        description: Build and test a disposable lakehouse
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            requirements/*.txt
+      - run: make setup
+      - run: .venv/bin/python -m pip install --no-deps --editable .
+      - run: make lint
+      - run: make test
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web/dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm test -- --workers=1 --reporter=line,html
+        env:
+          PLAYWRIGHT_HTML_OPEN: never
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: dashboard-playwright
+          path: |
+            web/dashboard/playwright-report
+            web/dashboard/test-results
+          if-no-files-found: ignore
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose with generated test configuration
+        run: |
+          export ENV_FILE="$RUNNER_TEMP/lakehouse-ci.env"
+          export LAKEHOUSE_DATA_ROOT="$RUNNER_TEMP/lakehouse-ci-config"
+          tools/bootstrap/init_lakehouse_env.sh
+          docker compose --env-file "$ENV_FILE" --profile '*' config --quiet
+
+  lakehouse-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.lakehouse_smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      COMPOSE_PROJECT_NAME: floodlakekg-ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare temporary lakehouse
+        run: |
+          echo "LAKEHOUSE_DATA_ROOT=$RUNNER_TEMP/lakehouse-ci-smoke" >> "$GITHUB_ENV"
+      - name: Check Airflow DAGs and Spark writes to Iceberg
+        run: |
+          make spark-smoke
+          make lakehouse-smoke
+          docker compose exec -T airflow-api-server airflow dags list --output json |
+            python3 -c '
+          import json, sys
+          expected = {"gold_basin_flood_assessment", "gold_impact_and_publish", "kg_graph_sync"}
+          missing = expected - {dag["dag_id"] for dag in json.load(sys.stdin)}
+          if missing:
+              sys.exit(f"Missing Airflow DAGs: {sorted(missing)}")
+          '
+          docker compose exec -T airflow-api-server airflow dags list-import-errors --output json |
+            python3 -c 'import json, sys; errors = json.load(sys.stdin); sys.exit("Airflow DAG import errors" if errors else 0)'
+      - name: Check dashboard identity through the public gateway
+        run: |
+          docker compose --profile spark stop spark-submit-gateway spark-worker spark-master
+          make dashboard-up
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8097/api/v1/me |
+            python3 -c 'import json, sys; assert json.load(sys.stdin)["authenticated"] is False'
+      - name: Remove disposable stack
+        if: always()
+        run: |
+          if test -f .env; then
+            docker compose --profile '*' down --volumes --remove-orphans
+          fi

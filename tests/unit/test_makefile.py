@@ -65,8 +65,6 @@ def test_all_down_matches_all_up_profiles_without_removing_data() -> None:
     assert "--rmi" not in down
 
 
-def test_simulation_checks_the_service_before_dashboard_authorization() -> None:
+def test_simulation_uses_group_startup_with_internal_readiness() -> None:
     command = subprocess.check_output(["make", "--dry-run", "simulation-up"], text=True)
-    assert "kafka redis simulation-api simulation-worker" in command
-    assert "exec -T simulation-api" in command
-    assert "http://127.0.0.1:8080/api/v1/simulations/capabilities" in command
+    assert "bash tools/bootstrap/stack_profiles.sh up simulation" in command

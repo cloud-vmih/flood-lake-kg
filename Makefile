@@ -53,40 +53,28 @@ lakehouse-init:
 	tools/bootstrap/init_lakehouse_env.sh
 	docker compose config --quiet
 
-lakehouse-up: lakehouse-init
-	tools/bootstrap/check_docker_access.sh
-	docker compose build minio airflow-api-server
-	docker compose up -d --wait postgres minio polaris airflow-api-server airflow-scheduler airflow-dag-processor
-	docker compose run --no-deps --rm polaris-bootstrap
+lakehouse-up: core-up
 
-lakehouse-all-up: lakehouse-init
-	tools/bootstrap/check_docker_access.sh
-	docker compose --profile query --profile query-ui --profile spark --profile kg up -d --wait postgres minio polaris airflow-api-server airflow-scheduler airflow-dag-processor trino spark-master spark-worker spark-submit-gateway neo4j gold-impact-worker
+lakehouse-all-up: core-up
+	docker compose --profile query --profile query-ui --profile spark --profile kg up -d --wait \
+		trino spark-master spark-worker spark-submit-gateway neo4j gold-impact-worker
 	docker compose --profile query --profile query-ui up -d --no-deps --force-recreate --wait cloudbeaver
-	docker compose run --no-deps --rm polaris-bootstrap
 
-.PHONY: stack-up dashboard-up simulation-up
-stack-up: lakehouse-init
+.PHONY: stack-up core-up dashboard-up live-up simulation-up event-publish-up event-publish-status stack-down core-down dashboard-down live-down simulation-down ops-status
+stack-up core-up dashboard-up live-up simulation-up event-publish-up: %-up: lakehouse-init
 	tools/bootstrap/check_docker_access.sh
-	docker compose up -d --wait postgres minio polaris
-	docker compose run --no-deps --rm polaris-bootstrap
-	@services="$$(docker compose --profile '*' config --services)" && \
-	services="$$(printf '%s\n' "$$services" | awk '$$0 != "spark-submit" && $$0 != "polaris-bootstrap"')" && \
-	test -n "$$services" && \
-	LIVE_SIMULATION_ENABLED=true docker compose --profile '*' up -d --wait $$services
+	bash tools/bootstrap/stack_profiles.sh up $*
 
-dashboard-up: lakehouse-init
+stack-down core-down dashboard-down live-down simulation-down: %-down:
 	tools/bootstrap/check_docker_access.sh
-	docker compose --profile query --profile kg --profile live up -d --wait \
-		neo4j redis dashboard-routing dashboard-api dashboard-web
-	@printf '%s\n' 'http://127.0.0.1:8097/'
+	bash tools/bootstrap/stack_profiles.sh down $*
 
-simulation-up: lakehouse-init
+event-publish-status:
 	tools/bootstrap/check_docker_access.sh
-	docker compose --profile '*' up -d --wait \
-		trino neo4j kafka redis simulation-api simulation-worker dashboard-routing dashboard-api dashboard-web \
-		airflow-api-server airflow-scheduler airflow-dag-processor gold-impact-worker simulation-dispatch
-	@docker compose --profile '*' exec -T simulation-api python -c 'import json,sys,urllib.request; flags=json.load(urllib.request.urlopen("http://127.0.0.1:8080/api/v1/simulations/capabilities", timeout=10)); flags.get("enabled") or sys.exit("Simulation unavailable. Check LIVE_SIMULATION_ENABLED and simulation-api."); print("http://127.0.0.1:8097/?mode=simulation", "Gold:", flags.get("gold_enabled"))'
+	bash tools/bootstrap/stack_profiles.sh status event-publish
+
+ops-status:
+	@$(VENV_PYTHON) -m tools.smoke.pipeline_health_review --operations --kafka-bootstrap 127.0.0.1:9092 $(if $(OPS_HISTORY),--history "$(OPS_HISTORY)")
 
 lakehouse-status:
 	tools/bootstrap/check_docker_access.sh

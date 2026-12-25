@@ -120,10 +120,44 @@ npm test
 Đặt `DASHBOARD_CHROME=/usr/bin/google-chrome` nếu dùng Chrome có sẵn.
 `npm run dev` chuyển các request API tới `127.0.0.1:8098`.
 
-Khi stack local đã có phiên hồi cứu 26–27/07/2025, chạy bài kiểm thử dùng
-trực tiếp release, graph và mạng đường đã công bố.
+Bộ test mặc định dùng fixture Playwright. Vite trả 404 cho yêu cầu API chưa có
+fixture trong lần chạy test. GitHub Actions chạy bộ này với Node.js 22 và
+Chromium. Job kiểm thử Compose chỉ đọc cấu hình đã sinh.
+
+### Kiểm tra replay qua cổng công khai
+
+Lấy ID phiên đã công bố từ `/api/v1/public/replays?scope_id=<scope_id>`.
+Đặt `DASHBOARD_REPLAY_ID` theo phiên muốn kiểm và chạy từ `web/dashboard`.
 
 ```bash
 DASHBOARD_DATA_SMOKE=1 DASHBOARD_TEST_URL=http://127.0.0.1:8097 \
-  npx playwright test published-data.spec.ts --workers=1
+  DASHBOARD_REPLAY_ID="$DASHBOARD_REPLAY_ID" \
+  npx playwright test published-data.spec.ts --workers=1 --grep 'only public API'
 ```
+
+### Kiểm tra KG và định tuyến bằng tài khoản thử nghiệm
+
+Trên stack thử nghiệm đã có dữ liệu phát lại, chạy
+`.venv/bin/python tools/smoke/dashboard_oidc.py --serve` từ thư mục gốc.
+Giữ phiên này hoạt động trong khi chạy Playwright. Dùng trường `dashboard`
+trong JSON của công cụ làm `DASHBOARD_TEST_URL`, trường `analyst_state`
+làm `DASHBOARD_ANALYST_STATE` và trường `officer_state` làm
+`DASHBOARD_OFFICER_STATE`. Các tệp phiên chứa cookie thử nghiệm và nằm trong
+thư mục tạm của công cụ.
+
+Đặt `DASHBOARD_REPLAY_ID` cho phiên ngắn của bộ mẫu 26–27/07/2025.
+Đặt thêm `DASHBOARD_FULL_REPLAY_ID` cho phiên đủ 12 mốc của cùng bộ mẫu
+để chạy ca điều phối. Mặc định bài kiểm tra dùng hai lưu vực `4120068000`
+và `4121025390` tương ứng. Các biến `DASHBOARD_SHORT_REPLAY_BASIN` và
+`DASHBOARD_FULL_REPLAY_BASIN` đổi lưu vực khi cần.
+Đặt `DASHBOARD_EXPECT_WINDOWS=1,3,6` khi kiểm release ghim đủ ba cửa sổ.
+Bài test kiểm giá trị mưa thực trong từng cửa sổ được yêu cầu.
+
+```bash
+DASHBOARD_DATA_SMOKE=1 npx playwright test published-data.spec.ts --workers=1
+```
+
+Bỏ qua bài kiểm thử dữ liệu đã công bố khi thiếu ID hoặc thiếu phiên OIDC
+cần thiết. Workflow có lượt chạy lakehouse thử theo yêu cầu để kiểm tra nạp
+DAG, Spark ghi Iceberg và cổng dashboard với catalog tạm. Bộ đó dùng dữ liệu
+mẫu của smoke Spark.

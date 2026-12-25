@@ -84,7 +84,9 @@ test("creates a dry scenario with local times and separate hourly arrays, then s
     return route.fulfill({ json: status });
   });
   await page.goto("/?mode=simulation");
-  await expect(page.getByText(label)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mô phỏng", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel("Giờ kết thúc đầu tiên")).toBeVisible();
+  await expect(page.getByLabel("Chọn lưu vực").getByRole("option", { name: "11", exact: true })).toHaveCount(1);
   await page.getByLabel("Giờ kết thúc đầu tiên").fill("2026-12-18T08:00");
   await page.getByLabel("Chọn lưu vực").selectOption("11");
   await page.getByLabel("Mưa giờ 1 (mm)", { exact: true }).fill("5");

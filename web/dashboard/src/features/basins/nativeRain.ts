@@ -9,8 +9,6 @@ export const nativeRainSources = [
   ["ifs_openmeteo", "IFS Open-Meteo"],
 ] as const;
 
-export const nativeRainColors = ["#2b5061", "#4ec7e4", "#2c82ff", "#5059f1", "#a935df", "#f97065"];
-
 export const nativeValueKinds: Record<string, string> = {
   rate: "Cường độ mưa",
   interval_sum: "Tổng mưa trong cửa sổ",
@@ -35,6 +33,7 @@ export interface NativeRainFrame {
   bronze_snapshot_id: string;
   grid_snapshot_id: string;
   tile_url: string;
+  sample_url?: string;
   max_zoom: number;
 }
 

@@ -47,6 +47,7 @@ GOLD_IMPACT_SCHEMAS = {
         pipeline_run_id string !
         status string !
         simulation_id string ?
+        assessment_window_refs json ?
     """,
     BASIN_IMPACT: """
         release_id string !

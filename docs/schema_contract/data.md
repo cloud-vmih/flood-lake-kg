@@ -335,7 +335,8 @@ Rule/threshold nằm trong code/config có version; bảng này lưu **kết qu�
 | `scope_id`, `run_mode`, `product_view`, `generation` | string !, string !, string !, long ! | Context công bố và số thứ tự tăng trong context. `run_mode` theo assessment. Contract release chính thức dùng `CURRENT` và dành `PROJECTED` cho nhánh dự phóng. |
 | `target_times` | list<timestamp> ! | Tập mốc UTC được công bố. Mỗi `target_time` của bảng con phải thuộc tập này. |
 | `as_of_time`, `road_status_time`, `published_at`, `freshness_deadline` | timestamp ! | Mốc biết dữ liệu, mốc hiệu lực dùng để chọn báo cáo đường, giờ phát hành và hạn độ mới của release. |
-| `assessment_set_ids` | list<string> ! FK | Các tập assessment đã audit. Snapshot và vai trò các bảng đầu vào nằm trong `input_snapshot_refs`. |
+| `assessment_set_ids` | list<string> ! FK | Các tập đánh giá CURRENT 3 giờ đã audit dùng cho Impact, Routing và báo cáo ưu tiên. |
+| `assessment_window_refs` | json ? | Danh sách `{target_time, window_hours, assessment_set_id}` với cửa sổ 1, 3 hoặc 6 giờ. Tất cả bộ đọc từ cùng snapshot Gold trong `input_snapshot_refs`. Tham chiếu 3 giờ khớp `assessment_set_ids`. Bản cũ và bản mô phỏng có thể để null. |
 | `basin_version`, `graph_version`, `road_version`, `routing_aoi_version` | string ! | Phiên bản basin, KG, mạng đường và AOI định tuyến cần ghim đồng thời. |
 | `routing_profile_version`, `access_build_version`, `routing_policy_id` | string ! | Phiên bản hồ sơ chi phí, bộ điểm nối và policy lọc cạnh dùng trong release. |
 | `input_snapshot_refs` | json ! | Danh sách `{table_name, iceberg_snapshot_id, role}` cho assessment, mapping, dân số, cơ sở, graph nền, hồ sơ chi phí, điểm nối và evidence đường. |
@@ -345,6 +346,8 @@ Rule/threshold nằm trong code/config có version; bảng này lưu **kết qu�
 | `pipeline_run_id`, `status` | string ! FK, string ! | Run lần đầu công bố, tham chiếu `meta.pipeline_runs`. Manifest chỉ nhận trạng thái `PUBLISHED`. |
 
 Metadata của run đang xử lý hoặc thất bại nằm trong `meta.pipeline_runs`. Truy vết DQ và snapshot qua `meta.quality_results`, `meta.table_snapshot_ref` và `meta.lineage_edges`. Serving chọn bản hợp lệ mới nhất trong đúng context theo thời điểm hiệu lực rồi đến generation. Bản bổ sung lịch sử vẫn truy được theo ID. Replay chọn release theo slot và cutoff. Khi bằng chứng đóng hoặc mở đường hết hiệu lực làm đổi tập facts, pipeline đánh giá lại tại mốc phù hợp và công bố release mới nếu kết quả thay đổi.
+
+Cửa sổ phân tích bổ sung chỉ được ghim sau khi đối chiếu nhóm đánh giá trong audit, phạm vi basin và snapshot Gold đã chốt. Bản đồ trả `available_assessment_windows` theo mốc và `assessment_window_status` cho cửa sổ đang xem. Trạng thái `MISSING` vẫn giữ ranh giới và tách khỏi `data_status` của từng lưu vực. Bản đồ mưa ngoài Gold có thể hiển thị giá trị Silver theo snapshot ghi kèm. Release và Replay đã công bố giữ nguyên tham chiếu sau backfill.
 
 Bằng chứng coverage là danh sách khóa đã kiểm đầy đủ trong một artifact bất
 biến, có schema version và cùng `road_version` với manifest. Kích thước tập

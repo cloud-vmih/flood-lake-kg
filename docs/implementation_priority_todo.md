@@ -18,6 +18,7 @@ nghiệm thu production; xem [hướng dẫn](../src/flashflood_data/pipelines/s
 
 ## Cách sử dụng file này
 
+- Các việc từ lượt nghiệm thu Dashboard được theo dõi trong [ticket Dashboard FloodLakeKG](dashboard-feedback-tickets.vi.md).
 - Đây là master backlog và thứ tự ưu tiên tổng thể.
 - Mỗi checkbox cấp `P` là một milestone có thể nghiệm thu độc lập.
 - Các plan tiếng Anh và tiếng Việt cùng tên là hai bản của cùng một kế hoạch, không phải hai task khác nhau.

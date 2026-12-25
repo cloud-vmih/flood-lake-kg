@@ -4,27 +4,35 @@ from datetime import UTC, datetime
 
 from airflow.sdk import dag, get_current_context, task
 
-from flashflood_data.pipelines.silver_road.pipeline import RoadBuildPlan
-from flashflood_data.pipelines.silver_road.runtime import build_road_runtime
-
 
 @task(retries=1, retry_exponential_backoff=True)
 def plan_road_network():
+    from flashflood_data.pipelines.silver_road.runtime import build_road_runtime
+
     return build_road_runtime().plan().to_document()
 
 
 @task(retries=1, retry_exponential_backoff=True, pool="silver_writer")
 def normalize_road_ways(plan):
+    from flashflood_data.pipelines.silver_road.pipeline import RoadBuildPlan
+    from flashflood_data.pipelines.silver_road.runtime import build_road_runtime
+
     return build_road_runtime().execute(RoadBuildPlan.from_document(plan), "normalize")
 
 
 @task(retries=1, retry_exponential_backoff=True, pool="silver_writer")
 def build_road_graph(plan, normalized):
+    from flashflood_data.pipelines.silver_road.pipeline import RoadBuildPlan
+    from flashflood_data.pipelines.silver_road.runtime import build_road_runtime
+
     return build_road_runtime().execute(RoadBuildPlan.from_document(plan), "graph", (normalized,))
 
 
 @task(retries=1, retry_exponential_backoff=True, pool="silver_writer")
 def publish_road_network(plan, normalized, graph):
+    from flashflood_data.pipelines.silver_road.pipeline import RoadBuildPlan
+    from flashflood_data.pipelines.silver_road.runtime import build_road_runtime
+
     return build_road_runtime().execute(
         RoadBuildPlan.from_document(plan),
         "publish",

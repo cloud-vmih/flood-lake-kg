@@ -5,6 +5,7 @@ import { folddiacritics, referenceLayers, within, type Focus, type Place, type R
 import { categories, type Facilities } from "./mapData";
 import { forecastHours } from "./liveWeather";
 import { mapMetrics, type Metric } from "./Overview";
+import type { CommuneGroup } from "./useCommuneGroups";
 
 export function MapTools({
   simple = false,
@@ -12,6 +13,8 @@ export function MapTools({
   geometry,
   focus,
   options,
+  searchOptions = options,
+  communes,
   selected,
   select,
   metric,
@@ -38,6 +41,11 @@ export function MapTools({
   geometry: BasinGeometry | null;
   focus: (value: Focus) => void;
   options: string[];
+  searchOptions?: string[];
+  communes?: {
+    groups?: CommuneGroup[]; value: string; select: (id: string) => void;
+    loading: boolean; snapshot?: string; pinned?: boolean; unmapped: boolean;
+  };
   selected: string;
   select: (id: string, area?: string) => void;
   metric: Metric;
@@ -65,20 +73,22 @@ export function MapTools({
   const term = folddiacritics(query.trim());
   const hits: { name: string; focus: Focus; kind?: string }[] = term
     ? [
-        ...options
+        ...searchOptions
           .filter((id) => id.includes(term))
-          .map((id) => ({ name: "Lưu vực " + id, focus: { basin: id } as Focus })),
+          .map((id) => ({ name: "Lưu vực " + id, kind: "Lưu vực", focus: { basin: id } as Focus })),
         ...(routingPoints ?? [])
           .filter((point) => point.coordinates && folddiacritics(point.name).includes(term))
-          .map((point) => ({ name: point.name,
+          .map((point) => ({ name: point.name, kind: point.point_type === "settlement" ? "Khu dân cư" : "Điểm tiếp cận",
             focus: { point: point.coordinates, routePointId: point.access_point_id } as Focus })),
         ...(facilities ?? [])
           .filter((f) => f.properties.name && folddiacritics(f.properties.name).includes(term))
           .map((f) => ({ name: f.properties.name!, kind: categories[f.properties.category]?.title ?? "Công trình",
-            focus: { point: f.properties.center, facilityName: f.properties.name } as Focus })),
+            focus: { point: f.properties.center, facilityName: f.properties.name,
+              facilityKind: categories[f.properties.category]?.title ?? "Công trình" } as Focus })),
         ...places
           .filter((p) => folddiacritics(p.properties.name).includes(term))
-          .map((p) => ({ name: p.properties.name, focus: { point: p.geometry.coordinates, placeName: p.properties.name } as Focus })),
+          .map((p) => ({ name: p.properties.name, kind: "Địa danh",
+            focus: { point: p.geometry.coordinates, placeName: p.properties.name } as Focus })),
       ].sort((a, b) =>
         Number(folddiacritics(b.name) === term) - Number(folddiacritics(a.name) === term),
       ).slice(0, 7)
@@ -132,7 +142,7 @@ export function MapTools({
         {term && (
           <div className="map-results">
             {hits.map(({ name, focus, kind }, i) => (
-              <button key={i} onClick={() => go(focus)}>
+              <button key={i} aria-label={name} aria-description={kind} onClick={() => go(focus)}>
                 {focus.point ? <MapPin /> : <Crosshair />}
                 <span>{name}{kind && <small> · {kind}</small>}</span>
               </button>
@@ -221,6 +231,13 @@ export function MapTools({
             )}
         </>
       )}
+      {communes && <select aria-label="Lọc lưu vực theo xã/phường" value={communes.value}
+        title={communes.snapshot ? `Địa giới ${communes.pinned ? "theo bản công bố" : "hiện hành"} · snapshot ${communes.snapshot}` : undefined}
+        disabled={!communes.groups} onChange={(event) => communes.select(event.currentTarget.value)}>
+        <option value="">{communes.loading ? "Đang đọc xã/phường…" : communes.groups ? "Tất cả xã/phường" : "Chưa có liên kết xã/phường"}</option>
+        {communes.groups?.map(row => <option key={row.admin_id} value={row.admin_id}>{row.name || row.admin_id}</option>)}
+        {communes.unmapped && <option value="unmapped">Chưa xác định xã/phường</option>}
+      </select>}
       <select
         aria-label="Chọn lưu vực"
         value={selected}

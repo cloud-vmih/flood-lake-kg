@@ -714,8 +714,18 @@ def test_multiscale_publish_evolves_legacy_table_and_tracks_window_revisions(tmp
     assert publisher.publish(base_plan, rows, orchestrator_run_id="retry") == {
         "status": "skipped", "sets": sets,
     }
+    grouped_plan = {**base_plan, "configuration_id": "strict-group"}
+    grouped = publisher.publish(grouped_plan, rows, orchestrator_run_id="grouped")
+    ids = {str(item["window_hours"]): item["assessment_set_id"] for item in grouped["sets"]}
+    groups = [
+        json.loads(run["metrics_json"])["build_metadata"]["assessment_group"]
+        for run in publisher._published_runs(set(ids.values())).values()
+    ]
+    assert len(groups) == 3 and all(group == groups[0] for group in groups)
+    assert groups[0]["sets"] == ids
+    table.refresh()
     data = table.scan().to_arrow().to_pylist()
-    assert len(data) == 4
+    assert len(data) == 7
     legacy = next(row for row in data if row["assessment_set_id"] == old_batch.set_id)
     assert all(legacy[name] is None for name in reference_fields)
     fresh = next(row for row in data if row["assessment_set_id"] == sets[0]["assessment_set_id"])

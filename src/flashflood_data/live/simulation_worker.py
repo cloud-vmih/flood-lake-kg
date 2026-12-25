@@ -194,6 +194,9 @@ def main():
     from kafka.structs import OffsetAndMetadata
     from redis import Redis
 
+    from flashflood_data.live.worker_activity import WorkerActivity
+
+    activity = WorkerActivity()
     logging.basicConfig(level=logging.INFO)
     bootstrap = os.getenv("LIVE_KAFKA_BOOTSTRAP", "kafka:29092")
     with (
@@ -208,7 +211,9 @@ def main():
 
         while True:
             pump_commands(redis, send)
-            for partition, batch in consumer.poll(timeout_ms=250, max_records=1).items():
+            batches = consumer.poll(timeout_ms=250, max_records=1)
+            activity.tick()
+            for partition, batch in batches.items():
                 for record in batch:
                     try:
                         sid = record.key.decode()
@@ -218,6 +223,8 @@ def main():
                     except (AttributeError, TypeError, KeyError, ValueError) as error:
                         _LOG.warning("Rejected simulation event offset=%s error=%s",
                                      record.offset, type(error).__name__)
+                    else:
+                        activity.tick(processed=True)
                     consumer.commit({partition: OffsetAndMetadata(record.offset + 1, "", -1)})
 
 

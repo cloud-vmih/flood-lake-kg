@@ -146,6 +146,47 @@ def test_retrospective_uses_road_status_time_of_the_historical_slot(planner):
     assert result["evidence_ids"] == []
 
 
+def test_impact_pins_audited_windows_from_the_selected_assessment_group(planner):
+    store = IcebergTableStore(planner.catalog)
+    name = "gold.basin_flood_assessment"
+    scope = assessment_scope_id("b-v1", ["a", "b"])
+    sets = {"1": "group-hourly", "3": "group-impact", "6": "group-six"}
+    snapshot = _append(store, name, [
+        {"assessment_set_id": set_id, "basin_id": basin, "basin_version": "b-v1",
+         "target_time": TARGET, "assessment_type": "CURRENT", "window_hours": int(hours),
+         "run_mode": "operational", "spatial_scope_id": scope, "as_of_time": TARGET,
+         "configuration_id": "config"}
+        for hours, set_id in (*sets.items(), ("6", "unrelated-six")) for basin in ("a", "b")
+    ])
+    for hours, set_id in (*sets.items(), ("6", "unrelated-six")):
+        _audit(store, "gold_basin_flood_assessment", set_id, [(name, snapshot)],
+               PUBLISHED + timedelta(minutes=2 if hours == "6" and set_id == sets["6"] else 0),
+               build_metadata={
+                   "assessment_set_id": set_id, "is_full_scope": True, "window_hours": int(hours),
+                   "target_time": TARGET.isoformat(), "run_mode": "operational", "scope_id": scope,
+                   "configuration_id": "config",
+                   "assessment_group": {"id": "g", "sets": sets} if set_id in sets.values() else None,
+               })
+
+    before = planner.plan(_request(assessment_set_id=sets["3"]))
+    after = planner.plan(_request(assessment_set_id=sets["3"], as_of_time=PUBLISHED + timedelta(minutes=3)))
+    assert [item["assessment_set_id"] for item in before["assessment_window_refs"]] == [
+        sets["1"], sets["3"],
+    ]
+    assert after["assessment_set_ids"] == before["assessment_set_ids"] == [sets["3"]]
+    assert after["pins"][name] == snapshot
+    assert [(item["window_hours"], item["assessment_set_id"]) for item in after["assessment_window_refs"]] == [
+        (int(hours), set_id) for hours, set_id in sets.items()
+    ]
+    assert before["release_id"] != after["release_id"]
+    cutoff = PUBLISHED + timedelta(minutes=3)
+    with_flag_off = ImpactInputs(
+        planner.catalog, planner.repository, planner.config.model_copy(update={"publish_assessment_windows": False})
+    ).plan(_request(assessment_set_id=sets["3"], as_of_time=cutoff))
+    assert "assessment_window_refs" not in with_flag_off
+    assert with_flag_off["assessment_set_ids"] == [sets["3"]]
+
+
 @pytest.mark.parametrize("mode", ["simulation", "operational"])
 def test_explicit_regular_request_cannot_use_simulation_assessment_even_with_mixed_tags(planner, mode):
     store = IcebergTableStore(planner.catalog)

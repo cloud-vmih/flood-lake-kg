@@ -10,9 +10,10 @@ from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, StringConstraints
 
 from flashflood_data.serving.access import check_scope
+from flashflood_data.serving.communes import admin_snapshot, commune_membership
 from flashflood_data.serving.impact.repository import Release, ReleaseRepository, UnknownRelease
 from flashflood_data.serving.simulation_scope import identity, matches
-from flashflood_data.serving.trino import sql_text, weather_snapshot
+from flashflood_data.serving.trino import TrinoTableMissing, sql_text, weather_snapshot
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 BasinId = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,24}$")]
@@ -82,6 +83,7 @@ def basin_map(
 ) -> dict:
     release = repository.get(release_id)
     target = release.target(target_time)
+    available_windows = release.available_assessment_windows(target)
     return {
         "type": "FeatureCollection",
         **identity(release.simulation_id),
@@ -89,6 +91,8 @@ def basin_map(
         "target_time": target.isoformat(),
         "status": release.status_at(datetime.now(UTC)),
         "window_hours": window_hours,
+        "available_assessment_windows": available_windows,
+        "assessment_window_status": "PUBLISHED" if window_hours in available_windows else "MISSING",
         "features": repository.basin_map(release, target, window_hours),
     }
 
@@ -102,6 +106,26 @@ def basin_base(repository: Repository, scope_id: Identifier, reference_release_i
         "basin_version": context["basin_version"], "snapshot_id": str(context["snapshot_id"]),
         "features": repository.basin_features(context["rows"]),
     }
+
+
+@router.get("/map/layers/basins/communes")
+def basin_communes(repository: Repository, scope_id: Identifier, reference_release_id: Identifier | None = None):
+    repository.authorize_scope(scope_id)
+    release = repository.get(reference_release_id) if reference_release_id else None
+    if release and (release.scope_id != scope_id or release.run_mode == "simulation"):
+        raise UnknownRelease("Địa giới cần bản công bố thuộc đúng địa bàn.")
+    try:
+        boundary, pinned = admin_snapshot(repository.trino, release)
+        if boundary is not None:
+            context = repository.basin_scope(scope_id, release)
+            version, basin = context["basin_version"], context["snapshot_id"]
+            rows = commune_membership(repository.trino, version, basin, boundary)
+            return {"status": "OK", "scope_id": scope_id, "basin_version": version,
+                    "basin_snapshot_id": str(basin), "admin_snapshot_id": str(boundary),
+                    "admin_is_release_pinned": pinned, "rows": rows}
+    except TrinoTableMissing:
+        pass
+    return {"status": "NO_DATA", "scope_id": scope_id, "rows": []}
 
 
 @router.get("/impact/basins/{basin_id}")
@@ -183,9 +207,11 @@ def facility_inventory(repository, scope_id, reference_release_id=None, *, publi
 
 
 @router.get("/map/layers/moisture")
-def moisture_map(repository: Repository, scope_id: Identifier, target_time: AwareDatetime | None = None):
+def moisture_map(repository: Repository, scope_id: Identifier, target_time: AwareDatetime | None = None,
+                 reference_release_id: Identifier | None = None):
     """Instantaneous ERA5-Land reference, distinct from Gold's event-start moisture."""
-    context = repository.basin_scope(scope_id)
+    release = repository.get(reference_release_id) if reference_release_id else None
+    context = repository.basin_scope(scope_id, release) if release else repository.basin_scope(scope_id)
     version = context["basin_version"]
     snapshot = weather_snapshot(repository.trino)
     if snapshot is None:

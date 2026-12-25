@@ -70,6 +70,17 @@ def capabilities():
     return {"enabled": enabled(), "gold_enabled": gold_enabled()}
 
 
+@app.get("/ready")
+def ready():
+    if not enabled():
+        return {"status": "DISABLED"}
+    try:
+        store().ping()
+    except RedisError:
+        return JSONResponse({"status": "DOWN", "reason_code": "redis_unavailable"}, status_code=503)
+    return {"status": "OK"}
+
+
 @app.post(BASE, status_code=201, dependencies=[Depends(operator)])
 def create(spec: SimulationSpec):
     if spec.impact_steps and not gold_enabled():

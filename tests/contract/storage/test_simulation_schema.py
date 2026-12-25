@@ -18,7 +18,7 @@ def test_gold_simulation_evolution_is_nullable_and_idempotent(name, tmp_path):
     before = old.current_snapshot().snapshot_id
     store = IcebergTableStore(catalog)
     upgraded = store.ensure_table(name)
-    assert upgraded.schema().fields[-1].name == "simulation_id"
+    assert not upgraded.schema().find_field("simulation_id").required
     assert upgraded.schema().fields[0] == identifier
     assert table_schema(name).field("simulation_id").nullable
     assert upgraded.scan(selected_fields=("simulation_id",)).to_arrow().to_pylist() == [{"simulation_id": None}]

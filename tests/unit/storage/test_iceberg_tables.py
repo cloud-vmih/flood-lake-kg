@@ -1,11 +1,18 @@
 """Object-scoped writes and Meta upserts must preserve unrelated records."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from threading import Barrier
 from types import SimpleNamespace
 
 import pyarrow as pa
 import pytest
-from pyiceberg.exceptions import CommitFailedException, NoSuchTableError
+from pyiceberg.catalog.sql import SqlCatalog
+from pyiceberg.exceptions import (
+    CommitFailedException,
+    CommitStateUnknownException,
+    NoSuchTableError,
+)
 from pyiceberg.expressions import And, EqualTo, In, Or
 from pyiceberg.expressions.visitors import bind
 from pyiceberg.schema import Schema
@@ -349,6 +356,114 @@ def test_lifecycle_batch_uses_one_in_filter_for_read_and_upsert() -> None:
     assert {row["object_id"] for row in rows} == {"a", "b"}
     assert len(table.scan_filters) == 1
     assert isinstance(table.scan_filters[0], In)
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_keyed_write_reconciles_unknown_result_only_if_requested_rows_exist(
+    committed, monkeypatch
+):
+    catalog = _Catalog()
+    store = IcebergTableStore(catalog)
+    table_id = ("meta", "object_lifecycle")
+    table = store.ensure_table(table_id)
+
+    def record(object_id):
+        return {
+            "object_id": object_id, "retention_class": "durable", "storage_status": "available",
+            "quality_status": "pending", "last_checked_at": datetime(2026, 10, 27, tzinfo=UTC),
+        }
+
+    store.upsert_meta_row(table_id, ("object_id",), record("unrelated"))
+    real_append = table.append
+
+    def lost_response(data):
+        if committed:
+            real_append(data)
+        raise CommitStateUnknownException("lost catalog response")
+
+    monkeypatch.setattr(table, "append", lost_response)
+    if committed:
+        assert store.upsert_meta_row(table_id, ("object_id",), record("new")) == table.snapshot_id
+        assert table.appends == 2
+        assert {row["object_id"] for row in table.rows} == {"unrelated", "new"}
+    else:
+        with pytest.raises(CommitStateUnknownException, match="lost catalog response"):
+            store.upsert_meta_row(table_id, ("object_id",), record("new"))
+        assert table.appends == 1
+        assert {row["object_id"] for row in table.rows} == {"unrelated"}
+
+
+def test_lifecycle_retries_conflicts_without_resurrecting_a_concurrently_expired_object(monkeypatch):
+    catalog = _Catalog()
+    store = IcebergTableStore(catalog)
+    table_id = ("meta", "object_lifecycle")
+    when = datetime(2026, 10, 27, tzinfo=UTC)
+    initial = {
+        "object_id": "hour-1", "retention_class": "transient_7d",
+        "storage_status": "eligible_for_expiry", "quality_status": "passed",
+        "last_checked_at": when, "expires_at": when, "bronze_snapshot_id": 31,
+        "lineage_edge_id": "lineage-31",
+    }
+    store.upsert_meta_row(table_id, ("object_id",), initial)
+    table = catalog.tables[table_id]
+    real_overwrite = table.overwrite
+
+    def expired_by_other_writer(data, *, overwrite_filter):
+        expired = {**initial, "storage_status": "expired", "deleted_at": when}
+        real_overwrite(pa.Table.from_pylist([expired], schema=table.schema),
+                       overwrite_filter=overwrite_filter)
+        monkeypatch.setattr(table, "overwrite", real_overwrite)
+        raise CommitFailedException("racing expiry")
+
+    monkeypatch.setattr(table, "overwrite", expired_by_other_writer)
+    store.upsert_meta_row(
+        table_id, ("object_id",), {**initial, "storage_status": "delete_failed", "reason": "timeout"}
+    )
+    assert store.get_meta_row(table_id, {"object_id": "hour-1"})["storage_status"] == "expired"
+
+
+@pytest.mark.parametrize("other_key", ["same-hour", "other-hour"])
+def test_concurrent_keyed_writes_commit_unique_rows_with_two_catalog_clients(
+    tmp_path, monkeypatch, other_key,
+):
+    identifier = ("meta", "object_lifecycle")
+    warehouse = (tmp_path / "warehouse").as_uri()
+    uri = f"sqlite:///{tmp_path / 'catalog.db'}"
+    stores = [
+        IcebergTableStore(SqlCatalog("local", uri=uri, warehouse=warehouse)),
+        IcebergTableStore(SqlCatalog("local", uri=uri, warehouse=warehouse)),
+    ]
+    tables = [store.ensure_table(identifier) for store in stores]
+    barrier = Barrier(2, timeout=8)
+
+    def append_at_same_snapshot(real_append):
+        first = True
+
+        def append(payload):
+            nonlocal first
+            if first:
+                first = False
+                barrier.wait()
+            return real_append(payload)
+
+        return append
+
+    for store, table in zip(stores, tables, strict=True):
+        monkeypatch.setattr(store, "ensure_table", lambda _identifier, table=table: table)
+        monkeypatch.setattr(table, "append", append_at_same_snapshot(table.append))
+
+    def record(store, key):
+        return store.upsert_meta_row(identifier, ("object_id",), {
+            "object_id": key, "retention_class": "durable", "storage_status": "available",
+            "quality_status": "pending", "last_checked_at": datetime(2026, 10, 27, tzinfo=UTC),
+        })
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = [executor.submit(record, store, key)
+                   for store, key in zip(stores, ("same-hour", other_key), strict=True)]
+        assert all(result.result() > 0 for result in results)
+    rows = tables[0].refresh().scan().to_arrow()["object_id"].to_pylist()
+    assert sorted(rows) == sorted({"same-hour", other_key})
 
 
 def test_ingest_attempt_batch_filters_assets_without_rewriting_other_attempts() -> None:

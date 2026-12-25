@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from redis import ConnectionError as RedisConnectionError
 
 redis = pytest.importorskip("fakeredis")
 pytest.importorskip("fastapi")
@@ -69,6 +70,21 @@ def test_simulation_commands_and_missing_frames(store, monkeypatch):
         monkeypatch.setenv("LIVE_SIMULATION_ENABLED", "false")
         assert client.get(uri).status_code == 404
         assert client.get(BASE + "/capabilities").json()["enabled"] is False
+
+
+def test_simulation_readiness_distinguishes_disabled_and_unreachable_redis(store, monkeypatch):
+    class Offline:
+        def ping(self):
+            raise RedisConnectionError("Redis temporarily unavailable")
+
+    with TestClient(api.app) as client:
+        assert client.get("/ready").json() == {"status": "OK"}
+        monkeypatch.setattr(api, "store", Offline)
+        result = client.get("/ready")
+        assert result.status_code == 503
+        assert result.json() == {"status": "DOWN", "reason_code": "redis_unavailable"}
+        monkeypatch.setenv("LIVE_SIMULATION_ENABLED", "false")
+        assert client.get("/ready").json() == {"status": "DISABLED"}
 
 
 class Airflow:

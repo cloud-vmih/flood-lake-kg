@@ -5,8 +5,6 @@ from datetime import UTC, datetime
 from airflow.exceptions import AirflowSkipException
 from airflow.sdk import Asset, dag, get_current_context, task
 
-from flashflood_data.pipelines.road_status_ingest.runtime import build_status_runtime
-
 ROAD_STATUS_UPDATED = Asset(
     name="road_status_updated", uri="iceberg://flood_lakehouse/silver/road_status_updated",
 )
@@ -14,6 +12,8 @@ ROAD_STATUS_UPDATED = Asset(
 
 @task(retries=1, retry_exponential_backoff=True, pool="source_landing_writer")
 def land_status_batch() -> dict:
+    from flashflood_data.pipelines.road_status_ingest.runtime import build_status_runtime
+
     context = get_current_context()
     config = context["dag_run"].conf or {}
     if "dashboard_report_id" in config:
@@ -30,11 +30,15 @@ def land_status_batch() -> dict:
 
 @task(retries=1, retry_exponential_backoff=True, pool="bronze_writer")
 def parse_status_batch(landed: dict) -> dict:
+    from flashflood_data.pipelines.road_status_ingest.runtime import build_status_runtime
+
     return {} if landed.get("action") == "rematch" else build_status_runtime().parse(landed)
 
 
 @task(retries=1, retry_exponential_backoff=True, pool="silver_writer")
 def publish_road_status(bronze: dict) -> dict:
+    from flashflood_data.pipelines.road_status_ingest.runtime import build_status_runtime
+
     context = get_current_context()
     config = context["dag_run"].conf or {}
     return build_status_runtime().publish(

@@ -4,11 +4,11 @@ from datetime import UTC, datetime
 
 from airflow.sdk import dag, get_current_context, task
 
-from flashflood_data.pipelines.silver_curve_number.runtime import build_runtime
-
 
 @task(retries=1, retry_exponential_backoff=True)
 def plan_curve_number() -> dict:
+    from flashflood_data.pipelines.silver_curve_number.runtime import build_runtime
+
     run = get_current_context()["dag_run"]
     conf = run.conf or {}
     return build_runtime().plan(
@@ -18,6 +18,8 @@ def plan_curve_number() -> dict:
 
 @task(retries=1, retry_exponential_backoff=True, pool="silver_writer")
 def publish_curve_number(plan: dict) -> dict:
+    from flashflood_data.pipelines.silver_curve_number.runtime import build_runtime
+
     run = get_current_context()["dag_run"]
     return build_runtime().execute(plan, run.run_id)
 

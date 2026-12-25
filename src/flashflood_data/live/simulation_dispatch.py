@@ -158,7 +158,9 @@ def main():
 
     from flashflood_data.live.grid_services import AirflowArchive
     from flashflood_data.live.simulation_preview import preview_loop
+    from flashflood_data.live.worker_activity import WorkerActivity
 
+    activity = WorkerActivity()
     logging.basicConfig(level=logging.INFO)
     db = Redis.from_url(os.environ["LIVE_REDIS_URL"], decode_responses=True)
     Thread(target=preview_loop, args=(db,), name="simulation-preview", daemon=True).start()
@@ -170,6 +172,8 @@ def main():
                     dispatch_once(db, airflow)
             except (RedisError, httpx.HTTPError):
                 _LOG.exception("Could not poll simulation runs, retrying")
+            else:
+                activity.tick()
             time.sleep(5)
 
 

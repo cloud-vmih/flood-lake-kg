@@ -57,7 +57,32 @@ export function within([x, y]: Position, feature: BasinGeometry["features"][numb
   }
   return polygons.some(([outer, ...holes]) => inside(outer) && !holes.some(inside));
 }
-export type Focus = { point?: Position; basin?: string; routePointId?: string; placeName?: string; facilityName?: string };
+
+export function basinReferencePoint(feature: BasinGeometry["features"][number]) {
+  const shape = feature.geometry;
+  let width = 0;
+  let point: [number, number] | undefined;
+  for (const polygon of shape.type === "Polygon" ? [shape.coordinates] : shape.coordinates) {
+    const latitudes = polygon[0]?.map(([, y]) => y) ?? [];
+    if (!latitudes.length) continue;
+    const latitude = (Math.min(...latitudes) + Math.max(...latitudes)) / 2;
+    const crossings = polygon.flatMap(ring => ring.flatMap(([x, y], i) => {
+      const [nextX, nextY] = ring[(i + 1) % ring.length];
+      return (y > latitude) === (nextY > latitude) ? [] : [x + (latitude - y) * (nextX - x) / (nextY - y)];
+    })).sort((a, b) => a - b);
+    for (let i = 0; i + 1 < crossings.length; i += 2) {
+      const span = crossings[i + 1] - crossings[i];
+      if (span <= width) continue;
+      width = span;
+      point = [(crossings[i] + crossings[i + 1]) / 2, latitude];
+    }
+  }
+  return point;
+}
+export type Focus = {
+  point?: Position; basin?: string; routePointId?: string; placeName?: string;
+  facilityName?: string; facilityKind?: string; basinGroup?: readonly string[];
+};
 export const referenceLayers = {
   relief: "Địa hình",
   places: "Địa danh",

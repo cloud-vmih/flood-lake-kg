@@ -12,6 +12,7 @@ from flashflood_data.serving.impact.api import (
     Identifier,
     Repository,
     basin_base,
+    basin_communes,
     basin_map,
     facility_inventory,
     release_at_hour,
@@ -24,7 +25,7 @@ from flashflood_data.serving.replay.api import list_replays, replay_timeline
 router = APIRouter(prefix="/api/v1/public")
 _RELEASE = "release_id scope_id run_mode product_view target_times published_at freshness_deadline basin_version"
 _BASIN = "basin_id priority_level data_status rainfall_mm runoff_mm soil_moisture_at_event_start"
-_EVENT = "flood_event_id event_revision event_type start_time end_time time_precision footprint_verified basins replay_runs"
+_EVENT = "flood_event_id event_revision event_type start_time end_time time_precision admin_name footprint_verified basins replay_runs"
 _REPLAY = "replay_run_id flood_event_id event_revision replay_kind spatial_scope_id timeline_start timeline_end published_at slot_step_minutes"
 
 
@@ -73,6 +74,12 @@ def base(repository: Repository, scope_id: Identifier, reference_release_id: Ide
     for feature in result["features"]:
         feature["properties"] = fields(feature["properties"], "basin_id")
     return result
+
+
+@router.get("/basins/communes")
+def communes(repository: Repository, scope_id: Identifier, reference_release_id: Identifier | None = None):
+    result = basin_communes(repository, scope_id, reference_release_id)
+    return fields(result, "status scope_id basin_version rows")
 
 
 @router.get("/facilities")

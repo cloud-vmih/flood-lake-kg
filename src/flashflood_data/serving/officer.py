@@ -6,12 +6,12 @@ from io import StringIO
 from fastapi import APIRouter, Response
 from pydantic import AwareDatetime
 
+from flashflood_data.serving.communes import admin_geometry_sql, admin_snapshot
 from flashflood_data.serving.impact.api import Identifier, Repository
 from flashflood_data.serving.impact.repository import UnknownRelease
 from flashflood_data.serving.trino import TrinoTableMissing, sql_text
 
 router = APIRouter(prefix="/api/v1/officer")
-_ADMIN = "bronze.admin_boundary_raw"
 _ACCESS = "gold.release_settlement_accessibility"
 _POINT = "silver.road_access_point"
 _BASINS = "silver.dim_basin"
@@ -30,28 +30,14 @@ def published_context(repository, release_id, target_time):
 @router.get("/briefing")
 def briefing(repository: Repository, release_id: Identifier, target_time: AwareDatetime):
     release, target = published_context(repository, release_id, target_time)
-    refs = [ref.iceberg_snapshot_id for ref in release.input_snapshot_refs if ref.table_name == _ADMIN]
     context = {"release_id": release_id, "target_time": target.isoformat(), "basin_version": release.basin_version}
     try:
-        if not refs:
-            history = repository.trino.query('''
-                SELECT snapshot_id FROM lakehouse.bronze."admin_boundary_raw$history"
-                ORDER BY made_current_at DESC LIMIT 1
-            ''', max_rows=1)
-            refs = [int(row["snapshot_id"]) for row in history]
-        if len(refs) != 1:
+        boundary_snapshot, pinned = admin_snapshot(repository.trino, release)
+        if boundary_snapshot is None:
             return {**context, "status": "NO_DATA", "rows": []}
-        admin_snapshot = refs[0]
         sets = ", ".join(map(sql_text, release.assessment_set_ids))
         rows = repository.trino.query(f"""
-            WITH admin AS (
-                SELECT source_feature_id AS admin_id,
-                       json_extract_scalar(source_fields_json, '$.a03_ten') AS name,
-                       ST_GeomFromBinary(geometry_wkb) AS geom
-                FROM lakehouse.{_ADMIN} FOR VERSION AS OF {admin_snapshot}
-                WHERE source_id = 'sonla_admin_2025' AND quality_status IN ('passed','warning')
-                  AND crs = 'EPSG:4326' AND geometry_wkb IS NOT NULL
-            ), assessed AS (
+            WITH admin AS ({admin_geometry_sql(boundary_snapshot)}), assessed AS (
                 SELECT b.basin_id, ST_GeomFromBinary(b.geometry_wkb) AS geom,
                     CASE WHEN (a.data_status = 'OK' AND a.priority_level IN ('PRIORITY_REVIEW', 'NOT_FLAGGED'))
                            OR (a.data_status IN ('OK','PARTIAL') AND a.priority_level = 'MONITOR')
@@ -77,8 +63,8 @@ def briefing(repository: Repository, release_id: Identifier, target_time: AwareD
         """, max_rows=500)
     except TrinoTableMissing:
         return {**context, "status": "NO_DATA", "rows": []}
-    return {**context, "status": "OK" if rows else "NO_DATA", "rows": rows, "admin_snapshot": str(admin_snapshot),
-            "admin_is_release_pinned": refs[0] in {ref.iceberg_snapshot_id for ref in release.input_snapshot_refs if ref.table_name == _ADMIN}}
+    return {**context, "status": "OK" if rows else "NO_DATA", "rows": rows, "admin_snapshot": str(boundary_snapshot),
+            "admin_is_release_pinned": pinned}
 
 
 @router.get("/briefing.csv")

@@ -34,9 +34,10 @@ def prepare(request: ReplayRequest, *, cutoff: datetime) -> dict:
         return result
     seed = runtime.seed(request, replay)
     recovered = runtime.compatible_releases(request, seed=seed, cutoff=cutoff)
-    actual = sorted({*request.release_ids, *recovered.values()})
-    request = request.model_copy(update={"release_ids": tuple(actual)})
     if recovered:
+        by_target = _release_by_target(replay)
+        by_target.update(recovered)
+        request = request.model_copy(update={"release_ids": tuple(sorted(by_target.values()))})
         result.update(request=request.model_dump(mode="json"), replay=runtime.plan(request))
     routing_policy = load_impact_config(ProjectPaths.discover().root).routing_policy_id
     result.update(
@@ -45,13 +46,16 @@ def prepare(request: ReplayRequest, *, cutoff: datetime) -> dict:
         impact_policy_id=seed["impact_policy_id"],
         impact_cutoff=cutoff.isoformat(),
     )
+    existing = seed["complete_window_targets"] if request.upgrade_assessment_windows else seed["targets"]
+    reusable = {*existing, *recovered}
     if routing_policy != seed["exposure_context"]["routing_policy_id"]:
         result["existing_assessment_sets"] = [
             {"assessment_set_id": set_id, "target_time": slot["slot_time"], "window_hours": 3}
             for slot in result["replay"]["slots"]
+            if datetime.fromisoformat(slot["slot_time"]) in reusable
             for set_id in json.loads(slot["assessment_set_refs"])
         ]
-    ranges = missing_ranges(request.targets, {*seed["targets"], *recovered})
+    ranges = missing_ranges(request.targets, reusable)
     if not ranges:
         return result
 
@@ -111,10 +115,7 @@ def finalize(plan, releases):
     if not plan["assessments"] and not releases:
         return plan["replay"]
     request = ReplayRequest.model_validate(plan["request"])
-    by_target = {
-        datetime.fromisoformat(slot["slot_time"]): ref["release_id"]
-        for slot in plan["replay"]["slots"] for ref in json.loads(slot["release_refs"])
-    }
+    by_target = _release_by_target(plan["replay"])
     updated = {
         datetime.fromisoformat(target): row["release_id"]
         for row in releases for target in row["target_times"]
@@ -124,9 +125,24 @@ def finalize(plan, releases):
         target for item in plan["assessments"]
         for target in AssessmentRequest.model_validate(item["request"]).targets
     }
+    gaps = attempted - updated.keys()
+    if request.upgrade_assessment_windows:
+        # A failed upgrade becomes a gap in this timeline. The original timeline retains its release.
+        for target in gaps:
+            by_target.pop(target, None)
+        if not by_target:
+            raise ValueError("Replay window upgrade has no complete release to publish")
     final_request = request.model_copy(update={
         "release_ids": tuple(sorted(by_target.values())),
     })
     return build_runtime().plan(
-        final_request, assessed_gaps=attempted - updated.keys(), weather_snapshot_id=plan.get("weather_snapshot_id"),
+        final_request, assessed_gaps=gaps, weather_snapshot_id=plan.get("weather_snapshot_id"),
+        **({"require_all_windows": True} if request.upgrade_assessment_windows else {}),
     )
+
+
+def _release_by_target(replay):
+    return {
+        datetime.fromisoformat(slot["slot_time"]): ref["release_id"]
+        for slot in replay["slots"] for ref in json.loads(slot["release_refs"])
+    }

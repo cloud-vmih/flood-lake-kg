@@ -782,6 +782,26 @@ main {
   min-height: 40px;
   font-size: 14px;
 }
+.map-results {
+  color: var(--ink);
+}
+.map-results button {
+  color: inherit;
+  text-align: left;
+}
+.map-results small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.map-tools .map-results button:hover,
+.map-tools .map-results button:focus-visible {
+  background: light-dark(#e6f0f8, #203950);
+  color: var(--ink);
+}
+.map-results button:focus-visible {
+  outline: 2px solid light-dark(#14658c, #7ad9ff);
+  outline-offset: -2px;
+}
 .map-tools > select,
 .layer-picker > button,
 .square {
@@ -1584,6 +1604,13 @@ footer select {
   }
 }
 @media (max-width: 720px) {
+  .app:not(.full-map) .workspace:not(.resident-lookup) .map-panel {
+    height: auto;
+    min-height: clamp(575px, 72dvh, 780px);
+  }
+  .app:not(.full-map) .workspace:not(.resident-lookup) .map-stage {
+    min-height: 280px;
+  }
   .timeline {
     display: grid;
     grid-template-columns: 1fr auto auto;

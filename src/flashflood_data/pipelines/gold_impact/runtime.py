@@ -106,8 +106,11 @@ class ImpactRuntime:
         plan = ReleaseInputs.model_validate(selected)
         if skip_published and self.publisher.get_release(plan.release_id, simulation_id=plan.simulation_id) is not None:
             return None
+        document = plan.model_dump(mode="json")
+        if plan.assessment_window_refs is None:
+            document.pop("assessment_window_refs")
         return self.artifacts.write(plan.release_id, "plan", {
-            **plan.model_dump(mode="json"), "impact_config": self.config.fact_config(),
+            **document, "impact_config": self.config.fact_config(),
         })
 
     def _read_plan(self, reference):

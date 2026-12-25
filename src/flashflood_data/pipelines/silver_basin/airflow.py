@@ -6,13 +6,12 @@ from datetime import UTC, datetime
 from airflow.exceptions import AirflowException
 from airflow.sdk import dag, task
 
-from flashflood_data.pipelines.silver_basin.planner import BasinExecutionPlan
-from flashflood_data.pipelines.silver_basin.runtime import build_basin_silver_runtime
-
 
 @task(retries=1, retry_exponential_backoff=True)
 def plan_basin_build() -> dict[str, object]:
     """Pin Bronze and return only the deterministic execution document through XCom."""
+    from flashflood_data.pipelines.silver_basin.runtime import build_basin_silver_runtime
+
     return build_basin_silver_runtime().plan().to_document()
 
 
@@ -22,6 +21,9 @@ def execute_basin_plan(
     orchestrator_run_id: str,
 ) -> dict[str, object]:
     """Submit one isolated Spark app; no DataFrame or geometry enters XCom."""
+    from flashflood_data.pipelines.silver_basin.planner import BasinExecutionPlan
+    from flashflood_data.pipelines.silver_basin.runtime import build_basin_silver_runtime
+
     result = build_basin_silver_runtime().execute(
         BasinExecutionPlan.from_document(plan_document),
         orchestrator_run_id=orchestrator_run_id,

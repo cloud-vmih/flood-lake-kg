@@ -11,6 +11,7 @@ from pyiceberg.io.pyarrow import ArrowScan
 from flashflood_data.core.lakehouse import LakehouseSettings
 from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import assessment_scope_id
+from flashflood_data.pipelines.knowledge_graph import JOB
 from flashflood_data.pipelines.knowledge_graph.projection import (
     MAPPING_VERSION,
     canonical,
@@ -29,7 +30,6 @@ from flashflood_data.shared.spark.models import PinnedSnapshot
 from flashflood_data.storage.iceberg import load_polaris_catalog
 from flashflood_data.storage.iceberg_tables import IcebergTableStore
 
-JOB = "kg_graph_sync"
 _ROAD_FIELDS = (
     "road_edge_id", "road_version", "crs", "geometry_wkb", "length_m", "from_node_id",
     "to_node_id", "osm_way_id", "highway_class", "oneway", "bridge", "tunnel", "ford", "osm_layer",

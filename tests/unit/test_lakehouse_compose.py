@@ -44,11 +44,10 @@ def test_minio_image_is_built_from_pinned_upstream_source() -> None:
     assert "quay.io/minio" not in text
     makefile = (ROOT / "Makefile").read_text()
     assert "docker compose build minio" in makefile
-    assert (
-        "lakehouse-up: lakehouse-init\n"
-        "\ttools/bootstrap/check_docker_access.sh\n"
-        "\tdocker compose build minio airflow-api-server\n"
-    ) in makefile
+    assert "lakehouse-up: core-up" in makefile
+    assert 'build minio airflow-api-server polaris-bootstrap' in (
+        ROOT / "tools/bootstrap/stack_profiles.sh"
+    ).read_text()
 
 
 def test_storage_services_have_health_and_memory_bounds() -> None:
@@ -67,9 +66,9 @@ def test_optional_heavy_services_are_profile_gated() -> None:
         assert "live" in items[name]["profiles"]
 
 
-def test_simulation_api_healthcheck_waits_for_the_http_server() -> None:
+def test_simulation_api_healthcheck_checks_dependency_readiness() -> None:
     check = services()["simulation-api"]["healthcheck"]["test"]
-    assert "127.0.0.1:8080/api/v1/simulations/capabilities" in " ".join(check)
+    assert "127.0.0.1:8080/ready" in " ".join(check)
 
 
 def test_polaris_is_rest_persistent_and_resource_bounded() -> None:

@@ -724,3 +724,16 @@ Ca một receipt GSMaP NOW, một ô lưới và một lưu vực đi đến Red
 sau 58,2 giây, Gold Assessment sau 93,1 giây và API đọc được 3,5 mm sau
 94,1 giây. Đây là số đo một lượt trên stack thử, chưa dùng làm p95 vận hành.
 [Bằng chứng API](../dataset/qa/pipeline_review/20261223-final-operations/e2e/results/one-receipt-result.json)
+
+### Dashboard và cửa sổ đánh giá ngày 25/12/2026
+
+Đường đọc mưa lịch sử gom tối đa sáu giờ vào một truy vấn dữ liệu Silver.
+Các giờ dùng cùng snapshot, phiên bản lưu vực và quy tắc chọn revision.
+Đường đọc Gold chỉ lấy các trường mưa cần cho lớp hiển thị. API chia sẻ
+lượt đọc cùng khóa cho cache Silver và tra release mới qua SSE. MapLibre
+cập nhật thuộc tính khi ID và hình học giữ nguyên.
+
+Lượt review trước thay đổi ghi nhận một yêu cầu mưa 6 giờ mất 31,19 giây.
+Lượt triển khai kiểm tra số truy vấn và tính đúng của số đo bằng fixture.
+Đo p50/p95 trên cùng stack và snapshot để đánh giá mục tiêu giảm 50%.
+[Cách chạy công cụ đo](runbooks/dashboard-release-smoke.md#đo-hiệu-năng-trên-stack-thử).

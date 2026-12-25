@@ -57,6 +57,30 @@ test("Replay chart keeps selected basin and removes assessment at a missing slot
       { slot_index: 1, slot_time: gap, data_status: "NO_DATA", release_id: null, windows: [] },
     ],
   } }));
+  const forecastRequests: URLSearchParams[] = [];
+  await page.route("**/api/v1/replays/replay-chart/basins/*/forecast?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    forecastRequests.push(params);
+    const estimated = params.get("availability") === "estimated";
+    const signal = {
+      value_mm: 14, threshold_mm: 12, exceeds: true, status: "EXPERIMENTAL",
+      reference_version: "trial", model_run_time: "2025-07-26T06:00:00Z",
+      available_at: "2025-07-26T13:00:00Z", recorded_available_at: "2026-12-25T00:00:00Z",
+      availability_basis: "estimated", lead_hours: 14, coverage: 0.95,
+    };
+    return route.fulfill({ json: {
+      replay_run_id: run.replay_run_id, basin_id: basin, weather_snapshot_id: "123",
+      window_hours: Number(params.get("window_hours")), lead_hours: Number(params.get("lead_hours")),
+      availability: params.get("availability"),
+      kg: { status: estimated ? "OK" : "NO_FORECAST", graph_version: "fixed-graph", facilities: 4, road_edges: 17 },
+      slots: [
+        { slot_index: 0, slot_time: time, cutoff: "2025-07-26T16:00:00Z",
+          ifs: estimated ? { ...signal, value_mm: 10, exceeds: false } : null, gfs: null },
+        { slot_index: 1, slot_time: gap, cutoff: "2025-07-26T17:00:00Z",
+          ifs: estimated ? signal : null, gfs: null },
+      ],
+    } });
+  });
   await page.route("**/api/v1/impact/releases/" + releaseId, (route) => route.fulfill({ json: {
     status: "PUBLISHED", release: {
       release_id: releaseId, scope_id: scope, run_mode: "retrospective", product_view: "CURRENT",
@@ -80,9 +104,26 @@ test("Replay chart keeps selected basin and removes assessment at a missing slot
   await expect(plot.getByText("Mốc này chưa có release hồi cứu.")).toBeVisible();
   await expect(dropdown).toHaveValue(basin);
   await expect(page.getByText("Tác động tiềm năng")).toHaveCount(0);
+  await plot.getByRole("button", { name: "Dự phóng", exact: true }).click();
+  const forecast = plot.getByRole("region", { name: "Dự phóng lịch sử" });
+  await expect(forecast.getByText(/Thiếu bản tin Mưa IFS đủ cửa sổ/)).toBeVisible();
+  await forecast.getByRole("button", { name: "Thử giờ phát hành ước tính" }).click();
+  await expect(forecast.getByText("Vượt ngưỡng tham chiếu", { exact: true })).toBeVisible();
+  await expect(forecast.getByText(/4 công trình · 17 cạnh đường/)).toBeVisible();
+  await expect(forecast.getByText("Mới vượt ngưỡng so với giờ trước")).toBeVisible();
+  await expect(forecast.getByText(/Ước tính, tải về/)).toBeVisible();
+  await plot.getByRole("button", { name: "Phóng to biểu đồ" }).click();
+  const fullscreen = page.getByRole("dialog", { name: "Diễn biến hồi cứu" });
+  await expect(fullscreen.getByLabel("Giờ bản tin khả dụng")).toHaveValue("estimated");
+  await expect(fullscreen.getByText("Mới vượt ngưỡng so với giờ trước")).toBeVisible();
+  await fullscreen.getByRole("button", { name: "Đóng biểu đồ" }).click();
+  await expect(forecast.getByLabel("Giờ bản tin khả dụng")).toHaveValue("estimated");
+  expect(forecastRequests.map((params) => params.get("availability"))).toEqual(["recorded", "estimated"]);
+  expect(forecastRequests[1].get("snapshot_id")).toBe("123");
 });
 
 test("the 12-hour Replay shows every label and keeps midnight gaps selectable", async ({ page }) => {
+  await page.setViewportSize({ width: 1040, height: 768 });
   const clock = Date.parse("2025-07-26T12:00:00Z");
   const run = {
     replay_run_id: "replay-12h", spatial_scope_id: scope, event_revision: 1, flood_event_id: "event",
@@ -90,12 +131,44 @@ test("the 12-hour Replay shows every label and keeps midnight gaps selectable", 
   };
   const slots = Array.from({ length: 12 }, (_, slot_index) => ({
     slot_index, slot_time: new Date(clock + slot_index * 3600000).toISOString(),
-    data_status: "NO_DATA", release_refs: [], counts: null,
+    data_status: slot_index === 0 ? "OK" : "NO_DATA",
+    release_refs: slot_index === 0 ? [{ release_id: releaseId, product_view: "CURRENT", target_time: run.timeline_start }] : [],
+    counts: null,
   }));
   await page.route("**/api/v1/replays?*", route => route.fulfill({ json: { runs: [run] } }));
   await page.route("**/api/v1/replays/replay-12h/slots", route => route.fulfill({ json: { run, slots } }));
   await page.route("**/api/v1/replays/replay-12h/priority-trend", route =>
     route.fulfill({ json: { replay_run_id: run.replay_run_id, slots } }));
+  await page.route("**/api/v1/impact/releases/" + releaseId, route => route.fulfill({ json: {
+    status: "PUBLISHED", release: { release_id: releaseId, scope_id: scope, run_mode: "retrospective",
+      product_view: "CURRENT", target_times: [run.timeline_start], published_at: run.timeline_start,
+      freshness_deadline: run.timeline_end, basin_version: version },
+  } }));
+  await page.route("**/api/v1/map/layers/basins?*", route => route.fulfill({ json: {
+    ...base, release_id: releaseId, target_time: run.timeline_start, status: "PUBLISHED",
+  } }));
+  await page.route("**/api/v1/map/layers/basins/base?*", route => route.fulfill({ json: base }));
+  await page.route("**/api/v1/replays/replay-12h/basins/*", route => route.fulfill({ json: {
+    replay_run_id: run.replay_run_id, basin_id: basin,
+    slots: slots.map(slot => ({ ...slot, release_id: slot.release_refs[0]?.release_id ?? null, windows: [] })),
+  } }));
+  await page.route("**/api/v1/replays/replay-12h/basins/*/forecast?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("lead_hours")).toBe("3");
+    const estimated = params.get("availability") === "estimated";
+    return route.fulfill({ json: {
+      replay_run_id: run.replay_run_id, basin_id: basin, weather_snapshot_id: "456",
+      window_hours: Number(params.get("window_hours")), lead_hours: 3,
+      availability: estimated ? "estimated" : "recorded",
+      slots: slots.map(slot => ({
+        ...slot, cutoff: new Date(Date.parse(slot.slot_time) - 3 * 3600000).toISOString(),
+        ifs: estimated ? { model_run_time: run.timeline_start, value_mm: 0.54, lead_hours: 3,
+          available_at: run.timeline_start, recorded_available_at: "2026-12-25T01:00:00Z",
+          availability_basis: "estimated", status: "NO_REFERENCE" } : null,
+        gfs: null,
+      })),
+    } });
+  });
   await page.goto("/?replay=replay-12h");
   const timeline = page.getByRole("region", { name: "Timeline phát lại" });
   await expect(timeline.getByRole("button", { name: /^Tới/ })).toHaveCount(12);
@@ -104,6 +177,43 @@ test("the 12-hour Replay shows every label and keeps midnight gaps selectable", 
   }
   await timeline.getByRole("button", { name: /Tới 00:00.*Thiếu dữ liệu/ }).click();
   await expect(timeline.getByRole("slider", { name: "Tua timeline" })).toHaveValue("5");
+
+  await page.getByRole("button", { name: "Mở dự phóng lịch sử" }).click();
+  await expect(page.getByText("Chọn lưu vực trong danh sách hoặc trên bản đồ để xem dự phóng.")).toBeVisible();
+  await page.getByRole("combobox", { name: "Chọn lưu vực" }).selectOption(basin);
+  const plot = page.getByRole("region", { name: "Biểu đồ diễn biến hồi cứu" });
+  await expect(plot.getByText("Mưa IFS · 0/12 mốc có bản tin")).toBeVisible();
+  await plot.getByRole("combobox", { name: "Giờ bản tin khả dụng" }).selectOption("estimated");
+  await expect(plot.getByText("Mưa IFS · 12/12 mốc có bản tin")).toBeVisible();
+  await expect(plot.getByText("Snapshot Silver 456")).toBeVisible();
+  await expect(plot.getByText(/Ước tính, tải về thực tế/)).toBeVisible();
+
+  async function assertStrip(containing: typeof plot, next: RegExp) {
+    const strip = containing.getByRole("group", { name: "Các mốc dự phóng" });
+    const ticks = strip.getByRole("button");
+    await expect(ticks).toHaveCount(12);
+    expect(await ticks.evaluateAll(buttons =>
+      buttons.every(button => button.getBoundingClientRect().width >= 52 && button.scrollWidth <= button.clientWidth),
+    )).toBeTruthy();
+    let right = await strip.evaluate(row => row.getBoundingClientRect().right);
+    const current = strip.locator('[aria-pressed="true"]');
+    expect((await current.boundingBox())!.x).toBeLessThan(right);
+    await strip.getByRole("button", { name: next }).click();
+    await expect(current).toHaveAccessibleName(next);
+    right = await strip.evaluate(row => row.getBoundingClientRect().right);
+    const button = (await current.boundingBox())!;
+    expect(button.x + button.width).toBeLessThanOrEqual(right + 1);
+  }
+
+  for (const width of [1040, 1366]) {
+    await page.setViewportSize({ width, height: 768 });
+    await assertStrip(plot, /^06:00/);
+    await plot.getByRole("button", { name: "Phóng to biểu đồ" }).click();
+    const dialog = page.getByRole("dialog", { name: "Diễn biến hồi cứu" });
+    await assertStrip(dialog, /^00:00/);
+    await expect(dialog.getByRole("button", { name: /^00:00/ })).toContainText("27/07");
+    await dialog.getByRole("button", { name: "Đóng biểu đồ" }).click();
+  }
 });
 
 test("trial map and KPI filter use one data revision without a Gold release", async ({ page }) => {

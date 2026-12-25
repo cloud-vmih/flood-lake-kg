@@ -145,7 +145,7 @@ function AccessSummary({ report, accessGroup, setAccessGroup }: {
 
 export function OfficerPanel({ layer, places, basin, impact, loadingImpact, impactError, localTime, filter,
                                onFilter, choose, openImpact, route, report, canExport, accessGroup, setAccessGroup,
-                               previousLevels, scope, openEvent }: {
+                               previousLevels, scope, openEvent, communeBasins }: {
   layer?: BasinLayer;
   places: Place[];
   basin: string;
@@ -165,6 +165,7 @@ export function OfficerPanel({ layer, places, basin, impact, loadingImpact, impa
   previousLevels?: Record<string, Priority>;
   scope: string;
   openEvent: (id: string) => void;
+  communeBasins?: ReadonlySet<string>;
 }) {
   const [query, setQuery] = useState("");
   const [areaId, selectArea] = useState("");
@@ -176,7 +177,8 @@ export function OfficerPanel({ layer, places, basin, impact, loadingImpact, impa
   })).sort((a, b) => (a.priority_rank ?? Infinity) - (b.priority_rank ?? Infinity) ||
     a.basin_id.localeCompare(b.basin_id)), [layer, places]);
   const term = folddiacritics(query.trim());
-  const filtered = rows.filter(row => (filter === "ALL" || row.level === filter) &&
+  const scopeRows = communeBasins ? rows.filter(row => communeBasins.has(row.basin_id)) : rows;
+  const filtered = scopeRows.filter(row => (filter === "ALL" || row.level === filter) &&
     folddiacritics(`${row.basin_id} ${row.place ?? ""}`).includes(term));
   const selected = rows.find(row => row.basin_id === basin);
   const areas = report.data?.briefing?.rows ?? [];
@@ -261,7 +263,7 @@ export function OfficerPanel({ layer, places, basin, impact, loadingImpact, impa
                 ? "theo bản công bố" : "phiên bản hiện hành"} · snapshot {report.data.briefing.admin_snapshot}</small>}
             </>
         ) : <>
-          <p className="muted">{filtered.length}/{rows.length} lưu vực phù hợp</p>
+          <p className="muted">{filtered.length}/{scopeRows.length} lưu vực phù hợp</p>
           {filtered.length ? <ul className="officer-basins" aria-label="Lưu vực theo mức ưu tiên">
             {filtered.map(row => <li key={row.basin_id}><button type="button" onClick={() => choose(row.basin_id)}
               aria-pressed={row.basin_id === basin}>

@@ -233,6 +233,10 @@ export function BasinPanel({
                 </p>
               )}
               <Signals row={assessment} />
+              {hours !== 3 && (assessment.thresholds_mm?.excess_rainfall_mm == null ||
+                assessment.thresholds_mm?.runoff_mm == null) && (
+                <p className="basin-note">Chưa có ngưỡng tham chiếu mưa dư/runoff cho cửa sổ này.</p>
+              )}
               <dl className="basin-cn">
                 <div>
                   <dt>CN nền</dt>

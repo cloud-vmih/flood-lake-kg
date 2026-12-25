@@ -2,11 +2,13 @@
 
 import json
 from datetime import datetime, timedelta
+from typing import Annotated, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query, Request
 
-from flashflood_data.serving.impact.api import BasinId, Identifier, Repository
+from flashflood_data.serving.impact.api import AssessmentWindow, BasinId, Identifier, Repository
 from flashflood_data.serving.impact.repository import UnknownRelease
+from flashflood_data.serving.replay.forecast import replay_forecast
 from flashflood_data.serving.replay.series import replay_basin_series, replay_priority_trend
 from flashflood_data.serving.trino import ServingUnavailable, TrinoTableMissing, sql_text
 from flashflood_data.shared.replay_contract import REPLAY_RAINFALL_POLICY
@@ -92,6 +94,29 @@ def replay_timeline(repository: Repository, replay_run_id: Identifier) -> dict:
 @router.get("/{replay_run_id}/basins/{basin_id}")
 def replay_basin(repository: Repository, replay_run_id: Identifier, basin_id: BasinId) -> dict:
     return replay_basin_series(repository, replay_timeline(repository, replay_run_id), basin_id)
+
+
+@router.get("/{replay_run_id}/basins/{basin_id}/forecast")
+def forecast(
+    request: Request,
+    repository: Repository,
+    replay_run_id: Identifier,
+    basin_id: BasinId,
+    window_hours: AssessmentWindow = AssessmentWindow.THREE_HOURS,
+    lead_hours: Annotated[int, Query(ge=1, le=24)] = 3,
+    availability: Literal["recorded", "estimated"] = "recorded",
+    snapshot_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
+) -> dict:
+    return replay_forecast(
+        repository,
+        replay_timeline(repository, replay_run_id),
+        basin_id,
+        hours=int(window_hours),
+        lead=lead_hours,
+        availability=availability,
+        pinned=snapshot_id,
+        driver=getattr(request.app.state, "kg_driver", None),
+    )
 
 
 @router.get("/{replay_run_id}/priority-trend")

@@ -6,11 +6,20 @@ from types import SimpleNamespace
 
 import pytest
 
+from flashflood_data.pipelines.weather_ingest.grids import GridDefinition, GridRegistration
+from flashflood_data.pipelines.weather_ingest.repair_campaign import RepairCampaignActive
+
 SOURCE = Path(__file__).parents[3] / "src/flashflood_data/pipelines/weather_ingest/airflow.py"
 
 
-class ActiveCampaign(Exception):
-    pass
+@pytest.fixture
+def grid_document():
+    definition = GridDefinition.create(
+        source_id="gsmap", resolution_x=1, resolution_y=1, north=1, west=0, width=1, height=1,
+    )
+    return GridRegistration(
+        definition.source_grid_version, "grid", {"row=0,col=0": 0}, definition,
+    ).to_document()
 
 
 class Skip(Exception):
@@ -27,10 +36,6 @@ def task_body(name, runtime, provider="gsmap"):
         "build_weather_runtime": lambda _: runtime,
         "config": SimpleNamespace(provider=provider),
         "config_path": Path("weather.yaml"),
-        "GridRegistration": SimpleNamespace(
-            from_document=lambda _: SimpleNamespace(scope_id="grid")
-        ),
-        "RepairCampaignActive": ActiveCampaign,
         "AirflowSkipException": Skip,
         "_boolean": lambda value: value is True or str(value).lower() == "true",
     }
@@ -38,10 +43,10 @@ def task_body(name, runtime, provider="gsmap"):
     return namespace[name]
 
 
-def test_campaign_plan_routes_full_identity_without_standalone_fetch():
+def test_campaign_plan_routes_full_identity_without_standalone_fetch(grid_document):
     runtime = SimpleNamespace(repair_campaign_plan=lambda **kwargs: kwargs)
     result = task_body("plan_expected_windows", runtime)(
-        {}, {}, "coverage_repair", "", "", "1", {}, "", "true", "campaign", "2", "parent"
+        {}, {}, "coverage_repair", "", "", "1", grid_document, "", "true", "campaign", "2", "parent"
     )
     assert result["campaign_id"] == "campaign"
     assert result["batch_sequence"] == 2
@@ -50,14 +55,14 @@ def test_campaign_plan_routes_full_identity_without_standalone_fetch():
 
 
 @pytest.mark.parametrize("mode", ["catchup", "backfill", "coverage_repair"])
-def test_active_campaign_skips_non_campaign_plan(mode):
+def test_active_campaign_skips_non_campaign_plan(mode, grid_document):
     def guard():
-        raise ActiveCampaign("campaign active")
+        raise RepairCampaignActive("campaign active")
 
     runtime = SimpleNamespace(assert_no_active_repair_campaign=guard)
     with pytest.raises(Skip, match="campaign active"):
         task_body("plan_expected_windows", runtime)(
-            {}, {}, mode, "", "", "1", {}, "", "false", "", "", "parent"
+            {}, {}, mode, "", "", "1", grid_document, "", "false", "", "", "parent"
         )
 
 
@@ -114,13 +119,14 @@ def test_trigger_operator_skips_no_child_and_uses_durable_identity():
     assert operator.wait_for_completion is False
 
 
-def test_ordinary_plan_keeps_existing_manual_arguments():
+def test_ordinary_plan_keeps_existing_manual_arguments(grid_document):
     runtime = SimpleNamespace(
         assert_no_active_repair_campaign=lambda: None,
         plan_document=lambda cursors, safe_ends, **kwargs: kwargs,
     )
     result = task_body("plan_expected_windows", runtime)(
-        {}, {}, "coverage_repair", "start", "end", "4", {}, "plan.json", "false", "", "", "parent"
+        {}, {}, "coverage_repair", "start", "end", "4", grid_document, "plan.json",
+        "false", "", "", "parent",
     )
     assert result["mode"] == "coverage_repair"
     assert result["requested_start"] == "start"
@@ -130,23 +136,23 @@ def test_ordinary_plan_keeps_existing_manual_arguments():
     assert "recheck_revisions" not in result
 
 
-def test_pdir_backfill_plan_forwards_revision_check():
+def test_pdir_backfill_plan_forwards_revision_check(grid_document):
     runtime = SimpleNamespace(
         assert_no_active_repair_campaign=lambda: None,
         plan_document=lambda cursors, safe_ends, **kwargs: kwargs,
     )
     result = task_body("plan_expected_windows", runtime, provider="pdir_now")(
-        {}, {}, "backfill", "start", "end", "1", {}, "", "false", "", "", "parent",
+        {}, {}, "backfill", "start", "end", "1", grid_document, "", "false", "", "", "parent",
         recheck_revisions="true",
     )
     assert result["recheck_revisions"] is True
 
 
 @pytest.mark.parametrize("mode,campaign_id", [("catchup", "campaign"), ("coverage_repair", "")])
-def test_malformed_campaign_conf_cannot_fall_back_to_fetch(mode, campaign_id):
+def test_malformed_campaign_conf_cannot_fall_back_to_fetch(mode, campaign_id, grid_document):
     with pytest.raises(ValueError, match="requires a coverage repair campaign"):
         task_body("plan_expected_windows", SimpleNamespace())(
-            {}, {}, mode, "", "", "1", {}, "", "true", campaign_id, "0", "parent"
+            {}, {}, mode, "", "", "1", grid_document, "", "true", campaign_id, "0", "parent"
         )
 
 

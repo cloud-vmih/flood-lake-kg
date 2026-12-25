@@ -10,7 +10,7 @@ _MANIFEST = "meta.risk_release_manifest"
 _ASSESSMENT = "gold.basin_flood_assessment"
 
 
-def _replay_slots(repository, timeline):
+def _replay_slots(repository, timeline, *, primary_only: bool = False):
     run = timeline["run"]
     slots = timeline["slots"]
     refs = {}
@@ -59,10 +59,13 @@ def _replay_slots(repository, timeline):
         ):
             raise ServingUnavailable("Replay slot assessment does not match its pinned release")
         result["slots"][index]["release_id"] = release.release_id
+        windows = [3] if primary_only else release.available_assessment_windows(target)
+        result["slots"][index]["available_assessment_windows"] = windows
         grouped[release.snapshot(_ASSESSMENT)].extend(
             f"({index}, from_iso8601_timestamp({sql_text(target.isoformat())}), "
-            f"{sql_text(release.basin_version)}, {sql_text(set_id)})"
-            for set_id in release.assessment_set_ids
+            f"{sql_text(release.basin_version)}, {sql_text(set_id)}, {hours})"
+            for hours in windows
+            for set_id in release.assessment_sets(target, hours)
         )
 
     return result, refs, grouped
@@ -78,9 +81,9 @@ def replay_basin_series(repository, timeline, basin_id):
                    a.runoff_mm, a.cn_selected, a.cn_base, a.soil_moisture_at_event_start,
                    a.source_refs, a.data_status, a.priority_level
             FROM lakehouse.{_ASSESSMENT} FOR VERSION AS OF {snapshot} a
-            JOIN (VALUES {", ".join(values)}) p(slot_index, target_time, basin_version, set_id)
+            JOIN (VALUES {", ".join(values)}) p(slot_index, target_time, basin_version, set_id, window_hours)
               ON a.target_time = p.target_time AND a.assessment_set_id = p.set_id
-             AND a.basin_version = p.basin_version
+             AND a.basin_version = p.basin_version AND a.window_hours = p.window_hours
             WHERE a.basin_id = {sql_text(basin_id)}"""
         for snapshot, values in grouped.items()
     ]
@@ -90,7 +93,8 @@ def replay_basin_series(repository, timeline, basin_id):
     seen = set()
     for row in rows:
         key = (row["slot_index"], row["window_hours"])
-        if key in seen or row["slot_index"] not in refs:
+        if (key in seen or row["slot_index"] not in refs
+                or row["window_hours"] not in result["slots"][row["slot_index"]]["available_assessment_windows"]):
             raise ServingUnavailable("Duplicate or unexpected assessment in replay series")
         seen.add(key)
         refs_json = row.get("source_refs")
@@ -111,7 +115,7 @@ def replay_basin_series(repository, timeline, basin_id):
 
 
 def replay_priority_trend(repository, timeline):
-    result, refs, grouped = _replay_slots(repository, timeline)
+    result, refs, grouped = _replay_slots(repository, timeline, primary_only=True)
     for slot in result["slots"]:
         del slot["windows"]
         slot["counts"] = None
@@ -137,7 +141,7 @@ def replay_priority_trend(repository, timeline):
                  ] AS JSON))) FILTER (WHERE a.data_status='OK' AND a.threshold_version IS NOT NULL
                      AND a.excess_ratio IS NOT NULL AND a.runoff_ratio IS NOT NULL) AS comparable
             FROM lakehouse.{_ASSESSMENT} FOR VERSION AS OF {snapshot} a
-            JOIN (VALUES {", ".join(values)}) p(slot_index, target_time, basin_version, set_id)
+            JOIN (VALUES {", ".join(values)}) p(slot_index, target_time, basin_version, set_id, window_hours)
               ON a.target_time=p.target_time AND a.assessment_set_id=p.set_id AND a.basin_version=p.basin_version
             WHERE a.assessment_type='CURRENT' AND a.window_hours=3 GROUP BY p.slot_index"""
         for snapshot, values in grouped.items()

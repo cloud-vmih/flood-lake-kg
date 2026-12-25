@@ -12,7 +12,7 @@ from flashflood_data.serving.impact.repository import UnknownRelease
 from flashflood_data.serving.live.forecast_outlook import ifs_outlook, reference_data
 from flashflood_data.serving.live.grid import (
     _current,
-    _historical_readings,
+    _historical_interval,
     _silver_readings,
     project_snapshot,
 )
@@ -73,23 +73,22 @@ async def rain_map(request: Request, response: Response, repository: Repository,
     response.headers["Cache-Control"] = "no-store"
     now = datetime.now(UTC)
     common = {"scope_id": scope_id, "unit": "mm", "window_hours": int(window_hours)}
-    basin_version = None
+    release = None
     if release_id:
         release = await run_in_threadpool(repository.get, release_id)
         if release.scope_id != scope_id or release.run_mode != "retrospective":
             raise UnknownRelease("Mưa phát lại cần release hồi cứu thuộc đúng địa bàn.")
         end = release.target(target_time)
-        features = await run_in_threadpool(repository.basin_map, release, end, window_hours)
-        values = {feature["properties"]["basin_id"]: feature["properties"]["rainfall_mm"] for feature in features
-                  if feature["properties"].get("rainfall_mm") is not None}
-        if values:
+        rows = await run_in_threadpool(repository.basin_rainfall, release, end, window_hours)
+        if rows:
+            values = {row["basin_id"]: row["rainfall_mm"] for row in rows if row["rainfall_mm"] is not None}
             return {**common, "release_id": release_id, "basin_version": release.basin_version,
                     "window_start": (end - timedelta(hours=window_hours)).isoformat(), "window_end": end.isoformat(),
-                    "source": "published_assessment", "status": "PUBLISHED", "availability": "PUBLISHED",
-                    "quality": "PARTIAL" if len(values) < len(features) else "OK", "values": values, "coverage": {}}
+                    "source": "published_assessment", "status": "PUBLISHED" if values else "NO_DATA",
+                    "availability": "PUBLISHED", "quality": "OK" if len(values) == len(rows) else "PARTIAL",
+                    "values": values, "coverage": {}, "basins_with_values": len(values), "basin_count": len(rows)}
         # A replay release can publish fewer assessment windows than the original weather covers.
         target_time, historical, source = end, True, "rain"
-        basin_version = release.basin_version
 
     state = request.app.state
     forecast = source == "ifs_precip"
@@ -97,17 +96,14 @@ async def rain_map(request: Request, response: Response, repository: Repository,
     if historical:
         if target_time is None or target_time > now:
             raise HTTPException(422, "Chọn giờ đã qua để xem mưa lịch sử.")
-        readings = {}
-        for offset in range(window_hours):
-            part = await _historical_readings(state, scope_id, target_time - timedelta(hours=offset))
-            for basin, sources in part.items():
-                output = readings.setdefault(basin, {})
-                for key, item in sources.items():
-                    if (key in products and item["model_run_time"] is None
-                            and (basin_version is None or item["basin_version"] == basin_version)):
-                        combined = output.setdefault(key, {**item, "windows": []})
-                        combined["windows"].extend(item["windows"])
+        readings, snapshot = await _historical_interval(
+            repository, state, scope_id, target_time, hours=int(window_hours),
+            release=release, products=products, observed_only=True,
+        )
         surface = rain_surface(readings, products, target_time, window_hours, forecast=False, now=now)
+        common["silver_snapshot_id"] = str(snapshot) if snapshot is not None else None
+        common["basin_count"] = len(readings)
+        common["basins_with_values"] = len(surface["values"]) if surface else 0
     else:
         snapshots = await _current(state, scope_id)
         provisional = {}
@@ -124,4 +120,8 @@ async def rain_map(request: Request, response: Response, repository: Repository,
         return {**common, "status": "NO_DATA", "availability": "NO_DATA", "quality": "UNKNOWN", "values": {}, "coverage": {}}
     if forecast and not historical:
         surface["outlook"] = ifs_outlook(surface, reference_data(), scope_id, int(window_hours), now)
-    return {**common, **surface, "quality": "PARTIAL"}
+    complete = historical and (
+        len(surface["values"]) == common["basin_count"]
+        and all(fraction == 1 for fraction in surface["coverage"].values())
+    )
+    return {**common, **surface, "quality": "OK" if complete else "PARTIAL"}

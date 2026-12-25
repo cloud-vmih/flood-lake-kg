@@ -41,6 +41,17 @@
   color: light-dark(#405e78, #c5d6e9);
   margin: 5px 0;
 }
+.review .review-batch-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-inline: 8px;
+}
+.review-batch-choice input[type="checkbox"] {
+  width: auto;
+  min-height: 0;
+  flex-shrink: 0;
+}
 .review blockquote,
 .review-message {
   margin: 14px 0;
@@ -56,6 +67,28 @@
   white-space: pre-wrap;
   max-height: 40vh;
   overflow: auto;
+}
+.review-articles {
+  display: grid;
+  gap: 12px;
+  list-style: none;
+  padding: 0;
+}
+.review-articles > li {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.review-articles h3,
+.review-article-summary {
+  margin: 10px 12px;
+}
+.review-article-summary {
+  color: var(--muted);
+  font-size: 14px;
+}
+.review-articles .event-list {
+  margin: 0;
+  min-height: 0;
 }
 .review article {
   border-bottom: 1px solid var(--border);
@@ -83,6 +116,22 @@
 .review-publish small {
   display: block;
   color: light-dark(#075778, #abc7d5);
+}
+.review-publish-status {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) 2fr;
+  gap: 6px 12px;
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+.review-publish-status dt {
+  font-weight: 600;
+}
+.review-publish-status dd {
+  margin: 0;
+}
+.review-publish p + .review-publish-status {
+  margin-top: 12px;
 }
 .review-publish button:not(.accept) {
   margin-top: 8px;

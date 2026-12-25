@@ -36,7 +36,8 @@
   margin-block: 5px 12px;
   font-size: 12px;
 }
-.replay-series button {
+.replay-series button,
+.plot-modal button {
   padding: 6px;
   background: transparent;
   color: light-dark(#405e78, #aec2d9);
@@ -67,18 +68,31 @@
 .plot-slots {
   position: relative;
   overflow-x: auto;
+  min-width: 0;
   scrollbar-width: thin;
   padding: 4px 0;
 }
 .plot-slots button {
+  flex: 0 0 auto;
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  min-width: 52px;
+  padding-inline: 7px;
   white-space: nowrap;
   border-color: light-dark(#c6d5e2, #26394f);
 }
-.replay-series button:hover {
+.plot-slots small {
+  color: var(--muted);
+  font-size: 10px;
+}
+.replay-series button:hover,
+.plot-modal button:hover {
   color: light-dark(#182e43, white);
   background: light-dark(#f2f6fa, #1a3045);
 }
-.replay-series button[aria-pressed="true"] {
+.replay-series button[aria-pressed="true"],
+.plot-modal button[aria-pressed="true"] {
   background: light-dark(#dfedf7, #163e57);
   color: light-dark(#075778, #76d8ff);
 }
@@ -120,4 +134,52 @@
 }
 .plot-modal .plot-values {
   grid-template-columns: repeat(auto-fit, minmax(245px, 1fr));
+}
+.replay-forecast-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr));
+  gap: 8px;
+  margin-block: 10px;
+}
+.replay-forecast-controls label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+.replay-forecast-controls select {
+  min-width: 0;
+  min-height: 35px;
+  padding: 5px;
+  border-radius: 6px;
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid var(--border);
+}
+.replay-forecast-detail {
+  display: grid;
+  gap: 4px;
+  margin-block: 10px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--accent);
+  background: light-dark(#eff5f9, #142a40);
+  overflow-wrap: anywhere;
+}
+.replay-forecast-detail small {
+  color: var(--muted);
+}
+.replay-forecast-entry {
+  margin: 10px 12px;
+}
+.replay-forecast-entry > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  color: var(--ink);
+  background: light-dark(#e5f3fa, #16364d);
+}
+.replay-forecast-entry > p {
+  margin: 8px 0 0;
 }

@@ -25,6 +25,7 @@ export default function ReplayChart({
   selected,
   onSelect,
   unit = "mm",
+  contextLabel = "Gold",
 }: {
   times: string[];
   readings: Array<{
@@ -37,6 +38,7 @@ export default function ReplayChart({
   selected: number;
   onSelect: (index: number) => void;
   unit?: string;
+  contextLabel?: string;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const onClick = useRef(onSelect);
@@ -57,7 +59,7 @@ export default function ReplayChart({
           const index = points[0]?.dataIndex;
           if (index == null) return "";
           return [
-            "Gold · " + stamp.format(new Date(times[index])),
+            contextLabel + " · " + stamp.format(new Date(times[index])),
             ...readings.map(
               ({ name, values }) =>
                 name +
@@ -71,7 +73,10 @@ export default function ReplayChart({
         type: "category",
         data: times,
         axisTick: { show: false },
-        axisLabel: { fontSize: 10, color: "#a6b9cf", formatter: (value: string) => clock.format(new Date(value)) },
+        axisLabel: {
+          fontSize: 10, color: "#a6b9cf", hideOverlap: true,
+          formatter: (value: string) => clock.format(new Date(value)),
+        },
       },
       yAxis: {
         type: "value",
@@ -114,7 +119,7 @@ export default function ReplayChart({
       observer.disconnect();
       chart.dispose();
     };
-  }, [times, readings, selected, unit]);
+  }, [times, readings, selected, unit, contextLabel]);
   return (
     <div ref={root} className="replay-chart" role="img" aria-label={readings.map((row) => row.name).join(", ")} />
   );

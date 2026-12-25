@@ -79,6 +79,7 @@ set_if_blank AIRFLOW_API_SECRET_KEY "$(random_urlsafe 32)"
 set_if_blank AIRFLOW_ADMIN_USERNAME admin
 set_if_blank AIRFLOW_ADMIN_PASSWORD "$(random_urlsafe 24)"
 set_if_blank FLOOD_REVIEW_AIRFLOW_PASSWORD "$(random_urlsafe 24)"
+set_if_blank DASHBOARD_AIRFLOW_PASSWORD "$(random_urlsafe 24)"
 set_if_blank ROAD_STATUS_AIRFLOW_PASSWORD "$(random_urlsafe 24)"
 set_if_blank AIRFLOW_UID "$(id -u)"
 set_if_blank NEO4J_PASSWORD "$(random_urlsafe 24)"

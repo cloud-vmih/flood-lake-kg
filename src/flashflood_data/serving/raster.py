@@ -7,9 +7,9 @@ from io import BytesIO
 from math import asinh, ceil, floor, isfinite, pi, radians, tan
 from threading import Lock
 from time import monotonic
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from PIL import Image, ImageDraw
 from pydantic import AwareDatetime
 
@@ -33,10 +33,12 @@ _PRODUCTS = {
     "era5_land": ("era5_land", "reanalysis-era5-land"),
     "ifs_openmeteo": ("ifs_openmeteo", "ecmwf_ifs"),
 }
-_STOPS = (
-    (0, (43, 80, 97)), (1, (78, 199, 228)), (5, (44, 130, 255)),
-    (10, (80, 89, 241)), (25, (169, 53, 223)), (50, (249, 112, 101)),
+_COLORS = (
+    (203, 210, 217), (155, 237, 169), (120, 226, 245), (48, 183, 240), (22, 105, 197),
+    (108, 58, 192), (179, 35, 134), (220, 75, 66),
 )
+_STOPS = {1: (0, 0, 0.1, 0.5, 1, 5, 15, 30), 3: (0, 0, 0.1, 0.5, 1, 10, 25, 50),
+          6: (0, 0, 0.1, 0.5, 1, 15, 40, 80)}
 
 
 @dataclass(frozen=True)
@@ -91,14 +93,16 @@ def _coordinates(longitude, latitude):
     return (longitude + 180) / 360, (1 - asinh(tan(radians(latitude))) / pi) / 2
 
 
-def _color(value):
-    for index in range(len(_STOPS) - 1, -1, -1):
-        if value >= _STOPS[index][0]:
-            return (*_STOPS[index][1], 220)
-    return (*_STOPS[0][1], 220)
+def _color(value, stops):
+    if value == 0:
+        return (*_COLORS[0], 220)
+    for index in range(len(stops) - 1, 1, -1):
+        if value >= stops[index]:
+            return (*_COLORS[index], 220)
+    return (*_COLORS[1], 220)
 
 
-def render_tile(cells, z, x, y):
+def render_tile(cells, z, x, y, stops=_STOPS[1]):
     image = Image.new("RGBA", (_SIZE, _SIZE))
     draw = ImageDraw.Draw(image)
     scale = _SIZE * (1 << z)
@@ -108,7 +112,7 @@ def render_tile(cells, z, x, y):
         x1, y1 = floor(left * scale) - x * _SIZE, floor(top * scale) - y * _SIZE
         x2, y2 = ceil(right * scale) - x * _SIZE - 1, ceil(bottom * scale) - y * _SIZE - 1
         if x1 < _SIZE and x2 >= 0 and y1 < _SIZE and y2 >= 0:
-            draw.rectangle((max(0, x1), max(0, y1), min(_SIZE - 1, x2), min(_SIZE - 1, y2)), fill=_color(value))
+            draw.rectangle((max(0, x1), max(0, y1), min(_SIZE - 1, x2), min(_SIZE - 1, y2)), fill=_color(value, stops))
     buffer = BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
@@ -174,18 +178,25 @@ def frame(request: Request, repository: Repository, scope_id: Identifier, source
     """, max_rows=_MAX_CELLS)
     bounds = {int(row["cell_index"]): tuple(row["bbox_wgs84"]) for row in locations
               if row["bbox_wgs84"] and len(row["bbox_wgs84"]) == 4}
-    palette_scale = 1000 if info["unit"] in {"m", "m/h"} else 1
+    source_unit = info["unit"]
+    palette_scale = 1000 if source_unit in {"m", "m/h"} else 1
+    stops = _STOPS[1]
+    if info.get("window_start") and info.get("window_end") and info.get("value_kind") != "rate":
+        duration = datetime.fromisoformat(info["window_end"]) - datetime.fromisoformat(info["window_start"])
+        stops = _STOPS.get(duration.total_seconds() / 3600, _STOPS[1])
     cells = tuple((bounds[index], float(value) * palette_scale) for index, value in zip(indices, values, strict=True)
                   if index in bounds and value is not None and float(value) >= 0 and isfinite(float(value)))
     if not cells:
         raise HTTPException(404, "Không ghép được ô có giá trị với lưới nguồn.")
     west, south, east, north = zip(*(box for box, _ in cells), strict=True)
     info.update(scope_id=scope_id, bronze_snapshot_id=str(bronze), grid_snapshot_id=str(grid),
-                bounds=[min(west), min(south), max(east), max(north)], thresholds=[n / palette_scale for n, _ in _STOPS],
+                bounds=[min(west), min(south), max(east), max(north)], thresholds=stops,
+                source_unit=source_unit, unit={"m": "mm", "m/h": "mm/h"}.get(source_unit, source_unit),
                 cells_valid=len(cells), cells_total=len(indices), max_zoom=_MAX_ZOOM)
     if not window_end:
         token = record_id({**selector, "slice_id": info["slice_id"]})
         tile_url = f"/api/v1/analysis/raster/tiles/{token}/{{z}}/{{x}}/{{y}}.png"
+    info["sample_url"] = f"/api/v1/analysis/raster/frames/{token}/sample"
     frames.put(token, Frame(info, cells))
     return dict(info, tile_url=tile_url)
 
@@ -194,8 +205,22 @@ def frame(request: Request, repository: Repository, scope_id: Identifier, source
 def tile(request: Request, token: Identifier, z: int, x: int, y: int):
     if not (0 <= z <= _MAX_ZOOM and 0 <= x < 1 << z and 0 <= y < 1 << z):
         raise HTTPException(404, "Tile nằm ngoài bản đồ.")
+    frame = _authorized_frame(request, token)
+    return Response(render_tile(frame.cells, z, x, y, frame.info["thresholds"]), media_type="image/png")
+
+
+def _authorized_frame(request, token):
     frame = request.app.state.raster_frames.get(token)
     if frame is None:
         raise HTTPException(404, "Cần tải lại lát mưa.")
     _scope(request, frame.info["scope_id"])
-    return Response(render_tile(frame.cells, z, x, y), media_type="image/png")
+    return frame
+
+
+@router.get("/frames/{token}/sample")
+def sample(request: Request, token: Identifier, lon: Annotated[float, Query(ge=-180, le=180)],
+           lat: Annotated[float, Query(ge=-90, le=90)]):
+    frame = _authorized_frame(request, token)
+    value = next((value for (west, south, east, north), value in reversed(frame.cells)
+                  if west <= lon < east and south < lat <= north), None)
+    return {"value": value, "unit": frame.info["unit"]}

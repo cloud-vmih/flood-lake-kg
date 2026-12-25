@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
@@ -16,11 +17,10 @@ def test_makefile_exposes_safe_lakehouse_commands() -> None:
     assert "down --volumes" not in text
     assert "down -v" not in text
     assert "rm -rf" not in text
-    assert (
-        "docker compose up -d --wait postgres minio polaris "
-        "airflow-api-server airflow-scheduler airflow-dag-processor"
-    ) in text
-    assert "docker compose run --no-deps --rm polaris-bootstrap" in text
+    core_up = subprocess.check_output(["make", "--dry-run", "lakehouse-up"], cwd=ROOT, text=True)
+    assert "bash tools/bootstrap/stack_profiles.sh up core" in core_up
+    stack_down = subprocess.check_output(["make", "--dry-run", "stack-down"], cwd=ROOT, text=True)
+    assert "bash tools/bootstrap/stack_profiles.sh down stack" in stack_down
 
 
 def test_smoke_check_is_non_destructive_and_covers_every_service() -> None:

@@ -1,15 +1,21 @@
 """Validate partial commits and sparse releases against a local Iceberg catalog."""
 
+import json
 from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
+from shutil import copyfile
 
 import pyarrow as pa
 import pytest
 from pyiceberg.catalog.sql import SqlCatalog
+from pyiceberg.exceptions import CommitStateUnknownException
 from pyiceberg.expressions import And, EqualTo
+from pyiceberg.table import Table
+from shapely.geometry import box
 
 from flashflood_data.pipelines.gold_impact.publish import ImpactPublisher
+from flashflood_data.pipelines.study_area.routing import load_routing_aoi, write_routing_aoi
 from flashflood_data.shared.gold_impact_tables import (
     BASIN_IMPACT,
     IMPACT_TABLES,
@@ -22,6 +28,20 @@ from flashflood_data.storage.iceberg_tables import IcebergTableStore
 
 ROOT = Path(__file__).resolve().parents[3]
 TARGET = "2026-12-07T00:00:00+00:00"
+
+
+@pytest.fixture
+def routing_aoi_version(tmp_path, monkeypatch):
+    config = Path("config/pipelines/silver/road_access_points.yaml")
+    (tmp_path / config).parent.mkdir(parents=True)
+    copyfile(ROOT / config, tmp_path / config)
+    monkeypatch.setenv("FLASHFLOOD_PROJECT_ROOT", str(tmp_path))
+    return write_routing_aoi(tmp_path / "dataset/harmonized/aoi", box(103.9, 20.9, 104.1, 21.1))
+
+
+def test_routing_aoi_rejects_invalid_version(tmp_path):
+    with pytest.raises(ValueError, match="invalid routing AOI version"):
+        load_routing_aoi(tmp_path, version="aoi-v1")
 
 
 class MemoryObjectStore:
@@ -166,17 +186,49 @@ def test_release_checks_coverage_artifact_before_publication(tmp_path):
     assert publisher.get_release(inputs["release_id"]) is None
 
 
+def test_manifest_evolves_and_reconciles_the_written_window_refs(tmp_path, monkeypatch):
+    catalog, publisher, _, inputs = _inputs(tmp_path)
+    inputs["assessment_window_refs"] = [
+        {"target_time": TARGET, "window_hours": hours, "assessment_set_id": set_id}
+        for hours, set_id in ((1, "set-hourly"), (3, inputs["assessment_set_ids"][0]))
+    ]
+    legacy_schema = pa.schema([field for field in table_schema(RELEASE) if field.name != "assessment_window_refs"])
+    catalog.create_namespace_if_not_exists(("meta",))
+    table = catalog.create_table(RELEASE, schema=legacy_schema)
+    prior_ids = {field.name: field.field_id for field in table.schema().fields}
+    receipt = publisher.commit_impacts(inputs, _outputs(), _coverage())
+    append = Table.append
+
+    def lose_response_after_append(table, rows, *args, **kwargs):
+        append(table, rows, *args, **kwargs)
+        if table.name()[-1] == RELEASE[-1]:
+            raise CommitStateUnknownException("lost commit response")
+
+    monkeypatch.setattr(Table, "append", lose_response_after_append)
+    manifest = publisher.publish_release(inputs, receipt)
+    assert manifest["assessment_window_refs"] == inputs["assessment_window_refs"]
+    assert manifest["assessment_set_ids"] == inputs["assessment_set_ids"]
+    assert publisher.publish_release(inputs, receipt) == manifest
+    table.refresh()
+    [row] = table.scan().to_arrow().to_pylist()
+    assert json.loads(row["assessment_window_refs"]) == inputs["assessment_window_refs"]
+    assert {field.name: field.field_id for field in table.schema().fields if field.name in prior_ids} == prior_ids
+
+
 @pytest.mark.parametrize(
     ("archived_factor", "main_grade"),
     [(None, 10), (2.0, 10), (0.5, 10), (2.0, 2)],
     ids=["legacy", "archived", "invalid", "detour-without-steepness"],
 )
-def test_serving_reconstructs_published_road_directions_from_sparse_state(tmp_path, archived_factor, main_grade):
+def test_serving_reconstructs_published_road_directions_from_sparse_state(
+    tmp_path, archived_factor, main_grade, routing_aoi_version,
+):
     from shapely import LineString, to_wkb
 
     from flashflood_data.serving.routing.release import ReleaseRoadService
 
     catalog, publisher, store, inputs = _inputs(tmp_path)
+    inputs["routing_aoi_version"] = routing_aoi_version
     target = datetime.fromisoformat(TARGET)
     road = ("silver", "dim_road_edge")
     profile = ("silver", "road_edge_travel_profile")

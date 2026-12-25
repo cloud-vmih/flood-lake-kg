@@ -22,6 +22,7 @@ from flashflood_data.live.grid_receipts import (
     receipt_key,
 )
 from flashflood_data.live.grid_worker import GridWorker
+from flashflood_data.live.worker_activity import WorkerActivity
 
 _LOG = logging.getLogger(__name__)
 _DAGS = {source: f"{source}_ingest" for source in SOURCES}
@@ -133,6 +134,7 @@ def consume(bootstrap, group, handle, *, reset=None):
     from kafka.errors import NoOffsetForPartitionError, OffsetOutOfRangeError
     from kafka.structs import OffsetAndMetadata
 
+    activity = WorkerActivity()
     with ExitStack() as stack:
         consumer = stack.enter_context(KafkaConsumer(
             TOPIC, bootstrap_servers=bootstrap, group_id=group, enable_auto_commit=False,
@@ -151,10 +153,12 @@ def consume(bootstrap, group, handle, *, reset=None):
             except OffsetOutOfRangeError:
                 _LOG.exception("grid Kafka offset out of range group=%s; reconcile before resuming", group)
                 raise
+            activity.tick()
             if reset is not None and consumer.assignment() and reset(consumer):
                 continue
             for partition, batch in records.items():
                 for record in batch:
+                    processed = False
                     try:
                         try:
                             event = grid_event(record.value)
@@ -162,6 +166,7 @@ def consume(bootstrap, group, handle, *, reset=None):
                             raise InvalidGridReceipt("invalid grid message") from error
                         if event is not None:
                             handle(event)
+                            processed = True
                     except InvalidGridReceipt as error:
                         if rejected is None:
                             rejected = stack.enter_context(KafkaProducer(
@@ -169,6 +174,8 @@ def consume(bootstrap, group, handle, *, reset=None):
                             ))
                         _reject_grid_record(rejected, group, record, error)
                     consumer.commit({partition: OffsetAndMetadata(record.offset + 1, "", -1)})
+                    if processed:
+                        activity.tick(processed=True)
 
 
 def run_worker(bootstrap, redis_url):

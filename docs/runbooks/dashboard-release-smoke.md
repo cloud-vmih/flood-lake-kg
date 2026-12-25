@@ -6,15 +6,45 @@ Service `dashboard-api` đọc manifest và snapshot qua Trino. Khởi động b
 docker compose --profile query up -d --build --wait dashboard-api
 ```
 
-Mở [Swagger UI](http://127.0.0.1:8098/docs) để truy vấn các endpoint.
-`/health` kiểm tra tiến trình API và `/ready` kiểm tra khả năng đọc manifest qua Trino.
+`/health` kiểm tra tiến trình API và `/ready` kiểm tra khả năng đọc manifest qua Trino. Các lệnh sau đọc bản đồ và mưa qua cổng công khai. KG và định tuyến dùng phiên kiểm thử có quyền ở [hướng dẫn dashboard](../../web/dashboard/README.md#kiểm-thử-local).
 
 ## Kiểm tra với trận 26–27/07/2025
 
-1. Gọi `GET /api/v1/impact/releases/latest?scope_id=basins-2c75c47118ca1bb22cf92dbd&run_mode=retrospective`.
-2. Dùng `release_id` trả về để gọi `GET /api/v1/map/layers/basins`.
-3. Chọn một `basin_id` trên bản đồ rồi gọi `GET /api/v1/impact/basins/{basin_id}` với cùng `release_id`.
-4. Nếu release có nhiều target, gửi thêm `target_time` có múi giờ. API trả 404 nếu target ngoài release.
+```bash
+scope_id=basins-2c75c47118ca1bb22cf92dbd
+public_api=http://127.0.0.1:8097/api/v1/public
+curl --fail --silent --show-error --get "$public_api/releases/latest" \
+  --data-urlencode "scope_id=$scope_id" --data-urlencode "run_mode=retrospective"
+```
+
+Dùng `release_id` và mốc UTC từ trường `target_times` của kết quả trên. Gọi `GET /api/v1/public/basins` với `release_id`, `target_time` và lần lượt `window_hours=1`, `3`, `6`. Kiểm tra cả số hình học và giá trị `rainfall_mm`. Cửa sổ thiếu có `assessment_window_status=MISSING`. Số đo 0 mm là giá trị hợp lệ. Gọi `GET /api/v1/public/rain` với các tham số trên và thêm `scope_id` để xem nguồn mưa. Đường đọc Silver ghi `silver_snapshot_id`, `basin_count` và `basins_with_values`.
+
+Khi triển khai, nâng schema manifest trước khi bật khai báo cửa sổ bổ sung. Từ container chạy tác vụ với cấu hình catalog của môi trường đích, thực hiện lệnh sau một lần. Hàm giữ field ID hiện có và bổ sung cột nullable nếu thiếu.
+
+```bash
+docker compose exec -T airflow-scheduler python -c '
+from flashflood_data.core.lakehouse import LakehouseSettings
+from flashflood_data.storage.iceberg import load_polaris_catalog
+from flashflood_data.storage.iceberg_tables import IcebergTableStore
+store = IcebergTableStore(load_polaris_catalog(LakehouseSettings()))
+store.ensure_table(("meta", "risk_release_manifest"))
+'
+```
+
+Nâng code đọc và writer, kiểm tra một mốc mới trước khi chạy các mốc khác. Đặt `publish_assessment_windows: false` trong `config/pipelines/gold/impact.yaml` khi cần tạm dừng ghi tham chiếu bổ sung. Phiên bản ứng dụng cũ có thể đọc Impact 3 giờ và các release giữ nguyên.
+
+## Đo hiệu năng trên stack thử
+
+Đặt `REPLAY_RELEASE_ID` bằng ID của release công khai tại mốc đo. Chạy trên cùng snapshot, máy và tải nền trước và sau khi nâng cấp.
+
+```bash
+.venv/bin/python -m tools.smoke.dashboard_performance \
+  --scope-id basins-2c75c47118ca1bb22cf92dbd \
+  --release-id "$REPLAY_RELEASE_ID" --target-time 2025-07-26T23:00:00Z \
+  --samples 30 --warmups 3
+```
+
+Chạy thêm với `--warmups 0` để ghi lượt đầu khi công cụ chưa mồi cache. Kết quả JSON có p50, p95, mã trạng thái dữ liệu, snapshot Silver, số lần lỗi và dung lượng phản hồi. Ghi riêng log truy vấn Trino và tốc độ cập nhật SSE khi cần đối soát tải đồng thời.
 
 Ngày 13/12/2026, smoke test Docker đã đọc release
 `risk-release-e734ec255baf1fc5596576248013fda832ef9dfd87915399601d73f823d80a51`

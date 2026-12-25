@@ -20,34 +20,46 @@ _BASIN = "silver.event_basin"
 _EVIDENCE = "silver.event_evidence"
 _MENTION = "silver.flood_event_mention"
 _DOCUMENT = "silver.source_document"
+_ADMIN = "bronze.admin_boundary_raw"
 
 
-def _pins(repository, job, tables):
+def _pins(repository, job, tables, *, inputs=(), output_snapshot=None):
+    snapshot = f"AND s.iceberg_snapshot_id = {int(output_snapshot)}" if output_snapshot else ""
+    input_filter = (
+        f"OR (role = 'input' AND table_name IN ({', '.join(map(sql_text, inputs))}))"
+        if inputs else ""
+    )
     rows = repository.trino.query(f"""
         WITH builds AS (
             SELECT p.pipeline_run_id FROM lakehouse.meta.pipeline_runs p
             WHERE p.job_name = {sql_text(job)} AND p.status IN ('succeeded', 'succeeded_with_warning')
               AND EXISTS (SELECT 1 FROM lakehouse.meta.table_snapshot_ref s
                 WHERE s.pipeline_run_id = p.pipeline_run_id AND s.role = 'output'
-                  AND s.table_name = {sql_text(tables[0])})
-            ORDER BY p.published_at DESC NULLS LAST LIMIT 1
+                  AND s.table_name = {sql_text(tables[0])} {snapshot})
+            ORDER BY p.published_at DESC NULLS LAST, p.pipeline_run_id DESC LIMIT 1
         )
         SELECT table_name, iceberg_snapshot_id FROM lakehouse.meta.table_snapshot_ref
-        WHERE pipeline_run_id IN (SELECT pipeline_run_id FROM builds) AND role = 'output'
-          AND table_name IN ({', '.join(map(sql_text, tables))})
-    """, max_rows=len(tables))
+        WHERE pipeline_run_id IN (SELECT pipeline_run_id FROM builds)
+          AND ((role = 'output' AND table_name IN ({', '.join(map(sql_text, tables))})) {input_filter})
+    """, max_rows=len(tables) + len(inputs))
     pins = {row["table_name"]: int(row["iceberg_snapshot_id"]) for row in rows}
-    if pins.keys() != set(tables):
+    if not set(tables) <= pins.keys():
         raise ServingUnavailable("Audited event data is unavailable")
     return pins
 
 
-def _event_rows(repository, pins, basin_version, *, event_id=None, basin_id=None, linked_only=False):
+def _event_pins(repository, *, output_snapshot=None):
+    return _pins(
+        repository, "silver_flood_events", (_EVENT, _BASIN, _EVIDENCE),
+        inputs=(_ADMIN, _MENTION, _DOCUMENT), output_snapshot=output_snapshot,
+    )
+
+
+def _event_rows(repository, pins, basin_version, *, event_id=None, revision=None, basin_id=None, linked_only=False):
     conditions = ["e.review_status = 'accepted'", "e.quality_status IN ('passed', 'warning')"]
     if event_id:
         conditions.append("e.flood_event_id = " + sql_text(event_id))
-    else:
-        conditions.append("e.is_current")
+    conditions.append("e.is_current" if revision is None else f"e.event_revision = {int(revision)}")
     if basin_id:
         conditions.append("b.basin_id = " + sql_text(basin_id))
     return repository.trino.query(f"""
@@ -67,12 +79,31 @@ def _event_rows(repository, pins, basin_version, *, event_id=None, basin_id=None
     """, max_rows=51)
 
 
+def _label_communes(repository, rows, pins):
+    admin_ids = sorted({row["admin_id"] for row in rows if row.get("admin_id")})
+    if not admin_ids or _ADMIN not in pins:
+        return
+    names = repository.trino.query(f"""
+        SELECT source_id || ':' || source_feature_id AS admin_id,
+               max(json_extract_scalar(source_fields_json, '$.a03_ten')) AS admin_name
+        FROM lakehouse.{_ADMIN} FOR VERSION AS OF {pins[_ADMIN]}
+        WHERE quality_status IN ('passed', 'warning')
+          AND source_id || ':' || source_feature_id IN ({', '.join(map(sql_text, admin_ids))})
+        GROUP BY 1
+        HAVING count(DISTINCT json_extract_scalar(source_fields_json, '$.a03_ten')) = 1
+    """, max_rows=len(admin_ids))
+    indexed = {row["admin_id"]: row["admin_name"] for row in names}
+    for row in rows:
+        row["admin_name"] = indexed.get(row.get("admin_id"))
+
+
 @router.get("")
 def events(repository: Repository, scope_id: Identifier, basin_id: BasinId | None = None, linked_only: bool = False):
     context = repository.basin_scope(scope_id)
     version = context["basin_version"]
-    pins = _pins(repository, "silver_flood_events", (_EVENT, _BASIN, _EVIDENCE))
+    pins = _event_pins(repository)
     rows = _event_rows(repository, pins, version, basin_id=basin_id, linked_only=linked_only)
+    _label_communes(repository, rows, pins)
     runs = defaultdict_runs(list_replays(repository, scope_id)["runs"])
     for row in rows:
         row["replay_runs"] = runs.get((row["flood_event_id"], row["event_revision"]), [])
@@ -122,19 +153,19 @@ def event_detail(
         pins = {item["table_name"]: int(item["iceberg_snapshot_id"]) for item in timeline["input_snapshot_refs"]}
         version = timeline["exposure_context"]["basin_version"]
         revision = timeline["event_revision"]
+        if _ADMIN not in pins and _EVENT in pins:
+            pins = {**_event_pins(repository, output_snapshot=pins[_EVENT]), **pins}
     else:
         version = repository.basin_scope(scope_id)["basin_version"]
-        pins = {
-            **_pins(repository, "silver_flood_events", (_EVENT, _BASIN, _EVIDENCE)),
-            **_pins(repository, "flood_event_mentions", (_MENTION, _DOCUMENT)),
-        }
+        pins = _event_pins(repository)
         revision = None
     if not {_EVENT, _BASIN, _EVIDENCE, _MENTION, _DOCUMENT}.issubset(pins):
         raise ServingUnavailable("Event evidence snapshots are unavailable")
-    rows = _event_rows(repository, pins, version, event_id=event_id, linked_only=linked_only)
-    event = next((row for row in rows if revision is None or revision == row["event_revision"]), None)
-    if event is None:
+    rows = _event_rows(repository, pins, version, event_id=event_id, revision=revision, linked_only=linked_only)
+    if not rows:
         raise UnknownRelease("Reviewed event is unavailable")
+    _label_communes(repository, rows, pins)
+    event = rows[0]
     condition = f"e.flood_event_id = {sql_text(event_id)} AND e.event_revision = {int(event['event_revision'])}"
     evidence = repository.trino.query(f"""
         SELECT e.evidence_role, e.match_confidence, m.place_text, m.time_text,
@@ -154,7 +185,8 @@ def event_detail(
         WHERE {condition} AND e.basin_version = {sql_text(version)}
         ORDER BY e.confidence DESC, e.basin_id LIMIT 179
     """, max_rows=179)
-    return {"event": event, "evidence": [_source_evidence(row) for row in evidence], "basins": basins}
+    return {"event": event, "evidence": [_source_evidence(row) for row in evidence], "basins": basins,
+            "event_snapshot_id": str(pins[_EVENT])}
 
 
 @router.get("/{event_id}/graph")

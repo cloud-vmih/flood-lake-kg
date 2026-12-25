@@ -10,11 +10,6 @@ from airflow.timetables.trigger import CronTriggerTimetable
 from flashflood_data.core.paths import ProjectPaths
 from flashflood_data.pipelines.gold_basin_flood_assessment.config import CONFIG_PATH, load_config
 from flashflood_data.pipelines.gold_basin_flood_assessment.models import JOB, AssessmentRequest
-from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import (
-    STAGE_COMPUTE,
-    STAGE_WEATHER,
-    build_runtime,
-)
 
 _SILVER_UPDATE = Asset(
     name="weather_incremental_updated",
@@ -24,6 +19,13 @@ _ASSESSMENT_PUBLISHED = Asset(
     name="flood_assessment_published",
     uri="iceberg://flood_lakehouse/gold/flood_assessment_published",
 )
+
+
+def build_runtime():
+    """Load the Iceberg dependencies only inside the task process."""
+    from flashflood_data.pipelines.gold_basin_flood_assessment import runtime
+
+    return runtime.build_runtime()
 
 
 def assessment_schedule(*, enabled):
@@ -57,12 +59,16 @@ def plan_assessment() -> list[dict]:
 
 @task(retries=1, pool="silver_writer", retry_exponential_backoff=True)
 def stage_weather_windows(plan: list[dict]) -> list[dict]:
+    from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import STAGE_WEATHER
+
     runtime = build_runtime()
     return [runtime.stage(item, STAGE_WEATHER) for item in plan]
 
 
 @task(retries=1, pool="silver_writer", retry_exponential_backoff=True)
 def compute_assessment(plan: list[dict], weather: list[dict]) -> list[dict]:
+    from flashflood_data.pipelines.gold_basin_flood_assessment.runtime import STAGE_COMPUTE
+
     runtime = build_runtime()
     return [
         runtime.stage(item, STAGE_COMPUTE, previous=receipt)

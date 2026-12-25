@@ -94,6 +94,7 @@ interface Surface {
   window_end?: string;
   status?: string;
   model_run_time?: string;
+  snapshot_id?: string;
   values: Record<string, number | null>;
   coverage?: Record<string, number | null>;
   outlook?: {
@@ -190,12 +191,14 @@ export function useThematicMap(
   revision: string,
   active: boolean,
   historyAt = "",
+  referenceRelease = "",
 ) {
   const params: Record<string, string> = { scope_id };
   let path = "";
   if (metric === "soil_moisture" && (live || clock)) {
     path = "map/layers/moisture";
     if (clock) params.target_time = clock;
+    if (referenceRelease) params.reference_release_id = referenceRelease;
   } else if (live && (metric === "rainfall_mm" || metric === "runoff_mm")) {
     path = "live/grid/map";
     params.source = metric === "runoff_mm" ? (historyAt ? "runoff" : "gfs_surface") : source;
@@ -267,7 +270,7 @@ export function colorScale(metric: Metric, maximum: number) {
     : metric === "runoff_mm"
       ? ["#233b51", "#89e6de", "#28b4b9", "#6383f6", "#b59aff"]
       : ["#233b51", "#97e2ff", "#389de6", "#6152cf", "#e990fc"];
-  const high = moisture ? 0.6 : metric === "rainfall_mm" ? 100 : Math.max(maximum, 0.001);
+  const high = moisture ? 0.6 : Math.max(maximum, 0.001);
   return { colors, high };
 }
 
@@ -275,7 +278,7 @@ export function valueLabel(value: number) {
   return value.toLocaleString("vi-VN", { maximumSignificantDigits: 4 });
 }
 
-export function rasterSampler(metric: "landcover" | "elevation") {
+export function rasterSampler(metric: "landcover" | "elevation", onSettled?: () => void) {
   const image = new Image();
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", { willReadFrequently: true });
@@ -283,7 +286,9 @@ export function rasterSampler(metric: "landcover" | "elevation") {
     canvas.width = image.width;
     canvas.height = image.height;
     context?.drawImage(image, 0, 0);
+    onSettled?.();
   };
+  image.onerror = () => onSettled?.();
   image.src = "/themes/" + metric + ".png";
   const [west, south, east, north] = rasters.bounds;
   const y = (lat: number) => Math.asinh(Math.tan((lat * Math.PI) / 180));

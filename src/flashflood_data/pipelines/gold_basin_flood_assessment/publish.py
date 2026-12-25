@@ -424,6 +424,25 @@ class AssessmentPublisher:
             raise ValueError("Gold publish batch must share one assessment context")
         if len({(batch.target, batch.window_hours) for batch in batches}) != len(batches):
             raise ValueError("Gold publish batch has duplicate target-window pairs")
+        by_target = defaultdict(list)
+        for batch, plan in prepared:
+            by_target[batch.target].append((batch, plan))
+        groups = {}
+        group_context = [value.isoformat() if isinstance(value, datetime) else value for value in context]
+        for target, members in by_target.items():
+            if len(members) < 2:
+                continue
+            # The set IDs alone do not include every pinned input of the plan.
+            inputs = [digest([
+                plan["pins"], plan["cn_build_version"], plan["config_hash"],
+                plan.get("reference_set_id"), plan.get("classification_threshold_ref"),
+            ]) for _, plan in members]
+            if len(set(inputs)) == 1:
+                members_by_window = {str(batch.window_hours): batch.set_id for batch, _ in members}
+                groups[target] = {
+                    "id": digest([group_context, target.isoformat(), inputs[0], members_by_window]),
+                    "sets": members_by_window,
+                }
         table = self.tables.ensure_table(_TABLE)
         table.refresh()
         audited = self._published_runs({batch.set_id for batch in batches})
@@ -506,6 +525,7 @@ class AssessmentPublisher:
                         "scope_id": batch.rows[0]["spatial_scope_id"],
                         "is_full_scope": plan["is_full_scope"],
                         "configuration_id": plan["configuration_id"],
+                        **({"assessment_group": groups[batch.target]} if batch.target in groups else {}),
                         **({"rainfall_source_policy": plan["rainfall_source_policy"]}
                            if "rainfall_source_policy" in plan else {}),
                         **({"classification_threshold_ref": plan["classification_threshold_ref"]}

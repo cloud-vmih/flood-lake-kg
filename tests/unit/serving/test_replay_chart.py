@@ -47,6 +47,8 @@ def test_chart_uses_pinned_assessment_and_never_leaks_provenance():
                 product_view="CURRENT",
                 target_times=[datetime.fromisoformat(stamp)],
                 assessment_set_ids=["s1"],
+                available_assessment_windows=lambda target: [1, 3],
+                assessment_sets=lambda target, hours: ("s-hour",) if hours == 1 else ("s1",),
                 basin_version="basin-v1",
                 snapshot=lambda table: 34,
             )
@@ -54,6 +56,7 @@ def test_chart_uses_pinned_assessment_and_never_leaks_provenance():
 
     def query(sql, max_rows):
         assert "FOR VERSION AS OF 34" in sql
+        assert "'s-hour', 1" in sql and "'s1', 3" in sql
         assert (
             "a.soil_moisture_at_event_start" in sql
             and "a.cn_base" in sql

@@ -71,6 +71,7 @@ Các quyền sau được thêm vào `permissions` của tài khoản phù hợp
 
 | Quyền | Thao tác |
 | --- | --- |
+| `dataops.read` | Mở tab **DataOps** trong góc nhìn Khí tượng thủy văn. Xem trạng thái phụ thuộc, audit các pipeline của stack và bản công bố của địa bàn được cấp. |
 | `scenario.write` | Tại **Định tuyến → Kịch bản đã lưu**, đặt tên và lưu phương án từ release đã công bố. Có thể trở về release cũ, xem kết quả đã lưu và mở lại điểm đi/đích cùng chính sách định tuyến. |
 | `road_status.report` | Tạo báo cáo từ release Live còn hiệu lực. Chọn mã cạnh từ tuyến vừa tính hoặc nhập mã cạnh. API đối chiếu phiên bản đường và địa bàn của release. Điền thời gian hiệu lực theo giờ Việt Nam, tình trạng và liên kết bằng chứng. |
 | `road_status.verify` | Dùng tài khoản khác để mở báo cáo, đối chiếu bằng chứng và lưu quyết định kèm căn cứ. |
